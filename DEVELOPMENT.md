@@ -65,8 +65,9 @@ starts that task with `VIBECANVAS_LEAVE_MAP=1`, which keeps the map reminder (`c
 sending the agent back to a map it was told to leave alone.
 `TRIAL_DRY=1` prints the task's words without running it, `TRIAL_NO_MCP=1` keeps your own connected
 services away from a project you downloaded, `TRIAL_FRESH=1` starts a conversation of its own
-instead of carrying on an earlier one, and `TRIAL_BUDGET=1.50` stops a run once it has used that
-much, counted in dollars at list prices.
+instead of carrying on an earlier one, `TRIAL_EFFORT=high` passes the effort level a user would
+pick on the canvas, and `TRIAL_BUDGET=1.50` stops a run once it has used that much, counted in
+dollars at list prices.
 
 ```
 node test/trial/trial.mjs <project> map|inside|sync|plain|check|trace|propose|revise|plan|build|buildProposal|feedback ["words"] [blockId]

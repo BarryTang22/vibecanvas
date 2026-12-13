@@ -140,6 +140,8 @@ exports.run = async function run() {
   fs.writeFileSync(
     fake,
     `#!/bin/sh
+# Started with the highest effort it behaves like a Claude Code from before effort could be set.
+case "$*" in *"--effort max"*) echo "error: unknown option '--effort'" >&2; exit 1 ;; esac
 case "$*" in *--output-format*)
   prompt=$(cat)
   printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${log}'
@@ -288,6 +290,38 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'setSetting', key: 'planModel', value: '' });
   await until('planning model cleared', () => c.snapshot().settings.planModel === '');
   assert.strictEqual(c.agents.model('plan'), 'opus', 'with none named, planning is left to the best model');
+
+  // Effort: left alone, nothing is said about it and Claude Code keeps its own. Once the user picks
+  // a level it goes with each task, for that task only, and the task's card says so.
+  assert.ok(!logged().includes('--effort'), 'no effort is passed until one is chosen');
+  assert.strictEqual(c.snapshot().settings.effort, 'auto');
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'high; rm -rf' });
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'ultracode' });
+  assert.strictEqual(c.snapshot().settings.effort, 'auto', 'a value that is not one of the levels is not saved');
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'high' });
+  await until('effort saved', () => c.snapshot().settings.effort === 'high');
+  assert.strictEqual(vscode.workspace.getConfiguration('vibecanvas').get('effort'), 'high', 'saved as a VS Code setting');
+  c.agents.dismiss();
+  const beforeEffort = logged();
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('map update at high effort finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Update the map' && !c.snapshot().activity.running);
+  assert.match(logged().slice(beforeEffort.length), /^BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --effort high --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|/, 'the effort goes with the task, in the conversation that model already had');
+  assert.strictEqual(c.snapshot().activity.effort, 'high');
+  // A Claude Code too old to know about effort refuses to start; the card says what to do about it.
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'max' });
+  await until('highest effort saved', () => c.snapshot().settings.effort === 'max');
+  c.agents.dismiss();
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('refused by the old Claude Code', () => c.snapshot().activity && c.snapshot().activity.error && !c.snapshot().activity.running);
+  assert.strictEqual(c.snapshot().activity.error, 'This version of Claude Code has no effort setting. Update Claude Code, or set Effort back to Default in the Agent settings.');
+  c.agents.dismiss();
+  // A level typed by hand into the settings file that is not one of the levels is ignored rather than passed on.
+  await vscode.workspace.getConfiguration('vibecanvas').update('effort', '--dangerously-skip-permissions', vscode.ConfigurationTarget.Global);
+  assert.strictEqual(c.agents.effort, '');
+  assert.strictEqual(c.snapshot().settings.effort, 'auto');
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'auto' });
+  await until('effort left to Claude Code again', () => vscode.workspace.getConfiguration('vibecanvas').get('effort') === 'auto');
+  assert.strictEqual(c.agents.effort, '');
 
   // Check: the agent tries the system inside its sandbox, then says how each block did.
   c.agents.dismiss();
@@ -791,15 +825,65 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.ok(fs.readFileSync(path.join(dir, 'feedback.md'), 'utf8').includes('Rework how decisions are made.'));
   assert.strictEqual(terminals().length, 2);
 
-  // Pinning a tier skips the sizing step.
+  // One model picked for every task: nothing is sized up, and every kind of task goes to it.
   const sized = logged().split('CLASSIFY:').length;
-  await c.onMessage({ type: 'setSetting', key: 'model', value: 'fast' });
-  assert.strictEqual(vscode.workspace.getConfiguration('vibecanvas').get('model'), 'fast', 'saved as a VS Code setting');
-  assert.strictEqual(c.snapshot().modelChoice, 'fast');
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'haiku' });
+  assert.strictEqual(vscode.workspace.getConfiguration('vibecanvas').get('model'), 'haiku', 'saved as a VS Code setting');
+  assert.strictEqual(c.snapshot().modelChoice, 'haiku');
   await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add totals' });
-  await until('fast session started', () => /ARGS:--model haiku This project uses VibeCanvas[\s\S]*Add totals/.test(logged()));
+  await until('session started on the chosen model', () => /ARGS:--model haiku This project uses VibeCanvas[\s\S]*Add totals/.test(logged()));
   assert.strictEqual(logged().split('CLASSIFY:').length, sized);
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Claude Code (haiku)', 'VibeCanvas: Claude Code (opus)', 'VibeCanvas: Claude Code (sonnet)']);
+  fs.writeFileSync(log, '');
+  await c.onMessage({ type: 'runAgent', task: 'map' });
+  await until('the first map goes to the chosen model too', () => /LINE:.*map this existing project/.test(logged()));
+  assert.strictEqual(terminals().length, 3, 'typed into the session that model already has');
+
+  // A model that is already at work for another kind of task is the same session: Opus picked for
+  // everything carries on in the terminal that complex tasks opened.
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'opus' });
+  assert.strictEqual(c.snapshot().modelChoice, 'opus');
+  fs.writeFileSync(log, '');
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('typed into the Opus session', () => /LINE:.*back in step with the code/.test(logged()));
+  assert.ok(!logged().includes('ARGS:'), 'no new session was started');
+  assert.strictEqual(terminals().length, 3);
+
+  // A choice saved by an earlier version, which knew three levels in place of names, still holds.
+  await vscode.workspace.getConfiguration('vibecanvas').update('model', 'balanced', vscode.ConfigurationTarget.Global);
+  assert.strictEqual(c.snapshot().modelChoice, 'sonnet');
+  assert.strictEqual(c.snapshot().settings.model, 'sonnet');
+  await vscode.workspace.getConfiguration('vibecanvas').update('model', 'fast', vscode.ConfigurationTarget.Global);
+  assert.strictEqual(c.snapshot().modelChoice, 'haiku');
+
+  // The effort and the model go to a new session when it starts, and its terminal is named after both.
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'xhigh' });
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'fable' });
+  await until('model and effort saved', () => c.snapshot().modelChoice === 'fable' && c.snapshot().settings.effort === 'xhigh');
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a weekly total' });
+  await until('session started with the model and the effort', () => /ARGS:--model fable --effort xhigh This project uses VibeCanvas[\s\S]*Add a weekly total/.test(logged()));
+  assert.ok(terminals().includes('VibeCanvas: Claude Code (fable, xhigh)'));
+  // Nothing is typed into a running session to change either: that would change the user's own defaults.
+  assert.ok(!/LINE:\s*\/(model|effort)/.test(logged()));
+
+  // Left as Claude Code itself is set: no model is named at all.
+  await c.onMessage({ type: 'setSetting', key: 'effort', value: 'auto' });
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'default' });
+  await until('left to Claude Code', () => c.snapshot().modelChoice === 'default' && c.snapshot().settings.effort === 'auto');
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a monthly total' });
+  await until('session started with no model named', () => /ARGS:This project uses VibeCanvas[\s\S]*Add a monthly total/.test(logged()));
+  assert.ok(terminals().includes('VibeCanvas: Claude Code'));
+  assert.strictEqual(logged().split('CLASSIFY:').length, 1, 'none of these tasks was sized up');
+
+  // What is not a model's name is not saved, and a name typed by hand that is not one is ignored.
+  await c.onMessage({ type: 'setSetting', key: 'model', value: '--dangerously-skip-permissions' });
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'opus; rm -rf' });
+  assert.strictEqual(c.snapshot().modelChoice, 'default');
+  await vscode.workspace.getConfiguration('vibecanvas').update('model', '--dangerously-skip-permissions', vscode.ConfigurationTarget.Global);
+  assert.strictEqual(c.agents.chosenModel, null);
+  assert.strictEqual(c.snapshot().modelChoice, 'auto', 'tasks are matched to models again');
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'auto' });
+  await until('back on automatic', () => vscode.workspace.getConfiguration('vibecanvas').get('model') === 'auto');
 
   // Settings from the canvas are checked before they are saved.
   await c.onMessage({ type: 'setSetting', key: 'balancedModel', value: '--dangerously-skip-permissions' });

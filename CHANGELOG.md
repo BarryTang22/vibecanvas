@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1
+
+- **Model and effort from two lists.** The Agent panel now has a **Model** list (Automatic, Fable,
+  Opus, Sonnet, Haiku, or as Claude Code is set) and an **Effort** list (Default, Low, Medium,
+  High, Extra high, Max), and nothing in it is typed any more. The effort goes with each task the
+  canvas starts and leaves your own Claude Code setting alone. The Agent button shows what is set.
+- On Automatic, one sentence says which model does what, and **Change** opens a list for each kind
+  of task. A choice of best, balanced or fast saved by an earlier version still holds, and shows
+  as the model it stood for.
+- A task's card names the effort it was started with, and so does a terminal the canvas opens.
+- If your Claude Code is too old to have an effort setting, the card says so and what to do,
+  where it used to show the program's own error.
+
 ## 0.2.0
 
 - **Found in the code.** A map drawn by an agent could describe code that is not there. The agent

@@ -1709,3 +1709,37 @@ test('a real example is offered once the map can carry one, and the helper is to
   assert.deepEqual(read.steps[3].shows, { bars: [{ label: 'cat', value: 0.93, shown: '93%' }, { label: 'dog', value: 0.07, shown: '7%' }] });
 });
 
+test('the model and the effort are picked from short lists, and what is set is said in a few words', () => {
+  // The models the canvas offers are names Claude Code reads as the latest model of each family.
+  assert.deepEqual(M.MODELS.map((m) => m.id), ['fable', 'opus', 'sonnet', 'haiku']);
+  assert.ok(M.MODELS.every((m) => M.MODEL_NAME.test(m.id) && m.label && m.hint));
+  assert.deepEqual([...M.EFFORTS], ['auto', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(M.EFFORTS.map((e) => M.EFFORT_LABEL[e]), ['Default', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+
+  // A name becomes a command-line argument, so it is a name and nothing else.
+  for (const name of ['opus', 'claude-opus-5-5', 'sonnet[1m]', 'us.anthropic.claude-sonnet-5-5-v1:0', 'default', 'auto']) assert.ok(M.MODEL_NAME.test(name), name);
+  for (const name of ['', '--dangerously-skip-permissions', '-p', 'opus; rm -rf', 'opus sonnet', '$(id)', 'a/b', '`id`', "o'pus"]) assert.ok(!M.MODEL_NAME.test(name), name);
+
+  assert.equal(M.modelLabel('opus'), 'Opus');
+  assert.equal(M.modelLabel('Haiku'), 'Haiku');
+  assert.equal(M.modelLabel('claude-opus-5-5'), 'claude-opus-5-5', 'a full name is shown as it was typed');
+
+  // On the Agent button.
+  assert.equal(M.agentChoice({ model: 'auto', effort: 'auto' }), 'auto');
+  assert.equal(M.agentChoice({ model: 'opus', effort: 'auto' }), 'Opus');
+  assert.equal(M.agentChoice({ model: 'auto', effort: 'high' }), 'auto · high');
+  assert.equal(M.agentChoice({ model: 'sonnet', effort: 'xhigh' }), 'Sonnet · extra high');
+  assert.equal(M.agentChoice({ model: 'default', effort: 'max' }), 'default · max');
+  assert.equal(M.agentChoice({ model: 'claude-opus-5-5', effort: 'low' }), 'claude-opus-5-5 · low');
+
+  // Which model does what while tasks are matched to models, in one sentence.
+  const plan = (bestModel: string, planModel: string, balancedModel: string) => M.modelPlan({ bestModel, planModel, balancedModel });
+  assert.equal(plan('opus', '', 'sonnet'), 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.');
+  assert.equal(plan('opus', 'opus', 'sonnet'), 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.');
+  assert.equal(plan('opus', 'fable', 'sonnet'), 'Fable plans; Opus draws the map and builds what is hard; Sonnet does the rest.');
+  assert.equal(plan('', '', 'sonnet'), 'Your Claude Code default plans, draws the map and builds what is hard; Sonnet does the rest.');
+  assert.equal(plan('sonnet', '', 'sonnet'), 'Sonnet does every task.');
+  assert.equal(plan('sonnet', 'fable', 'sonnet'), 'Fable plans; Sonnet does the rest.');
+  assert.equal(plan('opus', '', ''), 'Opus plans, draws the map and builds what is hard; your Claude Code default does the rest.');
+  assert.equal(plan('', '', ''), 'Your Claude Code default does every task.');
+});

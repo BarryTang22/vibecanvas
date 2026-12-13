@@ -263,7 +263,7 @@ export interface CanvasState {
   settings: AgentSettings;
   /** The task the agent is doing in the background, or the last one it finished. */
   activity: Activity | null;
-  /** How tasks are matched to models; null when the agent has no model routing. */
+  /** How tasks are matched to models: auto, default or a model's name; null when the agent has no model routing. */
   modelChoice: ModelChoice | null;
   /** How many source files the project already has. */
   sourceCount: number;
@@ -428,6 +428,8 @@ export interface AgentSettings {
   /** auto uses the first agent found on the machine. */
   agent: 'auto' | AgentId;
   model: ModelChoice;
+  /** How hard Claude Code thinks about each task. auto leaves it as Claude Code itself is set. */
+  effort: Effort;
   runAgentIn: 'background' | 'terminal';
   /** yes lets Claude Code run the project's own programs in the background, shut inside the project folder with no internet. */
   letAgentTry: 'yes' | 'no';
@@ -445,6 +447,8 @@ export interface Activity {
   title: string;
   /** The model doing it, or empty for the user's default. */
   model: string;
+  /** The effort it was started with, when the user set one. */
+  effort?: string;
   running: boolean;
   /** What the agent has done so far, oldest first. */
   steps: string[];
@@ -463,8 +467,50 @@ export interface Activity {
   file?: string;
 }
 
-/** auto picks a model per task; the others pin every task to one tier. */
-export type ModelChoice = 'auto' | 'best' | 'balanced' | 'fast';
+/**
+ * auto matches each task to a model. default leaves the model as Claude Code itself is set. Any
+ * other value is the name of the model that does every task.
+ */
+export type ModelChoice = string;
+/** The models the canvas offers by name. Claude Code reads each as the latest model of that family. */
+export const MODELS: readonly { id: string; label: string; hint: string }[] = [
+  { id: 'fable', label: 'Fable', hint: 'most capable' },
+  { id: 'opus', label: 'Opus', hint: 'strong' },
+  { id: 'sonnet', label: 'Sonnet', hint: 'balanced' },
+  { id: 'haiku', label: 'Haiku', hint: 'fastest' },
+];
+/** What a model name may look like. It becomes a command-line argument, so it must be a name and nothing else. */
+export const MODEL_NAME = /^[A-Za-z0-9][\w.:\[\]-]*$/;
+/** A model's name as the canvas shows it: the family name for the ones it offers, otherwise as it was typed. */
+export function modelLabel(name: string): string {
+  return MODELS.find((m) => m.id === name.toLowerCase())?.label ?? name;
+}
+/** How hard the agent thinks about a task, from least to most. auto leaves it as Claude Code itself is set. */
+export const EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const EFFORT_LABEL: Record<Effort, string> = { auto: 'Default', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+/** In one sentence, which model does what while tasks are matched to models automatically. */
+export function modelPlan(s: Pick<AgentSettings, 'bestModel' | 'planModel' | 'balancedModel'>): string {
+  // A level with no model named is left to whatever the user set in Claude Code itself.
+  const own = 'your Claude Code default';
+  const hard = s.bestModel ? modelLabel(s.bestModel) : own;
+  const plans = s.planModel ? modelLabel(s.planModel) : hard;
+  const rest = s.balancedModel ? modelLabel(s.balancedModel) : own;
+  const said =
+    plans === hard
+      ? hard === rest
+        ? `${hard} does every task.`
+        : `${hard} plans, draws the map and builds what is hard; ${rest} does the rest.`
+      : hard === rest
+        ? `${plans} plans; ${rest} does the rest.`
+        : `${plans} plans; ${hard} draws the map and builds what is hard; ${rest} does the rest.`;
+  return said[0].toUpperCase() + said.slice(1);
+}
+/** The few words on the Agent button that say what is set: "auto", "Opus", "auto · high". */
+export function agentChoice(s: Pick<AgentSettings, 'model' | 'effort'>): string {
+  const model = s.model === 'auto' || s.model === 'default' ? s.model : modelLabel(s.model);
+  return s.effort === 'auto' ? model : `${model} · ${EFFORT_LABEL[s.effort].toLowerCase()}`;
+}
 /** plain asks the agent to reword the map for someone who does not program. */
 /** check tries the system and marks each block as working or not; it does not change code. */
 /** trace follows one real example through the system and writes down what each block makes of it; it does not change code either. */

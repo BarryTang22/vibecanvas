@@ -2,7 +2,7 @@
   "name": "vibecanvas",
   "displayName": "VibeCanvas",
   "description": "For people who do not program: see what Claude Code or Codex is building for you as a live block diagram in everyday words. Ask for changes by pointing at it, plan before anything is built, and check that it works.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "BarryTang",
   "private": true,
   "license": "Apache-2.0",
@@ -156,7 +156,7 @@
             "Claude Code runs in a VS Code terminal and asks for each permission there."
           ],
           "description": "Where Claude Code runs when the canvas gives it a task. Codex always runs in a terminal.",
-          "order": 1
+          "order": 3
         },
         "vibecanvas.letAgentTry": {
           "type": "string",
@@ -170,75 +170,101 @@
             "Claude Code only reads and writes files in the background. What it builds stays untried until you continue in a terminal."
           ],
           "description": "Whether Claude Code may try what it builds when it works in the background.",
-          "order": 2
+          "order": 4
         },
         "vibecanvas.model": {
           "type": "string",
           "enum": [
             "auto",
-            "best",
-            "balanced",
-            "fast"
+            "fable",
+            "opus",
+            "sonnet",
+            "haiku",
+            "default"
+          ],
+          "default": "auto",
+          "order": 1,
+          "enumDescriptions": [
+            "Each task gets a fitting model: plans, the first map and complex tasks go to the best model, simple tasks, map updates and real examples to the balanced one.",
+            "Fable does every task: the most capable model.",
+            "Opus does every task: a strong model.",
+            "Sonnet does every task: a balanced model.",
+            "Haiku does every task: the fastest model.",
+            "Every task is done by the model Claude Code itself is set to."
+          ],
+          "description": "Which Claude Code model does the tasks the canvas starts. The Agent button on the canvas offers the same choice."
+        },
+        "vibecanvas.effort": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
           ],
           "default": "auto",
           "order": 2,
           "enumDescriptions": [
-            "Simple tasks and map updates go to the balanced model, complex tasks to the best one, and planning to the planning model.",
-            "Every task goes to the best model.",
-            "Every task goes to the balanced model.",
-            "Every task goes to the fast model."
+            "As Claude Code itself is set.",
+            "Low: the quickest, and the least thorough.",
+            "Medium.",
+            "High.",
+            "Extra high.",
+            "Max: thinks the longest."
           ],
-          "description": "How Claude Code tasks are matched to models."
+          "description": "How hard Claude Code thinks about each task the canvas starts. More effort takes longer and uses more of your plan. It holds for those tasks only and does not change your own Claude Code default."
         },
         "vibecanvas.claude.bestModel": {
           "type": "string",
           "default": "opus",
-          "description": "Claude Code model for complex tasks, for the first map of a project and for drawing the inside of a block. Clear it to use your own Claude Code default.",
-          "order": 3
+          "description": "While the model is set to Automatic: the Claude Code model for complex tasks, for the first map of a project and for drawing the inside of a block. Clear it to use your own Claude Code default.",
+          "order": 5
         },
         "vibecanvas.claude.planModel": {
           "type": "string",
           "default": "",
-          "description": "Claude Code model for planning: turning a sketch or a wish into a plan you can see before anything is built. Leave empty to use the best model. Name a stronger one here, for example fable, and only planning uses it.",
-          "order": 4
+          "description": "While the model is set to Automatic: the Claude Code model for planning, which turns a sketch or a wish into a plan you can see before anything is built. Leave empty to use the best model. Name a stronger one here, for example fable, and only planning uses it.",
+          "order": 6
         },
         "vibecanvas.claude.balancedModel": {
           "type": "string",
           "default": "sonnet",
-          "description": "Claude Code model for simple tasks and for keeping the map up to date.",
-          "order": 5
+          "description": "While the model is set to Automatic: the Claude Code model for simple tasks, for keeping the map up to date and for a real example.",
+          "order": 7
         },
         "vibecanvas.claude.fastModel": {
           "type": "string",
           "default": "haiku",
-          "description": "Claude Code model that sizes up each task before it is assigned. Also used for every task when the canvas is set to Fast.",
-          "order": 6
+          "description": "While the model is set to Automatic: the Claude Code model that judges how hard a task is before it is assigned.",
+          "order": 8
         },
         "vibecanvas.claudePath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "description": "Full path to the Claude Code program (claude). Leave empty to find it automatically.",
-          "order": 7
+          "order": 9
         },
         "vibecanvas.codexPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "description": "Full path to the Codex program (codex). Leave empty to find it automatically.",
-          "order": 8
+          "order": 10
         },
         "vibecanvas.showInFileList": {
           "type": "boolean",
           "default": true,
           "description": "When you click or open a block on the canvas, show the folder that holds its code in VS Code's file list.",
-          "order": 9
+          "order": 11
         },
         "vibecanvas.followOpenedFile": {
           "type": "boolean",
           "default": true,
           "description": "When you open a file, take the canvas to the block that file belongs to, and open the code beside the canvas instead of on top of it.",
-          "order": 10
+          "order": 12
         }
       }
     }

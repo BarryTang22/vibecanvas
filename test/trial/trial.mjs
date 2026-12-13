@@ -74,12 +74,14 @@ if (!table[task]) throw new Error(`unknown task "${task}"; one of: ${Object.keys
 const [prompt, model0, reach, fresh = false] = table[task]();
 const model = process.env.TRIAL_MODEL || model0;
 if (process.env.TRIAL_DRY) {
-  console.log(`model ${model}, reach ${reach}, fresh ${fresh}\n\n${prompt}`);
+  console.log(`model ${model}, effort ${process.env.TRIAL_EFFORT || 'as Claude Code is set'}, reach ${reach}, fresh ${fresh}\n\n${prompt}`);
   process.exit(0);
 }
 const sessFile = path.join(root, '..', path.basename(root) + '.sessions.json');
 const sessions = existsSync(sessFile) ? JSON.parse(readFileSync(sessFile, 'utf8')) : {};
 const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--model', model];
+// TRIAL_EFFORT: the effort level the user would pick on the canvas; without it nothing is said about effort, as on the canvas.
+if (process.env.TRIAL_EFFORT) args.push('--effort', process.env.TRIAL_EFFORT);
 if (sessions[model] && !fresh && !process.env.TRIAL_FRESH) args.push('--resume', sessions[model]);
 if (reach === 'map') args.push('--tools', 'Read,Glob,Grep,Write,Edit');
 // TRIAL_NO_MCP: none of the user's own connected services are handed to the agent. For a project

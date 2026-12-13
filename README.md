@@ -70,7 +70,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.0.vsix
+code --install-extension vibecanvas-0.2.1.vsix
 ```
 
 ## Use
@@ -269,40 +269,53 @@ asks whether you trust the folder; answer there.
 
 ### Which model does the work
 
-With Claude Code, the agent settings decide which model each task goes to.
-On **auto**, the default:
+With Claude Code, the **Agent** button on the canvas has two lists, **Model** and **Effort**.
+Nothing is typed.
 
-| Task | Model |
+**Model** starts on **Automatic**, which gives each task a fitting model:
+
+| Task | Model on Automatic |
 |---|---|
-| Update map, Check, A real example | balanced (`sonnet`) |
-| Map this project, Draw what is inside | best (`opus`) |
-| Plan it, Plan it first, a suggestion for Add block | the planning model: best (`opus`) unless you name another |
-| Build, or requests sent from the canvas | the fast model (`haiku`) reads the task and answers "simple" or "complex"; simple goes to balanced, complex to best |
+| Update map, Check, A real example | Sonnet |
+| Map this project, Draw what is inside | Opus |
+| Plan it, Plan it first, a suggestion for Add block | Opus, unless you pick another model for plans |
+| Build, or requests sent from the canvas | Haiku reads the task and answers "simple" or "complex"; simple goes to Sonnet, complex to Opus |
 
-**best**, **balanced** and **fast** send every task to that one model.
+One sentence under the list says which model does what, and **Change** beside it opens a list for
+each of those four lines. Planning decides what gets built, so plans can be given a stronger model
+of their own, for example Fable; building, mapping and checking stay as they were.
 
-Planning decides what gets built, so it goes to the strongest model you have. It has a line of its
-own in the agent settings, **Planning model**. Left empty, plans are made by the best model. Name
-a stronger one there, for example `fable`, and only planning uses it; building, mapping and
-checking stay as they were.
+Pick **Fable**, **Opus**, **Sonnet** or **Haiku** instead and that one model does every task, with
+no task sized up first. **As Claude Code is set** leaves the model to your own Claude Code setting.
+
+**Effort** is how hard the model thinks about each task: **Low**, **Medium**, **High**, **Extra
+high** or **Max**. More effort thinks longer, so a task takes longer and uses more of your plan.
+The list starts on **Default**, which leaves the effort as Claude Code itself is set. The effort
+you pick goes with each task the canvas starts and with nothing else: your own Claude Code setting
+is not changed.
 
 A real example is something you wait for, and the map already tells the agent where each block's
-code is, so it goes to the quicker model.
+code is, so on Automatic it goes to the quicker model.
 
 Each model keeps its own conversation, and later tasks for that model carry it on. **Draw what is
 inside** is the exception: each block is drawn in a conversation of its own, so that what was read
 for one part of a large project is not carried along, and paid for again, with the next. The
 conversations do not share memory with each other; what they share is the code, the map and the
-guide. The model is only set when a session starts, because changing it inside a running Claude
-Code session would change your default for every session. Codex always uses its own default model.
+guide. The model and the effort are only set when a session starts, because changing either inside
+a running Claude Code session would change your default for every session. A task in the
+background takes what is set at that moment, also when it carries on an earlier conversation; a
+terminal that is already open keeps the effort it started with. Codex always uses its own default
+model.
 
 ### Agent settings
 
 The **Agent** button in the canvas toolbar opens one panel for every choice: which agent to use,
-whether Claude Code works in the background or a terminal, how tasks are matched to models, and
-the model name for each level. Changes are saved as your VS Code user settings, so they are your
-defaults in every project. The same settings are under **Settings → VibeCanvas**, along with the
-location of each agent's program if it is not found automatically.
+its model and effort, whether Claude Code works in the background or a terminal, and whether it
+may try what it builds. Every choice is a list, and the button itself shows the model and effort
+that are set. Changes are saved as your VS Code user settings, so they are your defaults in every
+project. The same settings are under **Settings → VibeCanvas**, along with the location of each
+agent's program if it is not found automatically. A model the lists do not offer can be named
+there, by its full name, for each kind of task.
 
 ## Files
 
@@ -429,8 +442,8 @@ How it behaves:
   file that is already in front does nothing more.
 - In a terminal, the canvas cannot see whether the agent is busy or waiting for permission.
 - Background conversations are remembered until the VS Code window is reloaded.
-- Sizing up a task is a judgement by a small model, so it can misjudge. Choose "Always the best model"
-  in the agent settings when it matters.
+- Sizing up a task is a judgement by a small model, so it can misjudge. Pick one model for every
+  task in the agent settings when it matters.
 - The end-of-turn map check exists for Claude Code only, and not on Windows. Codex relies on the
   instructions in `AGENTS.md`.
 - Only the first folder of a multi-root workspace is used.

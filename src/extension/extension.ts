@@ -15,6 +15,8 @@ import { Snapshots } from './snapshots.ts';
 import type { FileChange } from './snapshots.ts';
 
 const DIR = '.vibecanvas';
+/** A model name, or nothing at all. */
+const OPTIONAL_MODEL = new RegExp(`^(${M.MODEL_NAME.source.slice(1, -1)})?$`);
 const SKIP_DIRS = M.SKIP_DIRS;
 /** VS Code's commands that put the keyboard in a pane, by the pane's column. */
 const FOCUS_PANE = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'].map((n) => `workbench.action.focus${n}EditorGroup`);
@@ -684,9 +686,11 @@ export class CanvasController implements vscode.Disposable {
       const value = cfg.get<string>(key, fallback) as T;
       return allowed.includes(value) ? value : fallback;
     };
+    const chosen = this.agents.chosenModel;
     return {
       agent: oneOf('agent', ['auto', 'claude', 'codex'] as const, 'auto'),
-      model: oneOf('model', ['auto', 'best', 'balanced', 'fast'] as const, 'auto'),
+      model: chosen === null ? 'auto' : chosen || 'default',
+      effort: oneOf('effort', M.EFFORTS, 'auto'),
       runAgentIn: oneOf('runAgentIn', ['background', 'terminal'] as const, 'background'),
       letAgentTry: oneOf('letAgentTry', ['yes', 'no'] as const, 'yes'),
       bestModel: this.agents.model('best'),
@@ -704,13 +708,16 @@ export class CanvasController implements vscode.Disposable {
   private async setSetting(key: SettingKey, value: string) {
     const allowed: Record<SettingKey, readonly string[] | RegExp> = {
       agent: ['auto', 'claude', 'codex'],
-      model: ['auto', 'best', 'balanced', 'fast'],
+      // auto, default, or the name of a model.
+      model: M.MODEL_NAME,
+      effort: M.EFFORTS,
       runAgentIn: ['background', 'terminal'],
       letAgentTry: ['yes', 'no'],
-      bestModel: /^([A-Za-z0-9][\w.:\[\]-]*)?$/,
-      balancedModel: /^[A-Za-z0-9][\w.:\[\]-]*$/,
-      fastModel: /^[A-Za-z0-9][\w.:\[\]-]*$/,
-      planModel: /^([A-Za-z0-9][\w.:\[\]-]*)?$/,
+      // Empty leaves complex tasks to the user's own Claude Code default, and planning to the best model.
+      bestModel: OPTIONAL_MODEL,
+      balancedModel: M.MODEL_NAME,
+      fastModel: M.MODEL_NAME,
+      planModel: OPTIONAL_MODEL,
     };
     const rule = allowed[key];
     const text = typeof value === 'string' ? value.trim() : '';
@@ -731,8 +738,8 @@ export class CanvasController implements vscode.Disposable {
    */
   private async route(task: AgentTask | 'feedback', text: string): Promise<Tier> {
     if (this.agent !== 'claude') return 'best';
-    const choice = this.modelChoice;
-    if (choice !== 'auto') return choice;
+    // A model the user picked does every task, with no sizing-up first.
+    if (this.modelChoice !== 'auto') return 'chosen';
     // A real example is asked for with one press and waited for, so it goes to the quicker model:
     // the map already says where each block's code is, and the example says which steps were run.
     if (task === 'sync' || task === 'plain' || task === 'check' || task === 'trace') return 'balanced';
@@ -757,8 +764,7 @@ export class CanvasController implements vscode.Disposable {
    */
   private planTier(): Tier {
     if (this.agent !== 'claude') return 'best';
-    const choice = this.modelChoice;
-    return choice !== 'auto' ? choice : this.agents.planTier;
+    return this.modelChoice !== 'auto' ? 'chosen' : this.agents.planTier;
   }
 
   /** The agent the canvas buttons use: the user's choice if it is installed, else the first one found. */

@@ -518,9 +518,13 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 
 /* ---- agent settings ---- */
 #popover.settings { right: 12px; width: 330px; max-height: calc(100vh - 60px); }
-#popover.settings select, #popover.settings input { width: 100%; box-sizing: border-box; }
-#popover.settings select { padding: 4px 6px; }
+#popover.settings select { width: 100%; box-sizing: border-box; padding: 4px 6px; }
 #popover.settings .note { margin: 10px 0 0; }
+/* A line under a choice that says what it means, and the choices that open under it. */
+#popover.settings .hint { margin: 4px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+#popover.settings .hint .link { font-size: inherit; }
+#popover.settings .each { margin: 6px 0 0; padding: 0 0 2px 10px; border-left: 2px solid var(--line); }
+#popover.settings .each label:first-child { margin-top: 2px; }
 #popover.settings .actions { margin-top: 12px; }
 
 /* ---- ask bar: the one place to say what you want ---- */

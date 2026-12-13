@@ -600,9 +600,9 @@ export function App() {
             type="button"
             aria-expanded={popover === 'agent'}
             onClick={toggle('agent')}
-            title="Choose the coding agent, where it runs and which model does which task"
+            title="Choose the coding agent, its model and effort, and where it runs"
           >
-            {agentName ? `Agent: ${agentName}${remote.modelChoice ? ` · ${remote.modelChoice}` : ''}` : 'Agent: none found'}
+            {agentName ? `Agent: ${agentName}${remote.modelChoice ? ` · ${M.agentChoice(remote.settings)}` : ''}` : 'Agent: none found'}
           </button>}
           {remote.hasGraph && agentName && (
             <button
@@ -990,6 +990,10 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
   const installed = (id: string) => state.agents.some((a) => a.id === id);
   const first = state.agents[0]?.label;
   const set = (key: SettingKey) => (e: { target: { value: string } }) => post({ type: 'setSetting', key, value: e.target.value });
+  // Which model does which kind of task is one sentence until the user asks to change it.
+  const [each, setEach] = useState(false);
+  // A terminal that is open was started with an effort, and keeps it.
+  const terminalOpen = state.agentRunning && !state.activity?.running;
   return (
     <div id="popover" className="settings" role="dialog" aria-label="Agent settings">
       <h3>Agent settings</h3>
@@ -1008,6 +1012,42 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
 
       {state.agent === 'claude' && (
         <>
+          <ModelSelect
+            id="vc-set-model"
+            label="Model"
+            value={s.model}
+            others={[{ value: 'auto', label: 'Automatic: a fitting model for each task' }]}
+            after={[{ value: 'default', label: OWN_SETTING }]}
+            onChange={set('model')}
+          />
+          {s.model === 'auto' && (
+            <p className="hint">
+              {M.modelPlan(s)}{' '}
+              <button className="link" type="button" aria-expanded={each} onClick={() => setEach(!each)}>
+                {each ? 'Done' : 'Change'}
+              </button>
+            </p>
+          )}
+          {s.model === 'auto' && each && (
+            <div className="each">
+              <ModelSelect id="vc-set-plan" label="Plans" value={s.planModel ?? ''} others={[{ value: '', label: 'The same as for hard tasks' }]} onChange={set('planModel')} />
+              <ModelSelect id="vc-set-best" label="Hard tasks and drawing the map" value={s.bestModel} after={[{ value: '', label: OWN_SETTING }]} onChange={set('bestModel')} />
+              <ModelSelect id="vc-set-balanced" label="Simple tasks, map updates, examples" value={s.balancedModel} onChange={set('balancedModel')} />
+              <ModelSelect id="vc-set-fast" label="Judging how hard a task is" value={s.fastModel} onChange={set('fastModel')} />
+            </div>
+          )}
+
+          <label htmlFor="vc-set-effort">Effort</label>
+          <select id="vc-set-effort" value={s.effort} onChange={set('effort')}>
+            {M.EFFORTS.map((level) => (
+              <option key={level} value={level}>
+                {level === 'auto' ? 'Default: as Claude Code is set' : M.EFFORT_LABEL[level]}
+              </option>
+            ))}
+          </select>
+          <p className="hint">More effort thinks longer: slower, and it uses more of your plan.</p>
+          {terminalOpen && <p className="hint">A terminal that is already open keeps the effort it started with.</p>}
+
           <label htmlFor="vc-set-run">Where Claude Code works</label>
           <select id="vc-set-run" value={s.runAgentIn} onChange={set('runAgentIn')}>
             <option value="background">In the background, progress on the canvas</option>
@@ -1016,22 +1056,9 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
 
           <label htmlFor="vc-set-try">May it try what it builds</label>
           <select id="vc-set-try" value={s.letAgentTry} onChange={set('letAgentTry')}>
-            <option value="yes">Yes: it runs the project's own programs, only inside this folder, with no internet</option>
+            <option value="yes">Yes: only inside this folder, no internet</option>
             <option value="no">No: it only reads and writes files</option>
           </select>
-
-          <label htmlFor="vc-set-model">Which model does a task</label>
-          <select id="vc-set-model" value={s.model} onChange={set('model')}>
-            <option value="auto">Automatic, by how hard the task is</option>
-            <option value="best">Always the best model</option>
-            <option value="balanced">Always the balanced model</option>
-            <option value="fast">Always the fast model</option>
-          </select>
-
-          <ModelName id="vc-set-best" label="Best model: complex tasks, first map" value={s.bestModel} placeholder="empty: your Claude Code default" onSave={set('bestModel')} />
-          <ModelName id="vc-set-plan" label="Planning model: the plan before anything is built" value={s.planModel ?? ''} placeholder="empty: the best model" onSave={set('planModel')} />
-          <ModelName id="vc-set-balanced" label="Balanced model: simple tasks, map updates" value={s.balancedModel} onSave={set('balancedModel')} />
-          <ModelName id="vc-set-fast" label="Fast model: sizes up each task" value={s.fastModel} onSave={set('fastModel')} />
         </>
       )}
       {state.agent === 'codex' && <p className="note">Codex runs in a VS Code terminal with its own default model.</p>}
@@ -1046,25 +1073,44 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
   );
 }
 
-function ModelName(props: { id: string; label: string; value: string; placeholder?: string; onSave(e: { target: { value: string } }): void }) {
-  const [text, setText] = useState(props.value);
-  useEffect(() => setText(props.value), [props.value]);
-  const save = () => {
-    if (text.trim() !== props.value) props.onSave({ target: { value: text.trim() } });
-  };
+/** The choice that leaves the model or the effort alone: whatever the user set in Claude Code itself holds. */
+const OWN_SETTING = 'As Claude Code is set';
+
+interface Choice {
+  value: string;
+  label: string;
+}
+
+/**
+ * One model, chosen from a list: the models offered by name, the other choices there are before
+ * and after them, and whatever else is set at the moment (a full model name typed into the VS
+ * Code settings).
+ */
+function ModelSelect(props: { id: string; label: string; value: string; others?: Choice[]; after?: Choice[]; onChange(e: { target: { value: string } }): void }) {
+  const others = props.others ?? [];
+  const after = props.after ?? [];
+  const listed = [...others, ...after].some((o) => o.value === props.value) || M.MODELS.some((m) => m.id === props.value);
   return (
     <>
       <label htmlFor={props.id}>{props.label}</label>
-      <input
-        id={props.id}
-        type="text"
-        spellCheck={false}
-        value={text}
-        placeholder={props.placeholder}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-      />
+      <select id={props.id} value={props.value} onChange={props.onChange}>
+        {others.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+        {M.MODELS.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label} ({m.hint})
+          </option>
+        ))}
+        {!listed && <option value={props.value}>{props.value || 'Not set'}</option>}
+        {after.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
     </>
   );
 }
@@ -1160,7 +1206,9 @@ function AskBar(props: {
 
 function ActivityCard({ activity: a, agentName, change, names }: { activity: Activity; agentName: string; change: LastChange | null; names: string[] }) {
   const [open, setOpen] = useState(false);
-  const who = agentName + (a.model ? ` (${a.model})` : '');
+  // The model and, when the user set one, the effort this task was started with.
+  const said = [a.model, a.effort ? `${(M.EFFORT_LABEL[a.effort as M.Effort] ?? a.effort).toLowerCase()} effort` : ''].filter(Boolean).join(', ');
+  const who = agentName + (said ? ` (${said})` : '');
   const last = a.steps[a.steps.length - 1];
   const state = a.running ? 'running' : a.error ? 'failed' : 'done';
   // While it works, the card counts the time so a long task does not look stuck.

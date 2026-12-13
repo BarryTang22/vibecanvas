@@ -35,7 +35,7 @@ const base = {
   agentRunning: false,
   modelChoice: 'auto',
   activity: null,
-  settings: { agent: 'auto', model: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: '', balancedModel: 'sonnet', fastModel: 'haiku', planModel: '' },
+  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', balancedModel: 'sonnet', fastModel: 'haiku', planModel: '' },
   sourceCount: 12,
   lastChange: null,
   proposal: null,
@@ -191,31 +191,117 @@ test('requests: prompt, connect, remove, send', async () => {
   await page.getByRole('button', { name: 'Update map' }).click();
   assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'sync' }]);
 
-  // Agent settings: one panel for the agent, where it runs and which model does what.
+  // Agent settings: one panel for the agent, its model, its effort and where it runs. Every choice is made from a list.
   await page.getByRole('button', { name: 'Agent: Claude Code · auto' }).click();
   const panel = page.getByRole('dialog', { name: 'Agent settings' });
   assert.ok(await panel.locator('option[value="codex"]').isDisabled(), 'an agent that is not installed cannot be chosen');
-  await panel.getByLabel('Which model does a task').selectOption('balanced');
-  await panel.getByLabel('Where Claude Code works').selectOption('terminal');
-  await panel.getByLabel(/Best model/).fill('opus');
-  await panel.getByLabel(/Best model/).press('Enter');
-  await panel.getByLabel(/Fast model/).click();
-  await panel.getByLabel(/Balanced model/).click();
-  assert.deepEqual(await sent('setSetting'), [
-    { type: 'setSetting', key: 'model', value: 'balanced' },
-    { type: 'setSetting', key: 'runAgentIn', value: 'terminal' },
-    { type: 'setSetting', key: 'bestModel', value: 'opus' },
-  ], 'a model name is saved once, and only when it changed');
-  // Planning has a line of its own: a stronger model can be named there and only planning uses it.
-  assert.equal(await panel.getByLabel(/Planning model/).getAttribute('placeholder'), 'empty: the best model');
-  await panel.getByLabel(/Planning model/).fill('fable');
-  await panel.getByLabel(/Planning model/).press('Enter');
-  assert.deepEqual((await sent('setSetting')).at(-1), { type: 'setSetting', key: 'planModel', value: 'fable' });
+  assert.equal(await panel.locator('input, textarea').count(), 0, 'there is nothing to type');
+  const MODELS = ['Fable (most capable)', 'Opus (strong)', 'Sonnet (balanced)', 'Haiku (fastest)'];
+  assert.deepEqual(await panel.getByLabel('Model', { exact: true }).locator('option').allInnerTexts(), ['Automatic: a fitting model for each task', ...MODELS, 'As Claude Code is set']);
+  assert.deepEqual(await panel.getByLabel('Effort').locator('option').allInnerTexts(), ['Default: as Claude Code is set', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+  // On Automatic one sentence says which model does what. The choices behind it open only when asked for.
+  assert.match(await panel.innerText(), /Opus plans, draws the map and builds what is hard; Sonnet does the rest\.\s+Change/);
+  assert.equal(await panel.getByLabel('Plans').count(), 0);
+  assert.equal(await panel.locator('select').count(), 5, 'five choices, each a list: agent, model, effort, where it works, may it try');
+  for (const select of await panel.locator('select').all()) {
+    const fits = await select.evaluate((el) => {
+      const probe = document.createElement('span');
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${getComputedStyle(el).font}`;
+      probe.textContent = el.selectedOptions[0].textContent;
+      document.body.append(probe);
+      const wide = probe.getBoundingClientRect().width;
+      probe.remove();
+      return wide <= el.clientWidth - 26;
+    });
+    assert.ok(fits, `what is chosen can be read whole: ${await select.locator('option:checked').innerText()}`);
+  }
+  await page.waitForTimeout(200);
   await shot('9-agent-settings');
+  await panel.getByLabel('Model', { exact: true }).selectOption('sonnet');
+  await panel.getByLabel('Effort').selectOption('high');
+  await panel.getByLabel('Where Claude Code works').selectOption('terminal');
+  await panel.getByRole('button', { name: 'Change' }).click();
+  assert.deepEqual(await panel.getByLabel('Plans').locator('option').allInnerTexts(), ['The same as for hard tasks', ...MODELS]);
+  assert.deepEqual(await panel.getByLabel('Hard tasks and drawing the map').locator('option').allInnerTexts(), [...MODELS, 'As Claude Code is set']);
+  assert.deepEqual(await panel.getByLabel('Simple tasks, map updates, examples').locator('option').allInnerTexts(), MODELS);
+  await panel.getByLabel('Plans').selectOption('fable');
+  await panel.getByLabel('Hard tasks and drawing the map').selectOption('');
+  await panel.getByLabel('Judging how hard a task is').selectOption('sonnet');
+  assert.deepEqual(await sent('setSetting'), [
+    { type: 'setSetting', key: 'model', value: 'sonnet' },
+    { type: 'setSetting', key: 'effort', value: 'high' },
+    { type: 'setSetting', key: 'runAgentIn', value: 'terminal' },
+    { type: 'setSetting', key: 'planModel', value: 'fable' },
+    { type: 'setSetting', key: 'bestModel', value: '' },
+    { type: 'setSetting', key: 'fastModel', value: 'sonnet' },
+  ]);
   await panel.getByRole('button', { name: 'Open in VS Code settings' }).click();
   assert.equal((await sent('openSettings')).length, 1);
   const items = (await sent('setItems')).at(-1).items;
   assert.deepEqual(items.map((i) => i.type).sort(), ['addEdge', 'note', 'removeNode']);
+});
+
+test('the model and the effort that are set show on the Agent button, in its panel and on a running task', async () => {
+  const set = (settings) => ({ ...base, drift: {}, unmapped: [], settings: { ...base.settings, ...settings } });
+  // One model for every task, and more effort than usual.
+  await open(set({ model: 'opus', effort: 'xhigh' }));
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: 'Agent: Claude Code · Opus · extra high' }).click();
+  const panel = page.getByRole('dialog', { name: 'Agent settings' });
+  assert.equal(await panel.getByLabel('Model', { exact: true }).inputValue(), 'opus');
+  assert.equal(await panel.getByLabel('Effort').inputValue(), 'xhigh');
+  assert.equal(await panel.getByRole('button', { name: 'Change' }).count(), 0, 'with one model for everything there is nothing to match');
+  assert.match(await panel.innerText(), /More effort thinks longer: slower, and it uses more of your plan\./);
+  assert.equal(await panel.getByText('A terminal that is already open').count(), 0);
+  await page.waitForTimeout(200);
+  await shot('9b-agent-settings-chosen');
+  // A terminal that is open was started with the effort set then, and the panel says so.
+  await page.evaluate(() => window.__push({ agentRunning: true }));
+  await panel.getByText('A terminal that is already open keeps the effort it started with.').waitFor();
+  // A task that runs says which model it is on and, when one was set, at what effort.
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Update the map', model: 'opus', effort: 'xhigh', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
+  await page.locator('#activity').getByText('Claude Code (opus, extra high effort) is working').waitFor();
+  assert.equal(await panel.getByText('A terminal that is already open').count(), 0, 'a task in the background is not a terminal');
+  await page.close();
+
+  // Automatic, with a planning model of its own and a model the list does not offer, typed into the VS Code settings.
+  await open(set({ planModel: 'fable', bestModel: 'claude-opus-5-5', effort: 'low' }));
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: 'Agent: Claude Code · auto · low' }).click();
+  const auto = page.getByRole('dialog', { name: 'Agent settings' });
+  assert.match(await auto.innerText(), /Fable plans; claude-opus-5-5 draws the map and builds what is hard; Sonnet does the rest\./);
+  await auto.getByRole('button', { name: 'Change' }).click();
+  assert.equal(await auto.getByLabel('Hard tasks and drawing the map').inputValue(), 'claude-opus-5-5');
+  assert.ok((await auto.getByLabel('Hard tasks and drawing the map').locator('option').allInnerTexts()).includes('claude-opus-5-5'), 'a name that is set stays on the list');
+  assert.equal(await auto.getByLabel('Plans').inputValue(), 'fable');
+  await auto.getByRole('button', { name: 'Done' }).click();
+  assert.equal(await auto.getByLabel('Plans').count(), 0);
+  await page.close();
+
+  // Left as Claude Code itself is set (a choice saved by an earlier version can mean this).
+  await open(set({ model: 'default' }));
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: 'Agent: Claude Code · default' }).click();
+  const own = page.getByRole('dialog', { name: 'Agent settings' });
+  assert.equal(await own.getByLabel('Model', { exact: true }).locator('option:checked').innerText(), 'As Claude Code is set');
+  await page.close();
+
+  // The panel fits beside code: at 700 wide every list is inside the window.
+  await open(set({}));
+  await page.setViewportSize({ width: 700, height: 760 });
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: 'Agent: Claude Code · auto' }).click();
+  const narrow = page.getByRole('dialog', { name: 'Agent settings' });
+  await narrow.getByRole('button', { name: 'Change' }).click();
+  const box = await narrow.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 700, `the panel is inside the window (${Math.round(box.x)} to ${Math.round(box.x + box.width)})`);
+  for (const select of await narrow.locator('select').all()) {
+    const b = await select.boundingBox();
+    assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width + 0.5, 'each list is inside the panel');
+  }
+  await page.waitForTimeout(200);
+  await shot('9c-agent-settings-narrow');
+  await page.close();
 });
 
 test('dragging a block saves its position; new blocks from the agent are highlighted', async () => {
@@ -279,7 +365,7 @@ test('flags, errors and the empty state', async () => {
   // A new project: no code to map, and both agents to choose from.
   await open({ ...none, sourceCount: 0, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', modelChoice: null });
   await page.getByRole('button', { name: 'Agent: Codex' }).click();
-  assert.equal(await page.getByLabel('Which model does a task').count(), 0, 'no model routing for Codex');
+  assert.equal(await page.getByLabel('Model', { exact: true }).count() + (await page.getByLabel('Effort').count()), 0, 'no model or effort to choose for Codex');
   await page.getByLabel('What should the agent build').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Map this project' }).count(), 0);
   await page.getByLabel('Coding agent').selectOption('claude');
