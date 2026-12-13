@@ -12,6 +12,7 @@ import { graph as shipped } from '../src/extension/example.ts';
 import { mergeLayers, normalizeGraph, places } from '../src/shared/model.ts';
 import { sharePage, sharedState } from '../src/shared/share.ts';
 import { checkProof } from '../src/shared/proof.ts';
+import { normalizeTrace } from '../src/shared/trace.ts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const shots = path.join(root, 'test', 'screenshots');
@@ -805,9 +806,11 @@ test('Share saves the map as one page that opens in a plain browser, to look at 
     activity: { title: 'Secret task', model: 'opus', running: false, steps: [], reply: 'Done.', error: '', denied: [], canContinue: true },
     lastChange: { title: 'Secret task', files: 2, blocks: ['camera'], undone: false },
     checks: { summary: 'Works.', blocks: [{ id: 'camera', result: 'works', note: 'Took a photo.' }], doubts: [] },
+    trace: { title: 'A photo of our own tabby', steps: [{ at: 'camera', says: 'The camera takes this photo.', shows: { text: 'taken at our door' }, ran: true, problem: '' }, { at: 'crop', says: 'Cut down.', shows: null, ran: true, problem: '' }] },
   };
   const html = sharePage(sharedState(working, '12 December 2026'), readFileSync(path.join(root, 'dist/webview.css'), 'utf8'), readFileSync(path.join(root, 'dist/webview.js'), 'utf8'));
   assert.ok(!html.includes('Secret task') && !html.includes('Use a better camera'), 'work in progress stays out of the copy');
+  assert.ok(!html.includes('our own tabby') && !html.includes('taken at our door'), 'and so does a real example, which is the project\'s own data');
   assert.ok(!html.includes('sourceMappingURL'));
   const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-share-'));
   writeFileSync(path.join(dir, 'map.html'), html);
@@ -848,6 +851,7 @@ test('Share saves the map as one page that opens in a plain browser, to look at 
   await tour.getByRole('button', { name: 'Pause' }).click();
   assert.match(await tour.innerText(), /1 \/ \d/);
   assert.equal(await tour.getByRole('button', { name: /plain words/ }).count(), 0, 'nothing in a copy asks the agent for anything');
+  assert.equal(await tour.locator('.tabs').count(), 0, 'and with no example in it, Play has only the story to tell');
   await copy.waitForTimeout(600);
   await copy.screenshot({ path: path.join(shots, '20-shared-copy.png') });
   await copy.close();
@@ -857,8 +861,8 @@ test('with nothing typed, the ask bar offers what would move the project on', as
   await open({ ...base, drift: {}, unmapped: [] });
   await page.waitForSelector('.vc-node');
   const next = page.locator('#next');
-  // Nothing has been tried yet and one part is only planned.
-  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”']);
+  // Nothing has been tried yet, one part is only planned, and no real example has been followed through.
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”', 'Show a real example']);
   await next.getByRole('button', { name: 'Build “Decision rules”' }).click();
   assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'build', text: 'Build the part called "Decision rules". Chooses an action from the label, ignoring low-confidence predictions.' }]);
 
@@ -1578,7 +1582,7 @@ test('the map is held against the code: one quiet note when every part is found,
   assert.doesNotMatch(await note.getAttribute('class'), /bad/);
   assert.equal(await page.locator('.vc-node .alert').count(), 0, 'nothing is marked on the picture');
   assert.doesNotMatch((await page.getByRole('button', { name: 'Update map' }).getAttribute('class')) ?? '', /primary/);
-  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”'], 'a map that is found asks for nothing');
+  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”', 'Show a real example'], 'a map that is found asks for nothing');
   await note.click();
   const pop = page.locator('#popover');
   assert.match(await pop.innerText(), /VibeCanvas looks each one up itself, again whenever the code changes\./);
@@ -1728,3 +1732,386 @@ test('a map drawn before the canvas could check it is not called wrong: one offe
   await page.waitForFunction(() => document.querySelector('#next')?.textContent.includes('Update the map'));
   assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
 });
+
+// ---- a real example, played on the map ----
+
+/** One case as the agent writes it down: a photo followed from the camera to the answer. */
+const followed = {
+  title: 'A photo of a tabby cat at the door',
+  steps: [
+    { at: 'camera', says: 'The camera takes this photo.', shows: { image: '.vibecanvas/example/1-photo.png' }, ran: true },
+    { at: 'crop', says: 'Everything but the cat is cut away.', shows: { image: '.vibecanvas/example/2-cropped.png' }, ran: true },
+    { at: 'normalise', says: 'The photo is shrunk to 224 by 224 dots.', shows: { image: '.vibecanvas/example/3-small.png' }, ran: true },
+    { at: 'backbone', says: 'The photo becomes 512 numbers that describe its shapes and fur.', shows: { text: '512 numbers. The first few: 0.12, 1.83, 0, 0.47' }, ran: true },
+    { at: 'head', says: 'It is 93% sure this is the cat.', shows: { bars: [['cat', 0.93, '93%'], ['dog', 0.07, '7%']] }, ran: true },
+  ],
+};
+/** Three small pictures drawn on the spot, standing in for the ones the agent would have saved. */
+const drawPictures = async () => {
+  const easel = await browser.newPage();
+  const drawn = await easel.evaluate(() => {
+    const draw = (w, h, zoom, grey) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const g = c.getContext('2d');
+      g.fillStyle = grey ? '#999' : '#cbbeaa';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = grey ? '#333' : '#76645a';
+      const x = w / 2, y = h / 2 + 10 * zoom, r = 34 * zoom;
+      g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+      for (const side of [-1, 1]) { g.beginPath(); g.moveTo(x + side * r * 0.9, y - r * 0.3); g.lineTo(x + side * r * 0.75, y - r * 1.6); g.lineTo(x + side * r * 0.15, y - r * 0.85); g.fill(); }
+      g.fillStyle = grey ? '#ddd' : '#c4ce60';
+      for (const side of [-1, 1]) { g.beginPath(); g.arc(x + side * r * 0.4, y - r * 0.15, r * 0.17, 0, 7); g.fill(); }
+      return c.toDataURL('image/png');
+    };
+    return { '.vibecanvas/example/1-photo.png': draw(320, 240, 1, false), '.vibecanvas/example/2-cropped.png': draw(150, 170, 1.6, false), '.vibecanvas/example/3-small.png': draw(120, 120, 1.2, true) };
+  });
+  await easel.close();
+  return drawn;
+};
+/** The example as the canvas hands it to the page: read the canvas's way, each picture with somewhere to load it from. */
+const traced = (pictures, raw = followed, graph = base.graph) => {
+  const trace = normalizeTrace(raw, graph);
+  return { ...trace, steps: trace.steps.map((s) => (s.shows?.image && pictures[s.shows.image] ? { ...s, shows: { ...s.shows, src: pictures[s.shows.image] } } : s)) };
+};
+
+test('a real example is played on the map: what each block gave out travels on to the next, step by step', async () => {
+  const pictures = await drawPictures();
+  await open({ ...base, drift: {}, unmapped: [], trace: traced(pictures) });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('#tour').count(), 0, 'an example that was there when the canvas opened is not played unasked');
+  assert.ok(!(await page.locator('#next').innerText()).includes('Show a real example'), 'and with one there, another is not offered');
+
+  // Play still tells the story first; the example is one press away on the same card.
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  assert.deepEqual(await tour.getByRole('tab').allInnerTexts(), ['The story', 'A real example']);
+  assert.equal(await tour.getByRole('tab', { name: 'The story' }).getAttribute('aria-selected'), 'true');
+  assert.match(await tour.innerText(), /1 \/ 5[\s\S]*Camera input/);
+  await tour.getByRole('tab', { name: 'A real example' }).click();
+  await tour.getByText('1 / 6').waitFor();
+  assert.equal(await tour.getByRole('tab', { name: 'A real example' }).getAttribute('aria-selected'), 'true');
+  assert.match(await tour.innerText(), /A real example\s+A photo of a tabby cat at the door\s+Each step shows what really came out when the code was run\.\s+Try another example/);
+  assert.equal(await tour.getByRole('button', { name: /plain words/ }).count(), 0);
+  assert.equal(await page.locator('.vc-node.playing').count(), 0, 'the opening card is about the example, not about one block');
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  const next = tour.getByRole('button', { name: 'Next', exact: true });
+  const place = await next.boundingBox();
+  const size = await tour.boundingBox();
+
+  // Where it comes in: the block lights up, and the card shows the photo itself.
+  await next.click();
+  assert.match(await tour.innerText(), /2 \/ 6/);
+  assert.match(await tour.locator('.words').innerText(), /^Camera input\s+The camera takes this photo\.$/);
+  assert.match(await block('Camera input').getAttribute('class'), /playing/);
+  assert.equal(await tour.locator('.exhibit img').getAttribute('src'), pictures['.vibecanvas/example/1-photo.png']);
+  assert.equal(await tour.locator('.exhibit img').getAttribute('alt'), 'What came out of “Camera input”');
+  assert.equal(await page.locator('.vc-parcel, .vc-dot').count(), 0, 'nothing has travelled yet');
+
+  // On to the next block: the photo travels along the line, and the card shows what this block made of it.
+  await next.click();
+  assert.match(await tour.locator('.words').innerText(), /^Animal crop\s*in “Preprocessing”\s+Everything but the cat is cut away\.$/);
+  assert.match(await block('Preprocessing').getAttribute('class'), /playing/);
+  assert.doesNotMatch(await block('Camera input').getAttribute('class'), /dim|playing/);
+  assert.equal(await page.locator('.vc-wire.flowing').count(), 1);
+  assert.equal(await page.locator('.vc-parcel image').getAttribute('href'), pictures['.vibecanvas/example/1-photo.png'], 'what travels is what the block before gave out');
+  assert.equal(await page.locator('.vc-dot').count(), 0);
+  assert.equal(await page.locator('.vc-wire-label').count(), 0, 'the picture says what the line carries, so its name stays away');
+  assert.equal(await tour.locator('.exhibit img').getAttribute('src'), pictures['.vibecanvas/example/2-cropped.png']);
+  await page.waitForTimeout(900);
+  await shot('37-example-step');
+
+  // A second step in the same block: it stays lit and nothing travels.
+  await next.click();
+  assert.match(await tour.locator('.words').innerText(), /^Resize and normalise\s*in “Preprocessing”/);
+  assert.match(await block('Preprocessing').getAttribute('class'), /playing/);
+  assert.equal(await page.locator('.vc-parcel, .vc-dot').count(), 0);
+
+  // What came out as words or amounts is shown as such.
+  await next.click();
+  assert.match(await block('Classifier').getAttribute('class'), /playing/);
+  assert.equal(await page.locator('.vc-parcel image').getAttribute('href'), pictures['.vibecanvas/example/3-small.png']);
+  assert.equal(await tour.locator('.exhibit.said').innerText(), '512 numbers. The first few: 0.12, 1.83, 0, 0.47');
+  await next.click();
+  assert.match(await tour.innerText(), /6 \/ 6/);
+  assert.deepEqual(await tour.locator('.exhibit .grid .name').allInnerTexts(), ['cat', 'dog']);
+  assert.deepEqual(await tour.locator('.exhibit .grid .value').allInnerTexts(), ['93%', '7%']);
+  assert.deepEqual(await tour.locator('.exhibit .grid .bar i').evaluateAll((bars) => bars.map((b) => b.style.width)), ['100%', '8%']);
+  assert.equal(await next.isDisabled(), true);
+  await page.waitForTimeout(700);
+  await shot('38-example-amounts');
+
+  // Whatever a step shows, the card keeps its size and the buttons their place, so Next is never chased.
+  for (const back of [5, 4, 3, 2, 1]) {
+    await tour.getByRole('button', { name: 'Back', exact: true }).click();
+    assert.match(await tour.innerText(), new RegExp(`${back} / 6`));
+    assert.deepEqual(await next.boundingBox(), place, `Next stays where it was at card ${back}`);
+    assert.deepEqual(await tour.boundingBox(), size, `and the card is the same size at card ${back}`);
+  }
+
+  // Pressing what is shown brings it up large; Escape puts it away again and leaves the example where it was.
+  await next.click();
+  await tour.getByRole('button', { name: 'Resume' }).click();
+  await tour.getByRole('button', { name: 'Show larger what came out of “Camera input”' }).click();
+  const large = page.locator('#large');
+  await large.waitFor();
+  assert.match(await large.innerText(), /Camera input\s+The camera takes this photo\./);
+  const big = await large.locator('img').boundingBox();
+  assert.ok(big.width >= 300, 'the picture is shown at a size that can be studied');
+  assert.equal(await tour.getByRole('button', { name: 'Resume' }).count(), 1, 'the example waits while it is looked at');
+  await page.waitForTimeout(300);
+  await shot('39-example-large');
+  await page.keyboard.press('Escape');
+  await large.waitFor({ state: 'detached' });
+  assert.match(await tour.innerText(), /2 \/ 6/);
+  await tour.getByRole('button', { name: /^Show larger/ }).click();
+  await large.click();
+  await large.waitFor({ state: 'detached' });
+
+  // Left to itself it moves on, more slowly than the story: there is something to look at.
+  await tour.getByRole('button', { name: 'Resume' }).click();
+  await page.waitForTimeout(3000);
+  assert.match(await tour.innerText(), /2 \/ 6/, 'not yet');
+  await tour.getByText('3 / 6').waitFor({ timeout: 3000 });
+
+  // Details goes into the block and tells the steps that happen there, with what comes in and goes on at its edges.
+  await tour.getByRole('button', { name: 'Details' }).click();
+  await page.waitForSelector('.vc-stub');
+  await tour.getByText('1 / 5').waitFor();
+  assert.match(await tour.innerText(), /A real example, inside “Preprocessing”/);
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  await next.click();
+  assert.match(await tour.locator('.words').innerText(), /^Camera input\s+The camera takes this photo\.$/);
+  assert.match(await page.locator('.vc-stub', { hasText: 'Camera input' }).getAttribute('class'), /playing/);
+  await next.click();
+  assert.match(await block('Animal crop').getAttribute('class'), /playing/);
+  assert.doesNotMatch(await tour.locator('.words').innerText(), /in “/, 'the block is on screen itself here');
+  assert.equal(await page.locator('.vc-parcel image').getAttribute('href'), pictures['.vibecanvas/example/1-photo.png']);
+  await next.click();
+  await next.click();
+  assert.match(await tour.locator('.words').innerText(), /^Feature backbone\s*in “Classifier”/);
+  assert.match(await page.locator('.vc-stub', { hasText: 'Classifier' }).getAttribute('class'), /playing/);
+  await tour.getByRole('button', { name: '↑ Back up' }).click();
+  await tour.getByText('3 / 6').waitFor();
+  assert.match(await tour.locator('.words').innerText(), /^Animal crop/);
+
+  // The story is one press away again, and closing leaves the map as it was.
+  await tour.getByRole('tab', { name: 'The story' }).click();
+  await tour.getByText('1 / 5').waitFor();
+  assert.equal(await tour.locator('.exhibit').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.locator('#ask').waitFor();
+  assert.equal(await page.locator('.vc-node.dim, .vc-node.playing, .vc-parcel').count(), 0);
+
+  // Beside an editor the canvas is narrow: the card still holds the picture, the words and every button.
+  await page.setViewportSize({ width: 700, height: 760 });
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await tour.getByRole('tab', { name: 'A real example' }).click();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  await next.click();
+  await next.click();
+  const card = await tour.boundingBox();
+  for (const part of [tour.locator('.exhibit'), tour.locator('.words'), tour.getByRole('button', { name: 'Close the walk-through' }), tour.locator('.count')]) {
+    const box = await part.boundingBox();
+    assert.ok(box.x >= card.x && box.x + box.width <= card.x + card.width + 0.5 && box.y >= card.y && box.y + box.height <= card.y + card.height + 0.5, 'everything stays on the card');
+  }
+  assert.ok((await tour.locator('.words').boundingBox()).width >= 220, 'with room left for the words');
+  await page.waitForTimeout(900);
+  await shot('40-example-narrow');
+  await page.close();
+});
+
+test('an example says what was only worked out, where the code failed, and where it left the map', async () => {
+  const pictures = await drawPictures();
+  const trace = traced(pictures, {
+    title: 'A photo taken in the dark',
+    steps: [
+      { at: 'camera', says: 'The camera takes this photo.', shows: { image: '.vibecanvas/example/1-photo.png' }, ran: true },
+      { at: 'door', says: 'Going by the code, the door would stay shut.', shows: { image: '.vibecanvas/example/not-there.png' }, ran: false },
+      { at: 'head', says: 'Only then does it try to tell cat from dog.', shows: { rows: [['cat', '?'], ['dog', '?']], head: ['Animal', 'How sure'] }, ran: true, problem: 'It stopped here: the photo was not the size it expects.' },
+    ],
+  });
+  await open({ ...base, drift: {}, unmapped: [], trace: { ...trace, stale: true } });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.getByRole('tab', { name: 'A real example' }).click();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  // The opening card: how much was really run, that the code has moved on since, and that the map is left somewhere.
+  const opening = await tour.locator('.words').innerText();
+  assert.match(opening, /2 of 3 steps show what really came out when the code was run\. The others were worked out by reading the code, and say so\./);
+  assert.match(opening, /The code has changed since this example was made\./);
+  assert.match(opening, /At one step it goes where the map shows no way\./);
+  assert.equal(await tour.getByRole('button', { name: 'Make it again' }).count(), 1);
+  assert.equal(await tour.getByRole('button', { name: 'Try another example' }).count(), 0);
+  await page.waitForTimeout(300);
+  await shot('41-example-old');
+
+  const next = tour.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  assert.doesNotMatch(await tour.locator('.words').innerText(), /Worked out|could not be shown|no way/, 'a step that ran and follows the map carries no remark');
+  // A step that was not run says so, and a picture the canvas cannot show is not left as a hole.
+  await next.click();
+  const guessed = await tour.locator('.words').innerText();
+  assert.match(guessed, /Worked out by reading the code, not run\./);
+  assert.match(guessed, /The picture for this step could not be shown\./);
+  assert.equal(await tour.locator('.exhibit').count(), 0);
+  assert.match(await tour.getAttribute('class'), /bare/);
+  // Where the code failed: the block is marked, and the card says what went wrong. Nothing on the map leads
+  // from the door back to the answer, and the card says that too.
+  await next.click();
+  const failed = await tour.locator('.words').innerText();
+  assert.match(failed, /It stopped here: the photo was not the size it expects\./);
+  assert.match(failed, /The map shows no way from “Pet door” to here\./);
+  assert.match(await block('Classifier').getAttribute('class'), /playing failed/);
+  assert.equal(await page.locator('.vc-wire.flowing, .vc-parcel, .vc-dot').count(), 0, 'nothing travels where the map has no line');
+  assert.deepEqual(await tour.locator('.exhibit th').allInnerTexts(), ['Animal', 'How sure']);
+  assert.deepEqual(await tour.locator('.exhibit td').allInnerTexts(), ['cat', '?', 'dog', '?']);
+  await page.waitForTimeout(900);
+  await shot('42-example-failed');
+
+  // "Make it again" opens the card that asks for one; nothing is sent before its button is pressed.
+  await tour.getByRole('button', { name: 'Back', exact: true }).click();
+  await tour.getByRole('button', { name: 'Back', exact: true }).click();
+  await tour.getByRole('button', { name: 'Back', exact: true }).click();
+  await tour.getByRole('button', { name: 'Make it again' }).click();
+  const ask = page.locator('#tour.ask');
+  await ask.waitFor();
+  assert.match(await ask.innerText(), /Watch another example go through\s+Claude Code follows one real case through your code and shows here what each block makes of it\. Your code is not changed\. It replaces the example there is now\./);
+  assert.deepEqual(await sent('runAgent'), []);
+
+  // A picture that is there but will not open is treated like one that is missing: no broken frame, and the card says so.
+  await page.keyboard.press('Escape');
+  await page.locator('#ask').waitFor();
+  const spoiled = { ...trace, title: 'A photo that will not open', steps: [{ ...trace.steps[0], shows: { image: '.vibecanvas/example/1-photo.png', src: 'data:image/png;base64,AAAA' } }, trace.steps[2]] };
+  await page.evaluate((t) => window.__push({ trace: t }), spoiled);
+  const again = page.locator('#tour.trace');
+  await again.waitFor();
+  await again.getByRole('button', { name: 'Next', exact: true }).click();
+  await again.getByText('The picture for this step could not be shown.').waitFor();
+  assert.equal(await again.locator('.exhibit').count(), 0);
+
+  // A table wider than the card: its columns share the room, long cells are shortened, and none is pushed out of sight.
+  const long = 'The watering rota for the whole of next week';
+  const wide = { ...trace, title: 'A wide table', steps: [{ ...trace.steps[2], problem: '', shows: { head: ['When', 'Who it was that came', 'Sure', 'What the door did'], rows: [['18:31', long, '98%', long]] } }, trace.steps[2]] };
+  // It arrives while the example before it is being watched: the new one is shown from its start.
+  await page.evaluate((t) => window.__push({ trace: t }), wide);
+  await page.getByText('A wide table').waitFor();
+  assert.match(await again.locator('.count').innerText(), /^1 \/ 3$/);
+  await again.getByRole('button', { name: 'Next', exact: true }).click();
+  const table = again.locator('.exhibit.table');
+  await table.waitFor();
+  const frame = await table.boundingBox();
+  assert.ok(frame.width <= 340.5, 'the table keeps to its room on the card: ' + frame.width);
+  const cells = await table.locator('td').evaluateAll((all) => all.map((td) => ({ right: td.getBoundingClientRect().right, cut: td.scrollWidth > td.clientWidth, words: td.textContent })));
+  assert.equal(cells.length, 4);
+  for (const cell of cells) assert.ok(cell.right <= frame.x + frame.width + 0.5, `“${cell.words}” stays inside the table`);
+  assert.deepEqual(cells.map((c) => c.cut), [false, true, false, true], 'the short cells are whole, the long ones are shortened');
+  await shot('45-example-wide-table');
+  // Pressed, it is shown large, where the long cells can be read in full.
+  await table.click();
+  const whole = page.locator('#large .exhibit.table');
+  await whole.waitFor();
+  assert.deepEqual(await whole.locator('td').evaluateAll((all) => all.map((td) => td.scrollWidth > td.clientWidth)), [false, false, false, false]);
+  // Its backdrop dims the whole map, edge to edge.
+  const dimmed = await page.locator('#large').boundingBox();
+  const stage = await page.locator('#large').evaluate((el) => { const r = el.offsetParent.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; });
+  assert.deepEqual(dimmed, stage);
+  await shot('46-example-wide-table-large');
+  await page.keyboard.press('Escape');
+  await page.close();
+});
+
+test('a real example is asked for on one card, starts only when its button is pressed, and plays when it arrives', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  // Offered among the next steps; pressing it explains what will happen instead of starting at once.
+  await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
+  const ask = page.locator('#tour.ask');
+  await ask.waitFor();
+  assert.equal(await page.locator('#ask').count(), 0, 'the card takes the place of the ask bar');
+  assert.match(await ask.innerText(), /Watch one real example go through\s+Claude Code follows one real case through your code and shows here what each block makes of it\. Your code is not changed\.\s+Make the example/);
+  assert.doesNotMatch(await ask.innerText(), /read only|replaces/);
+  assert.deepEqual(await sent('runAgent'), [], 'nothing has been asked of the agent yet');
+  assert.equal(await ask.getByRole('tab', { name: 'A real example' }).getAttribute('aria-selected'), 'true');
+  await page.waitForTimeout(300);
+  await shot('43-example-ask');
+  // Escape, or the cross, puts it away without asking for anything.
+  await page.keyboard.press('Escape');
+  await page.locator('#ask').waitFor();
+  assert.deepEqual(await sent('runAgent'), []);
+
+  // The same card is behind the second tab of Play, for as long as there is no example yet.
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
+  await ask.waitFor();
+  assert.equal(await page.locator('.vc-node.playing').count(), 0, 'the story has stopped');
+  // From there the story is one press back.
+  await ask.getByRole('tab', { name: 'The story' }).click();
+  await page.locator('#tour').getByText('1 / 5').waitFor();
+  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
+  await ask.waitFor();
+
+  // Naming a case is optional: with none named the agent picks a typical one.
+  await ask.getByRole('button', { name: 'Make the example' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'trace' }]);
+  await page.locator('#ask').waitFor();
+  await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
+  await ask.getByLabel('Which example to follow').fill('  a photo of the dog  ');
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'trace', text: 'a photo of the dog' });
+
+  // While the agent is at it the map is left alone, even once the example's file is there.
+  const pictures = await drawPictures();
+  const working = { title: 'Show a real example', model: 'opus', running: true, steps: ['Read src/camera.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 5000 };
+  await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
+  await page.locator('#activity').waitFor();
+  await page.evaluate((trace) => window.__push({ trace }), traced(pictures));
+  await page.waitForTimeout(600);
+  assert.equal(await page.locator('#tour').count(), 0, 'not played while it is still being written');
+  // When the agent has finished, the example plays by itself, from the top.
+  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'I followed the photo of the dog through.', tookMs: 61000 } }), working);
+  const tour = page.locator('#tour.trace');
+  await tour.waitFor();
+  assert.match(await tour.innerText(), /1 \/ 6[\s\S]*A photo of a tabby cat at the door/);
+  await page.waitForTimeout(400);
+  await shot('44-example-arrived');
+  // The same example arriving again (the canvas re-reads its files often) does not start it over.
+  await tour.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.evaluate((trace) => window.__push({ trace }), traced(pictures));
+  await page.waitForTimeout(500);
+  assert.match(await tour.innerText(), /2 \/ 6/);
+  await page.keyboard.press('Escape');
+  await page.evaluate((trace) => window.__push({ trace }), traced(pictures));
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#tour').count(), 0, 'nor does it open again once closed');
+
+  // While the agent is busy another example cannot be started, and the card says why.
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: null }));
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
+  await tour.getByRole('button', { name: 'Try another example' }).click();
+  await ask.waitFor();
+  assert.equal(await ask.getByRole('button', { name: 'Make the example' }).isDisabled(), true);
+  assert.equal(await ask.getByRole('button', { name: 'Make the example' }).getAttribute('title'), 'Claude Code is still working on the last task');
+  await ask.getByRole('button', { name: 'Close' }).click();
+  // An agent that may only read is said to be so, since nothing will be run.
+  await page.evaluate((settings) => window.__push({ agentRunning: false, trace: null, settings: { ...settings, letAgentTry: 'no' } }), base.settings);
+  await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
+  assert.match(await ask.innerText(), /Claude Code is set to read only, so it will work the example out without running anything\./);
+  await page.close();
+
+  // With no agent to make one and no example to play, Play offers nothing but the story.
+  await open({ ...base, drift: {}, unmapped: [], agents: [], agent: null });
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await page.locator('#tour').waitFor();
+  assert.equal(await page.locator('#tour .tabs').count(), 0);
+  await page.close();
+});
+

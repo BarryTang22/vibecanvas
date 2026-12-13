@@ -14,6 +14,15 @@
 - A map from an earlier version is not marked as wrong. The ask bar offers **Link the map to the
   code** instead.
 - A shared copy says in words where each part was found, and carries none of the quoted code.
+- **A real example.** Play has a second tab. Ask for a real example and the agent runs one real
+  case through your own code, without changing it, and writes down what each block gave out. The
+  canvas plays it on the map: each block lights up in turn, the card shows what came out of it (a
+  picture, a few bars, a small table or a few words), and a picture travels along the line into
+  the next block. Name the case yourself or let the agent pick a typical one.
+- The example says how far it can be trusted: how many steps really came out of the running code,
+  which were only worked out by reading, where the code failed, where it goes somewhere the map
+  shows no way to, and whether the code has changed since it was made.
+- A shared copy does not carry a real example, since it holds the project's own data.
 
 ## 0.1.1
 

@@ -21,7 +21,10 @@ to the program's path when it is somewhere else.
 - `src/shared/` holds the logic used by both sides. `model.ts`: levels, layers, which block each
   file belongs to, the request list and the feedback text. `layout.ts`: where blocks go (the main
   row, and what hangs off it) and how lines are routed around them; plain geometry, no library.
-  `proof.ts`: looking up, in the code, the places the map points to.
+  `proof.ts`: looking up, in the code, the places the map points to. `trace.ts`: a real example
+  followed through the system (the canvas says "a real example"; the code says trace, because
+  `example` already names the sample map): reading what the agent wrote down, and walking it
+  across a level of the map.
 - `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
 - `src/webview/` is the canvas, built with React and React Flow.
 - `test/` holds the three test suites, with made-up projects to run them on.
@@ -56,15 +59,16 @@ exec node scripts/release-check.mjs --quiet
 The test suites use a stand-in for Claude Code. `test/trial/` holds small tools for trying the
 canvas's tasks against the real one, outside VS Code, on any project folder. They start Claude
 Code exactly as the extension does, so they use your Claude usage. `inside` with a block id is
-**Draw what is inside**, and `plan` is **Plan it**, read from the sketch saved in the project.
+**Draw what is inside**, `plan` is **Plan it**, read from the sketch saved in the project, and
+`trace` is **A real example**, with the case to follow as its words.
 `TRIAL_DRY=1` prints the task's words without running it, `TRIAL_NO_MCP=1` keeps your own connected
 services away from a project you downloaded, `TRIAL_FRESH=1` starts a conversation of its own
 instead of carrying on an earlier one, and `TRIAL_BUDGET=1.50` stops a run once it has used that
 much, counted in dollars at list prices.
 
 ```
-node test/trial/trial.mjs <project> map|inside|sync|plain|check|propose|revise|plan|build|buildProposal|feedback ["words"] [blockId]
-node test/trial/check.mjs <project>        # is the map it wrote sound: files, levels, layers, wording, places in the code
+node test/trial/trial.mjs <project> map|inside|sync|plain|check|trace|propose|revise|plan|build|buildProposal|feedback ["words"] [blockId]
+node test/trial/check.mjs <project>        # is the map it wrote sound: files, levels, layers, wording, places in the code; and a real example, if one was made
 node test/trial/checkplan.mjs <project>    # does a plan keep to the sketch it was made from
 node test/trial/feedback.mjs <project> '<items json>'   # writes the requests file as the canvas would
 ```

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as M from '../src/shared/model.ts';
 import * as R from '../src/shared/requests.ts';
 import * as P from '../src/shared/proof.ts';
+import * as T from '../src/shared/trace.ts';
 import { sharedState } from '../src/shared/share.ts';
 import { graph as example } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
@@ -10,7 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { HOOK_FILE, guide, hookScript, prompts, upsertPointer, withHook } from '../src/extension/agentGuide.ts';
+import { EXAMPLE_GUIDE, HOOK_FILE, exampleGuide, guide, hookScript, prompts, upsertPointer, withHook } from '../src/extension/agentGuide.ts';
 
 const { graph, problems } = M.normalizeGraph(example);
 
@@ -516,7 +517,7 @@ test('the hook script blocks once when code is newer than the map', { skip: proc
 test('agent prompts are safe to pass as a single argument', () => {
   const big = prompts.map({ files: 5000, overview: '-x/  5000' });
   const inside = prompts.inside({ id: '-x', label: '-x', file: 'graph.json', layer: 'inside/-x.json', files: ['-x'], count: 0, overview: '' });
-  for (const p of [prompts.map(), big, inside, prompts.sync(), prompts.sync('-x'), prompts.feedback, prompts.build('-x --help')]) {
+  for (const p of [prompts.map(), big, inside, prompts.sync(), prompts.sync('-x'), prompts.feedback, prompts.build('-x --help'), prompts.trace(), prompts.trace('-x --help')]) {
     assert.ok(!p.startsWith('-'), 'cannot be mistaken for a command-line flag');
     assert.match(p, /\.vibecanvas\//);
   }
@@ -1430,3 +1431,256 @@ test('a copy for sharing says where each part is in the code, but carries none o
   assert.deepEqual(copy.proof, report, 'what was found travels with the copy');
   assert.equal(g.nodes.find((n) => n.id === 'camera')!.proof![0].quote, 'def on_motion(frame):', 'the map itself is left as it was');
 });
+
+// ---- a real example, followed through the system ----
+
+/** One case as the agent would write it down for the test map: a photo from the camera to the answer. */
+const followed = () => ({
+  title: 'A photo of a tabby cat at the door',
+  steps: [
+    { at: 'camera', says: 'The camera takes this photo.', shows: { image: '.vibecanvas/example/1-photo.png' }, ran: true },
+    { at: 'crop', says: 'Everything but the cat is cut away.', shows: { image: '.vibecanvas/example/2-cropped.png' }, ran: true },
+    { at: 'normalise', says: 'The photo is shrunk.', shows: { image: '.vibecanvas/example/3-small.png' }, ran: true },
+    { at: 'backbone', says: 'The photo becomes 512 numbers.', shows: { text: '512 numbers. The first few: 0.12, 1.83, 0, 0.47' }, ran: true },
+    { at: 'head', says: 'It is 93% sure this is the cat.', shows: { bars: [['cat', 0.93, '93%'], ['dog', 0.07, '7%']] }, ran: true },
+  ],
+});
+/** The same example once the canvas has said where each of its pictures can be loaded from. */
+const withPictures = (trace: M.Trace): M.Trace => ({
+  ...trace,
+  steps: trace.steps.map((s) => (s.shows?.image ? { ...s, shows: { ...s.shows, src: 'shown:' + s.shows.image } } : s)),
+});
+
+test('a real example is read leniently: only steps in blocks of the map, only what the canvas can show', () => {
+  const trace = T.normalizeTrace(followed(), graph)!;
+  assert.equal(trace.title, 'A photo of a tabby cat at the door');
+  assert.deepEqual(trace.steps.map((s) => s.at), ['camera', 'crop', 'normalise', 'backbone', 'head']);
+  assert.deepEqual(trace.steps[0], { at: 'camera', says: 'The camera takes this photo.', shows: { image: '.vibecanvas/example/1-photo.png' }, ran: true, problem: '' });
+  assert.deepEqual(trace.steps[4].shows, { bars: [{ label: 'cat', value: 0.93, shown: '93%' }, { label: 'dog', value: 0.07, shown: '7%' }] });
+  assert.deepEqual(T.tracePictures(trace), ['.vibecanvas/example/1-photo.png', '.vibecanvas/example/2-cropped.png', '.vibecanvas/example/3-small.png']);
+  assert.deepEqual(T.traceBlocks(trace), ['camera', 'crop', 'normalise', 'backbone', 'head']);
+
+  // Nothing to show is no example at all, not an empty one.
+  for (const nothing of [null, undefined, 'x', 7, [], {}, { steps: [] }, { steps: 'many' }, { title: 'Only a name' }, { steps: [{ at: 'nowhere', says: 'x' }] }]) {
+    assert.equal(T.normalizeTrace(nothing, graph), null);
+  }
+
+  const odd = T.normalizeTrace({
+    title: '  ',
+    steps: [
+      null,
+      'a step',
+      { at: 'ghost', says: 'A block the map does not have.' },
+      // Seen running only when the file says exactly so: a word or a number is not a yes.
+      { at: 'camera', says: 'Said to have run.', ran: 'yes', shows: 'just words' },
+      { at: 'camera', ran: 1, shows: 12.5 },
+      // A picture has to be a picture inside the project; a drawing that can carry a program is not shown.
+      { at: 'crop', says: 'Outside the project.', shows: { image: '../secret.png' } },
+      { at: 'crop', says: 'From the internet.', shows: { image: 'https://example.com/cat.png' } },
+      { at: 'crop', says: 'Somewhere else on the machine.', shows: { image: '/etc/cat.png' } },
+      { at: 'crop', says: 'A drawing with a program in it.', shows: { image: '.vibecanvas/example/cat.svg' } },
+      { at: 'crop', says: 'Written the Windows way.', shows: { image: '.\\.vibecanvas\\example\\Cat.JPG' } },
+      // Amounts written as pairs or as named fields; what is not a number is left out.
+      { at: 'head', says: 'Amounts.', shows: { bars: [{ label: 'cat', value: '0.9' }, ['dog', 0.1], ['bird', 'many'], ['', 3], 'x', ['fish', null]] } },
+      { at: 'head', says: 'A table.', shows: { head: ['Plant', 'Sown'], rows: [['Carrot', '12 March'], 'Leek', [], ['Bean', 4, 'a', 'b', 'c too many']] } },
+      { at: 'head', says: 'Stopped here.', problem: 'The file with what it learned is missing.', ran: true },
+    ],
+  }, graph)!;
+  assert.equal(odd.title, 'One example');
+  assert.deepEqual(odd.steps.map((s) => [s.at, s.ran]), [['camera', false], ['camera', false], ['crop', false], ['crop', false], ['crop', false], ['crop', false], ['crop', false], ['head', false], ['head', false], ['head', true]]);
+  assert.deepEqual(odd.steps[0].shows, { text: 'just words' });
+  assert.deepEqual(odd.steps[1].shows, { text: '12.5' });
+  assert.deepEqual(odd.steps.slice(2, 6).map((s) => s.shows), [null, null, null, null]);
+  assert.deepEqual(odd.steps[6].shows, { image: '.vibecanvas/example/Cat.JPG' });
+  assert.deepEqual(odd.steps[7].shows, { bars: [{ label: 'cat', value: 0.9, shown: '0.9' }, { label: 'dog', value: 0.1, shown: '0.1' }] });
+  assert.deepEqual(odd.steps[8].shows, { head: ['Plant', 'Sown'], rows: [['Carrot', '12 March'], ['Leek'], ['Bean', '4', 'a', 'b']] });
+  assert.equal(odd.steps[9].problem, 'The file with what it learned is missing.');
+  // The real agent once put a table's rows and its column names together under "rows": read all the same.
+  const nested = T.normalizeTrace({ steps: [
+    { at: 'camera', says: 'x', shows: { rows: { head: ['when', 'who'], rows: [['18:31', 'cat']] } } },
+    { at: 'camera', says: 'x', shows: { table: { head: ['when', 'who'], rows: [['18:31', 'cat']] } } },
+    { at: 'camera', says: 'x', shows: { head: ['when', 'who'], rows: { rows: [['18:31', 'cat']] } } },
+  ] }, graph)!;
+  for (const step of nested.steps) assert.deepEqual(step.shows, { rows: [['18:31', 'cat']], head: ['when', 'who'] });
+  // The columns of a table share the room on the card: short ones take what they need, long ones split the rest.
+  assert.deepEqual(T.shareRoom([40, 20, 30], 200), [40, 20, 30]);
+  assert.deepEqual(T.shareRoom([300, 20, 30], 200), [150, 20, 30]);
+  assert.deepEqual(T.shareRoom([300, 20, 200], 200), [90, 20, 90]);
+  assert.deepEqual(T.shareRoom([100, 100, 100, 100], 200), [50, 50, 50, 50]);
+  assert.deepEqual(T.shareRoom([], 200), []);
+
+  // What would swamp a caption is cut to size: twenty-four steps, eight amounts, eight rows, a few lines of text.
+  const long = T.normalizeTrace({
+    title: 'x'.repeat(500),
+    steps: Array.from({ length: 40 }, (_, i) => ({
+      at: 'camera',
+      says: 'word '.repeat(200),
+      shows: i === 0 ? { text: 'y'.repeat(5000) } : i === 1 ? { bars: Array.from({ length: 30 }, (_, j) => ['n' + j, j]) } : { rows: Array.from({ length: 30 }, (_, j) => [j, 'z'.repeat(300)]) },
+    })),
+  }, graph)!;
+  assert.equal(long.steps.length, 24);
+  assert.ok(long.title.length <= 120 && long.title.endsWith('…'));
+  assert.ok(long.steps[0].says.length <= 320 && long.steps[0].shows!.text!.length <= 600);
+  assert.equal(long.steps[1].shows!.bars!.length, 8);
+  assert.equal(long.steps[2].shows!.rows!.length, 8);
+  assert.ok(long.steps[2].shows!.rows![0][1].length <= 80);
+
+  // A block that is only asked for is not a place where anything can happen yet.
+  const drawn = R.requestBlock([], null);
+  const asked = M.withRequests(graph, drawn.items);
+  assert.ok(asked.nodes.some((n) => n.id === drawn.tempId && n.requested));
+  assert.equal(T.normalizeTrace({ steps: [{ at: drawn.tempId, says: 'x' }] }, asked), null);
+
+  assert.equal(T.plainNumber(0.931234), '0.931');
+  assert.equal(T.plainNumber(12), '12');
+  assert.equal(T.plainNumber(1234567.891), '1230000');
+  assert.equal(T.plainNumber(-0.000123456), '-0.000123');
+  assert.equal(T.plainNumber(Number.NaN), '');
+});
+
+test('an example walks across the map: lit block by lit block, along the connections, with what came out', () => {
+  const trace = withPictures(T.normalizeTrace(followed(), graph)!);
+  const top = T.traceTour(M.levelView(graph, null, [], {}), graph, trace);
+  // It opens with what the example is; each step after that lights the block on screen that it happens in.
+  assert.deepEqual(top.map((s) => [s.node, s.label, s.edge]), [
+    ['', 'A real example', null],
+    ['camera', 'Camera input', null],
+    ['preprocess', 'Animal crop', 'camera→preprocess'],
+    ['preprocess', 'Resize and normalise', null],
+    ['model', 'Feature backbone', 'preprocess→model'],
+    ['model', 'Cat/dog head', null],
+  ]);
+  assert.equal(top[0].summary, 'A photo of a tabby cat at the door');
+  assert.equal(top[2].summary, 'Everything but the cat is cut away.');
+  // A step in a block inside the lit one says so, and what the block before gave out travels in along the line.
+  assert.deepEqual(top[1].shown, { block: 'camera', inside: '', exhibit: trace.steps[0].shows, ran: true, problem: '', gap: '', carried: '', back: false });
+  assert.deepEqual(top[2].shown, { block: 'crop', inside: 'Preprocessing', exhibit: trace.steps[1].shows, ran: true, problem: '', gap: '', carried: 'shown:.vibecanvas/example/1-photo.png', back: false });
+  assert.equal(top[2].fromId, 'camera');
+  // Two steps in the same lit block: nothing travels, and the block stays lit.
+  assert.equal(top[3].shown!.carried, '');
+  assert.equal(top[3].fromId, undefined);
+  assert.equal(top[4].shown!.carried, 'shown:.vibecanvas/example/3-small.png');
+  // What came out as words or amounts travels as a dot, not as a picture.
+  assert.equal(top[5].shown!.carried, '');
+  assert.equal(T.walkGaps(top), 0);
+
+  // Inside a block only what happens there is told, with what comes in and what goes on shown on the pills.
+  const inside = T.traceTour(M.levelView(graph, 'preprocess', [], {}), graph, trace);
+  assert.deepEqual(inside.map((s) => [s.node, s.label, s.edge]), [
+    ['', 'A real example, inside “Preprocessing”', null],
+    ['in:camera', 'Camera input', null],
+    ['crop', 'Animal crop', 'in:camera→crop'],
+    ['normalise', 'Resize and normalise', 'crop→normalise'],
+    ['out:model', 'Feature backbone', 'normalise→out:model'],
+  ]);
+  assert.equal(inside[2].shown!.inside, '');
+  assert.equal(inside[4].shown!.inside, 'Classifier', 'the pill stands for the block around it');
+  assert.equal(inside[3].shown!.carried, 'shown:.vibecanvas/example/2-cropped.png');
+  // A part of the system the example never reaches has nothing to walk.
+  assert.deepEqual(T.traceTour(M.levelView(graph, 'model', [], {}), graph, withPictures(T.normalizeTrace({ steps: [{ at: 'camera', says: 'x' }] }, graph)!)), []);
+});
+
+test('where an example goes somewhere the map shows no way to, the walk says so', () => {
+  const walk = (ids: string[]) => T.normalizeTrace({ steps: ids.map((at) => ({ at, says: 'At ' + at + '.', ran: true })) }, graph)!;
+  // Leaving out blocks that only pass the case on is not a fault, and neither is going back along a connection.
+  const leap = walk(['camera', 'head', 'backbone', 'door', 'notify', 'crop']);
+  const top = T.traceTour(M.levelView(graph, null, [], {}), graph, leap);
+  assert.deepEqual(top.slice(1).map((s) => [s.node, s.edge, s.shown!.gap]), [
+    ['camera', null, ''],
+    // Straight from the camera to the answer: the map shows a way there, through the blocks in between.
+    ['model', null, ''],
+    ['model', null, ''],
+    ['door', null, ''],
+    // From the door nothing leads on to the phone, and from the phone nothing leads back to the cropping.
+    ['notify', null, 'Pet door'],
+    ['preprocess', null, 'Phone alert'],
+  ]);
+  assert.equal(T.walkGaps(top), 2);
+  assert.deepEqual(T.traceGaps(graph, leap), [{ from: 'door', to: 'notify' }, { from: 'notify', to: 'crop' }]);
+  // Where the map shows no way, nothing travels, even if the level happens to draw a line between the two lit blocks.
+  const sideways = walk(['door', 'head']);
+  assert.deepEqual(T.traceTour(M.levelView(graph, null, [], {}), graph, sideways).slice(1).map((s) => [s.node, s.edge, s.shown!.gap]), [['door', null, ''], ['model', null, 'Pet door']]);
+  assert.deepEqual(T.traceGaps(graph, sideways), [{ from: 'door', to: 'head' }]);
+
+  // Inside a block the same is said at the step it happens, about the block the example really came from.
+  const inside = T.traceTour(M.levelView(graph, 'model', [], {}), graph, leap);
+  assert.deepEqual(inside.slice(1).map((s) => [s.node, s.edge, s.shown!.gap]), [
+    ['head', null, ''],
+    ['backbone', 'backbone→head', ''],
+  ]);
+  // Against the arrow the line is there, and the example travels it backwards.
+  assert.equal(inside[2].shown!.back, true);
+  assert.deepEqual(T.traceTour(M.levelView(graph, 'model', [], {}), graph, walk(['notify', 'head'])).slice(1).map((s) => [s.node, s.shown!.gap]), [['head', 'Phone alert']]);
+
+  // An example that follows the map has no gaps; nor has one that goes into a block and back out of it,
+  // or one that returns what was asked for to the block that asked.
+  assert.deepEqual(T.traceGaps(graph, T.normalizeTrace(followed(), graph)!), []);
+  assert.deepEqual(T.traceGaps(graph, walk(['preprocess', 'crop', 'preprocess', 'model', 'head'])), []);
+  assert.deepEqual(T.traceGaps(graph, walk(['camera', 'notify', 'camera'])), []);
+  // A connection drawn between two blocks holds for everything inside them.
+  const coarse = M.normalizeGraph({
+    nodes: [{ id: 'a', label: 'A' }, { id: 'a1', label: 'A1', parent: 'a' }, { id: 'b', label: 'B' }, { id: 'b1', label: 'B1', parent: 'b' }, { id: 'b2', label: 'B2', parent: 'b' }, { id: 'c', label: 'C' }],
+    edges: [{ from: 'a', to: 'b', label: 'x' }, { from: 'b2', to: 'c', label: 'y' }],
+  }).graph;
+  const through = (ids: string[]) => T.traceGaps(coarse, T.normalizeTrace({ steps: ids.map((at) => ({ at, says: 'x' })) }, coarse)!);
+  assert.deepEqual(through(['a1', 'b2', 'c']), [], 'into B by the line between the two outer blocks, and on to C by the line from the block inside B');
+  assert.deepEqual(through(['a1', 'b1', 'c']), [{ from: 'b1', to: 'c' }], 'the line to C leaves from the other block inside B');
+  assert.deepEqual(through(['c', 'a1']), [{ from: 'c', to: 'a1' }]);
+  // Two blocks side by side in the same block are not joined by sharing it.
+  assert.deepEqual(through(['b1', 'b2']), [{ from: 'b1', to: 'b2' }]);
+});
+
+test('an example says how far it can be trusted, and a copy for sharing does not carry it', () => {
+  const all = T.normalizeTrace(followed(), graph)!;
+  assert.equal(T.traceTrust(all), 'Each step shows what really came out when the code was run.');
+  const some = { ...all, steps: all.steps.map((s, i) => ({ ...s, ran: i < 3 })) };
+  assert.equal(T.traceTrust(some), '3 of 5 steps show what really came out when the code was run. The others were worked out by reading the code, and say so.');
+  const none = { ...all, steps: all.steps.map((s) => ({ ...s, ran: false })) };
+  assert.equal(T.traceTrust(none), 'Worked out by reading the code. Nothing was run, so take what is shown as an illustration.');
+  assert.deepEqual(T.traceRan(some), { ran: 3, of: 5 });
+
+  // It holds the project's own data, so the page saved with Share leaves it out.
+  const state = { graph, trace: all, items: [], problems: [], drift: {}, unmapped: [] } as unknown as M.CanvasState;
+  assert.equal(sharedState(state, '13 December 2026').trace, null);
+  assert.ok(!JSON.stringify(sharedState(state, '13 December 2026')).includes('tabby'));
+});
+
+test('a real example is offered once the map can carry one, and the helper is told how to make it', () => {
+  const g = M.normalizeGraph(example).graph;
+  // Offered last, where there is room for it, and not while the map is behind.
+  assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false, false).map((s) => [s.label, s.task]), [['Check that it works', 'check'], ['Build “Decision rules”', 'build'], ['Show a real example', 'trace']]);
+  assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, true, false).map((s) => s.label), ['Link the map to the code', 'Check that it works', 'Build “Decision rules”'], 'what moves the project on comes first');
+  assert.deepEqual(M.nextSteps(g, null, {}, true, {}, undefined, false, false).map((s) => s.label), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
+  assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false, true).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
+  assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”'], 'left out unless the canvas says there is none yet');
+  // With a single part built there is nothing for an example to travel between.
+  const lone = M.normalizeGraph({ nodes: [{ id: 'a', label: 'Only part', status: 'built', files: ['a.py'] }, { id: 'b', label: 'Later', status: 'planned' }], edges: [] }).graph;
+  assert.ok(!M.nextSteps(lone, null, {}, false, {}, undefined, false, false).some((s) => s.task === 'trace'));
+  assert.equal(M.TRACE_STEP, 'Show a real example');
+
+  // The request names the instructions to follow and the case the user asked for, when they named one.
+  assert.match(prompts.trace(), /Read \.vibecanvas\/AGENT_GUIDE\.md first\. Then show the user one real example passing through this system, following \.vibecanvas\/EXAMPLE_GUIDE\.md from start to finish\. Do not change any code and do not change the map\./);
+  assert.match(prompts.trace(), /The user named no particular example: pick the most typical one\.$/);
+  assert.match(prompts.trace('a photo of the dog'), /The example the user asked for:\na photo of the dog$/);
+  assert.equal(EXAMPLE_GUIDE, 'EXAMPLE_GUIDE.md');
+  // The rulebook sends a request made in the user's own words to the same instructions.
+  assert.match(guide, /## A real example\n\nWhen the user asks for a real example, a running example, a demo/);
+  assert.match(guide, /Read\s+`\.vibecanvas\/EXAMPLE_GUIDE\.md` and follow it/);
+  // The instructions: real code, one case, nothing changed, nothing made up, and where the pictures go.
+  assert.match(exampleGuide, /Do not change the project's code and do not change the map\./);
+  assert.match(exampleGuide, /Keep that script and\s+everything it writes in `\.vibecanvas\/example\/`/);
+  assert.match(exampleGuide, /Do not install anything and do not use the internet\./);
+  assert.match(exampleGuide, /Never make up a value and mark it as run/);
+  assert.match(exampleGuide, /Leave out passwords, keys and the personal details of real people\./);
+  assert.match(exampleGuide, /as PNG, JPEG, GIF or WebP/);
+  assert.match(exampleGuide, /When it goes somewhere the map shows no way to, keep the step as it is\. The\s+canvas decides by its own rule which steps to point out/);
+  assert.match(exampleGuide, /Do not say what the canvas will or will not mark\./);
+  assert.match(exampleGuide, /If the case took a path the map does not show, or the code failed on\s+the way, say that first/);
+  assert.match(exampleGuide, /with a\s+stand-in around it[\s\S]*counts as run; say in your closing message what you stood in for\./);
+  // The example the instructions give is itself one the canvas reads whole.
+  const shown = JSON.parse(exampleGuide.match(/```json\n([\s\S]*?)\n```/)![1]);
+  const read = T.normalizeTrace(shown, M.normalizeGraph(shipped).graph)!;
+  assert.deepEqual(read.steps.map((s) => [s.at, s.ran]), [['camera', true], ['crop', true], ['backbone', true], ['head', true], ['door', false]]);
+  assert.deepEqual(read.steps[3].shows, { bars: [{ label: 'cat', value: 0.93, shown: '93%' }, { label: 'dog', value: 0.07, shown: '7%' }] });
+});
+

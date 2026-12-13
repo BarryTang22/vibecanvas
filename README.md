@@ -11,6 +11,8 @@ the map and keeps it up to date as it works. You read it, and steer.
 
 - **Map.** One click draws a project that already has code. Open a block to see what is inside it.
 - **Play.** A walk-through of how the system works, one step at a time, in plain words.
+- **A real example.** Ask for one, and the agent runs one real case through your code. The canvas
+  plays it on the map: what each block made of it, travelling on to the next.
 - **Ask.** Type what you want under the map. Pick a block first and your words are about that block.
 - **Sketch, plan, then build.** Draw a few boxes, let the agent turn them into a plan, and have it
   built only when the plan looks right.
@@ -22,6 +24,10 @@ the map and keeps it up to date as it works. You read it, and steer.
 **Play** tells the story one step at a time:
 
 ![Play: the current block is lit up and a caption says what it does](docs/pictures/play.png)
+
+**A real example** follows one case through your own code, and shows what came out of each block:
+
+![A real example: the photo travels along the line into the next block, and the card shows what that block made of it](docs/pictures/example.png)
 
 **A plan** is drawn dashed and explained before anything is built:
 
@@ -89,6 +95,8 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   is in the code, and what it receives and produces. Click the background to close it.
 - **To see the code behind a block or a line:** click it, then click a sentence under **Code**.
   The file opens beside the map with that line picked out.
+- **To watch one real case go through:** click **Play**, then **A real example**. The first time,
+  the agent makes one: name a case, or leave the line empty and it picks a typical one.
 - **To change the design:** select a block and write what should change, use **Add block**, or drag
   from the dot on a block's right edge to another block. Then click **Send to Claude Code**.
   Blocks you add by hand are a sketch: **Plan it** turns them into a plan before anything is built.
@@ -131,10 +139,13 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **Share.** **Share** saves the map as one web page. Anyone can open it in a browser, without
   VS Code: they can open blocks, read them and press Play, but not change anything. It carries
   the map, the check results and, in words, where each part was found in the code. None of your
-  code goes with it, not even the lines the map points to.
+  code goes with it, not even the lines the map points to, and no real example, because that is
+  your project's own data.
 - **What next?** While the ask bar is empty it offers up to three next steps drawn from the map:
   fix a part that failed, update a map that has fallen behind, link a map to the code when it
-  never was, check what has not been tried, build a part that is only planned. One click starts it.
+  never was, check what has not been tried, build a part that is only planned, show a real
+  example. One click starts it; a real example first says what will happen and lets you name
+  a case.
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
@@ -149,6 +160,20 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   a flow of its own, **Details** pauses there, walks through its inside, and **Back up** carries on
   from where you left. It also works through blocks opened in place. It tells the story the map
   describes; it does not run your code.
+- **A real example.** Play tells what each part does. A real example shows it happening to one
+  case. Click **Play**, choose **A real example**, say which case if you care, and press **Make
+  the example**. The agent picks one typical thing your system is given (a sample photo, the first
+  row of your data), runs your own code on it, and writes down what each block gave out. It does
+  not change your code. When it has finished, the example plays by itself. Each block lights up in
+  turn and the card shows what came out of it: a picture, a few bars, a small table or a few
+  words. Press it to see it large. Where a block gave out a picture, that picture travels along
+  the line into the next block. **Details** follows the example into a block.
+  The example says how far it can be trusted. Its first card says how many steps really came out
+  of the running code. A step the agent only worked out by reading says so, a step where the code
+  failed is lit in red with what went wrong, and a step that goes somewhere the map shows no way
+  to says that too, which is often the quickest way to notice that the system does not do what
+  you thought. When the code has changed since, the first card says so and offers **Make it
+  again**. One example is kept at a time; a new one replaces it.
 - **Everyday words.** The agent is told to write every name and explanation for someone who has
   never programmed, with an `about` line for the whole system and a `story` for each block that
   Play reads out. If a map still reads like engineering notes, **Hard to follow? Rewrite in plain
@@ -224,9 +249,9 @@ In the background it can read and edit files in the project without asking, beca
 task is the permission. Tasks that only touch the map (**Map this project**, **Draw what is
 inside**, **Update map**, a suggestion for **Add block**, a plan) get file reading and writing tools only.
 
-Tasks that build or check may also run commands, inside Claude Code's own sandbox: a command can
-write only inside the project folder (and the system's temporary folder) and cannot reach the
-internet, and it cannot ask to leave the sandbox. So the agent can run the project's tests and
+Tasks that build, check or follow a real example may also run commands, inside Claude Code's
+own sandbox: a command can write only inside the project folder (and the system's temporary
+folder) and cannot reach the internet, and it cannot ask to leave the sandbox. So the agent can run the project's tests and
 programs, but cannot install packages or touch anything else on the machine. For those, open the
 card's details and choose **Continue in terminal**, which opens the same conversation in a VS Code
 terminal where Claude Code asks for each permission as usual. To keep the agent from running
@@ -246,7 +271,7 @@ On **auto**, the default:
 | Task | Model |
 |---|---|
 | Update map, Check | balanced (`sonnet`) |
-| Map this project, Draw what is inside | best (`opus`) |
+| Map this project, Draw what is inside, A real example | best (`opus`) |
 | Plan it, Plan it first, a suggestion for Add block | the planning model: best (`opus`) unless you name another |
 | Build, or requests sent from the canvas | the fast model (`haiku`) reads the task and answers "simple" or "complex"; simple goes to balanced, complex to best |
 
@@ -274,9 +299,9 @@ location of each agent's program if it is not found automatically.
 
 ## Files
 
-Starting an agent from the canvas writes three things to your project: `.vibecanvas/AGENT_GUIDE.md`,
-a short section in `CLAUDE.md` and `AGENTS.md` that points the agent at it, and a Claude Code hook
-in `.claude/settings.json`. The hook runs `.vibecanvas/check-map.sh` when Claude finishes a turn and
+Starting an agent from the canvas writes three things to your project: `.vibecanvas/AGENT_GUIDE.md`
+(with `EXAMPLE_GUIDE.md` beside it), a short section in `CLAUDE.md` and `AGENTS.md` that points the
+agent at it, and a Claude Code hook in `.claude/settings.json`. The hook runs `.vibecanvas/check-map.sh` when Claude finishes a turn and
 sends it back once if source files are newer than the map.
 
 Everything else lives in `.vibecanvas/` in your project:
@@ -290,10 +315,15 @@ Everything else lives in `.vibecanvas/` in your project:
 | `layout.json` | the canvas | The blocks you dragged, and where to |
 | `proposal.json` | the agent | Its suggestion for something you asked to add, or its plan from your sketch or description, until you build or discard it |
 | `checks.json` | the agent | What it found when it last tried the system: works, broken or untried per block |
+| `example.json` | the agent | One real case followed through your code: what each block made of it, and whether that was seen running |
+| `example/` | the agent | The pictures of that example, and the small script the agent ran to make them. The canvas shows pictures from this folder only |
 | `AGENT_GUIDE.md` | the canvas | The map format and rules the agent follows |
+| `EXAMPLE_GUIDE.md` | the canvas | What the agent follows when you ask for a real example |
 | `check-map.sh` | the canvas | The Claude Code hook that keeps the map from falling behind |
 
 Commit `graph.json`, the `inside` folder, `layout.json` and `AGENT_GUIDE.md` if you want the map to travel with the code.
+`example.json` and the `example` folder hold one case of your own data: commit them only if that
+is fine to share.
 
 ## Limits
 
@@ -311,6 +341,16 @@ What has and has not been tried:
   the map pointed at. Every place the agent gave was found (38 on one map, 39 on the other), and
   after the change it had moved its pointer in the same turn. Larger projects, maps kept in
   layers, and Codex have not been tried with it.
+- A real example has been tried with the real agent on two small practice projects only: a photo
+  classifier of 14 code files and a website of 24. It made three examples, of seven and eight
+  steps. It marked every step as run, saved its pictures from what the project's own code gave
+  out, and changed no code; the classifier's figures are the ones the program itself prints.
+  One of the three was asked for in plain words rather than with the button, and came out the
+  same way. On the website the agent could not open a connection from inside
+  the sandbox, so it called the website's code directly and said so; it also reported two places
+  where the map and the code disagreed. Projects that need something installed or a paid
+  service, larger projects, maps kept in layers, examples worked out by reading alone, and Codex
+  have not been tried with it.
 - VibeCanvas is built for projects made with a coding agent, including ones that have grown to a
   few hundred files. It can map a far larger codebase a layer at a time, but it is not tuned for
   that, and the bigger a part is, the less of it the agent can read before drawing it.
@@ -327,6 +367,16 @@ How it behaves:
   since two parts often meet in a third one's code. A file larger than 2 MB is not read, so a
   place in it counts as not found. Blocks that are only planned, blocks with other blocks drawn
   inside them, and blocks with no code of their own are not asked for a place.
+- A real example is one case, written down by the agent. A step marked as run shows what the
+  agent says it saw come out of your code; the canvas cannot check that for itself, and it does
+  not run your code. What it does check: that every step is in a block of the map, whether the
+  map shows a way from each step to the next, that each picture is an ordinary picture file
+  (PNG, JPEG, GIF or WebP, up to 4 MB) inside `.vibecanvas/example/`, and whether code the example
+  passes through has changed since. An example may skip blocks that only pass the case on, so
+  only a step the map gives no way of reaching is called out, and an answer that comes straight
+  back along a connection is not. On Windows, and with **May it try what it builds** set to No,
+  the agent runs nothing in the background: it is told to work the example out by reading the
+  code and to mark every step as not run.
 - While a block is open in place, everything is laid out automatically and blocks cannot be
   dragged. Positions you dragged come back when the blocks are closed.
 - The row is the longest path through the connections marked as the main flow. When the agent

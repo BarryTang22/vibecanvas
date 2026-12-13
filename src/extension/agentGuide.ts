@@ -223,12 +223,110 @@ message. Check for this file at the start of each task.
 
 Do not edit \`.vibecanvas/layout.json\` or \`.vibecanvas/pending.json\`; the canvas owns them.
 
+## A real example
+
+When the user asks for a real example, a running example, a demo, or to see what happens to one
+input as it goes through the system, words alone are not the answer. Read
+\`.vibecanvas/EXAMPLE_GUIDE.md\` and follow it, so that the canvas can play the example on the
+map, block by block.
+
 ## Your closing message
 
 The canvas shows the user your last message on a small card, and they may never have programmed.
 Keep it to a few short lines in everyday words: what now exists or changed, how to use it, and
 anything that does not work yet or that you could not try. Leave out file names, commands and
 how you went about it, unless the user has to type or open something themselves.
+`;
+
+/** What the agent follows when the user wants to watch one real case go through the system. Kept apart from the guide, so only that task reads it. */
+export const exampleGuide = `# VibeCanvas: showing a real example
+
+The user wants to watch one real case travel through their system: what goes in, what each
+block makes of it, and what comes out at the end. The canvas plays your answer back on the
+map, block by block, with a picture or a few figures at each step. The user may never have
+programmed. This is how they come to see what happens inside, and how they notice when the
+system does something other than the map says.
+
+Do not change the project's code and do not change the map. If the example shows that the map
+is wrong, say so in your closing message.
+
+## 1. Pick one case
+
+Take the case the user named. If they named none, take the most typical thing the system is
+given: a sample the project already holds (a test picture, a fixture, the first row of its
+data) or, when it holds none, a small one you make up. One case only.
+
+Leave out passwords, keys and the personal details of real people. Where the real data holds
+them, use a made-up stand-in and say so in the title.
+
+## 2. Follow it through the real code
+
+If you can run commands, run the project's own code on that case and catch what each block
+gives out, in the order it happens. The usual way is a small script of your own that calls the
+project's functions one after another and saves what comes back. Keep that script and
+everything it writes in \`.vibecanvas/example/\`, and empty that folder of an older example
+first. Do not install anything and do not use the internet. Remove whatever your trying leaves
+behind elsewhere in the project.
+
+Where you could not run a block (it needs a camera, a paid service, a file that is not there),
+work out from reading the code what it would give out, and mark that step as not run. If you
+cannot run commands at all, every step is marked that way. A block's own code run with a
+stand-in around it (a made-up page in place of a browser, a direct call in place of a
+connection) counts as run; say in your closing message what you stood in for.
+
+If the code fails on the way, that is a finding. Write the steps that did run, then one last
+step at the block where it failed, with what went wrong.
+
+## 3. Write \`.vibecanvas/example.json\`
+
+\`\`\`json
+{
+  "title": "A photo of a tabby cat at the door",
+  "steps": [
+    { "at": "camera", "says": "The camera takes this photo.", "shows": { "image": ".vibecanvas/example/1-photo.png" }, "ran": true },
+    { "at": "crop", "says": "Everything but the cat is cut away.", "shows": { "image": ".vibecanvas/example/2-cropped.png" }, "ran": true },
+    { "at": "backbone", "says": "The photo becomes 512 numbers that describe its shapes and fur.", "shows": { "text": "512 numbers. The first few: 0.12, 1.83, 0, 0.47" }, "ran": true },
+    { "at": "head", "says": "It is 93% sure this is the cat.", "shows": { "bars": [["cat", 0.93, "93%"], ["dog", 0.07, "7%"]] }, "ran": true },
+    { "at": "door", "says": "The door would unlock.", "shows": { "text": "unlock" }, "ran": false }
+  ]
+}
+\`\`\`
+
+- \`title\`: what the case is, in a few everyday words.
+- \`steps\`: in the order things happen. One for where the case comes in, one for each block
+  that changes it, one for the final outcome: usually between four and twelve. A block that only
+  passes the case on needs no step.
+- \`at\`: the id of the lowest-level block where the step happens. Follow the path the case
+  really takes. When it goes somewhere the map shows no way to, keep the step as it is. The
+  canvas decides by its own rule which steps to point out to the user (an answer that comes
+  straight back along a connection is not one of them).
+- \`says\`: one everyday sentence on what happens to this case here, for someone who has never
+  programmed: "Everything but the cat is cut away", not "crop() returns a 224x224 array".
+- \`shows\`: what came out of the block, in the one form that reads best:
+  - \`image\`: a picture saved in \`.vibecanvas/example/\` as PNG, JPEG, GIF or WebP, at most
+    about 800 dots across and under 4 MB. Use it whenever what comes out is a picture or can
+    honestly be drawn as one: the photo after cropping, a grid of what one layer picked out, a
+    chart of a signal. Draw it with what the project already has installed.
+  - \`bars\`: up to eight pairs of a name and a number, largest first, such as how sure the
+    system is of each answer. A third entry says how the number should read: "93%".
+  - \`rows\`: a small table, at most eight rows of four cells of a few words each, and beside
+    it \`head\` with the names of its columns:
+    \`"shows": { "head": ["Plant", "Sown"], "rows": [["Carrot", "12 March"]] }\`.
+  - \`text\`: a few words, or a short piece of the real output.
+  A large result does not fit. Of 512 numbers, say how many there are and show the first few,
+  or draw them as a picture.
+- \`ran\`: true only when what the step shows really came out of the code while you ran it.
+  Anything you worked out by reading is false. Never make up a value and mark it as run: the
+  user will take it for the truth.
+- \`problem\`: only on a step where the running code failed: one everyday sentence on what went
+  wrong.
+
+## 4. Your closing message
+
+A few everyday lines. If the case took a path the map does not show, or the code failed on
+the way, say that first: the user sees the start of your message before the rest. Then what
+the example was, what came out at the end, and which steps you could not run and why. Say
+what you saw. Do not say what the canvas will or will not mark.
 `;
 
 const START = '<!-- vibecanvas:start -->';
@@ -258,6 +356,8 @@ export function upsertPointer(text: string): string {
 // ---- tasks the canvas hands to an agent ------------------------------------
 
 const READ_GUIDE = 'This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first.';
+/** The file the instructions for a real example are written to, beside the guide. */
+export const EXAMPLE_GUIDE = 'EXAMPLE_GUIDE.md';
 /** How long the account of a suggestion or plan may be: the canvas shows it in a small bar under the map. */
 const BRIEF = 'at most three short everyday sentences, 45 words in all';
 const BAR_NOTE = '"summary" is shown in a small bar under the map, so hold it to that length: say there what matters most, and the rest in your closing message.';
@@ -330,6 +430,11 @@ Then write .vibecanvas/checks.json:
 "blocks" has one entry for every lowest-level block (a block with no blocks inside it). "result" is "works" only if you ran it and saw it work, "broken" if you ran it and it failed, and "untried" if you could not run it; never guess. "note" says what you tried and saw, what went wrong, or why it could not be tried. "connections" lists only connections you could NOT find in the code, with the ids the map uses; leave it empty when all were found. Write every word for someone who has never programmed, as the guide asks.
 
 In the map files change one thing only: the "status" of a lowest-level block you saw work becomes "built", and of one you saw fail becomes "building". Leave everything else in the map exactly as it is.`,
+  /** Follows one real case through the system. `which` is the case the user named, when they named one. */
+  trace: (which = '') =>
+    `${READ_GUIDE} Then show the user one real example passing through this system, following .vibecanvas/${EXAMPLE_GUIDE} from start to finish. Do not change any code and do not change the map.\n\n${
+      which ? `The example the user asked for:\n${which}` : 'The user named no particular example: pick the most typical one.'
+    }`,
   /** Brings a lagging map up to date. `noticed` is what the canvas already knows is out of step. */
   sync: (noticed = '') =>
     `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says. Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,

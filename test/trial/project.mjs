@@ -1,10 +1,12 @@
 // Reads a project the way the canvas does: its map with every layer put together, and its files.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const REPO = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const M = await import(REPO + '/src/shared/model.ts');
 const P = await import(REPO + '/src/shared/proof.ts');
+const T = await import(REPO + '/src/shared/trace.ts');
 
 const SKIP = M.SKIP_DIRS;
 
@@ -57,4 +59,38 @@ export function survey(root, graph) {
   const sources = files.filter(M.isSource);
   const listed = { ...graph, nodes: graph.nodes.map((n) => ({ ...n, files: n.files.map(M.claimPath) })) };
   return { files, sources, ...M.places(listed, files) };
+}
+
+/**
+ * A real example as the canvas would show it: the agent's example.json read the way the canvas
+ * reads it, and each of its pictures judged the way the canvas judges it. A picture that may be
+ * shown gets an address a browser can load; the others are listed with the reason.
+ */
+export function traceOf(root, graph) {
+  const file = path.join(root, '.vibecanvas', T.TRACE_FILE);
+  if (!existsSync(file)) return null;
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    return { trace: null, raw: null, problem: `example.json is not valid JSON (${err.message})`, pictures: [], refused: [] };
+  }
+  const trace = T.normalizeTrace(raw, graph);
+  if (!trace) return { trace: null, raw, problem: 'example.json has no step in a block of the map', pictures: [], refused: [] };
+  const home = path.join(root, '.vibecanvas', T.TRACE_DIR);
+  const shown = new Map();
+  const refused = [];
+  for (const rel of T.tracePictures(trace)) {
+    const abs = path.resolve(root, rel);
+    if (!existsSync(abs)) { refused.push(`${rel}: not there`); continue; }
+    const real = realpathSync(abs);
+    const back = existsSync(home) ? path.relative(realpathSync(home), real) : '..';
+    const st = statSync(real);
+    if (back.startsWith('..') || path.isAbsolute(back)) refused.push(`${rel}: outside .vibecanvas/${T.TRACE_DIR}/`);
+    else if (!st.isFile() || !T.PICTURE.test(real)) refused.push(`${rel}: not a picture the canvas shows`);
+    else if (!st.size || st.size > T.PICTURE_MAX_BYTES) refused.push(`${rel}: ${st.size ? 'larger than 4 MB' : 'empty'}`);
+    else shown.set(rel, { src: pathToFileURL(real).href, bytes: st.size });
+  }
+  const steps = trace.steps.map((s) => (s.shows?.image && shown.has(s.shows.image) ? { ...s, shows: { ...s.shows, src: shown.get(s.shows.image).src } } : s));
+  return { trace: { ...trace, steps }, raw, problem: '', pictures: [...shown].map(([rel, p]) => ({ rel, ...p })), refused };
 }

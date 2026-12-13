@@ -311,6 +311,96 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   fs.rmSync(path.join(dir, 'checks.json'));
   await until('check results gone', () => !c.snapshot().checks);
 
+  // ---- a real example: the agent follows one case through the code, and the canvas plays what it wrote down ----
+  c.agents.dismiss();
+  const beforeTrace = logged();
+  await c.onMessage({ type: 'runAgent', task: 'trace', text: 'a photo of the dog' });
+  await until('example task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Show a real example' && !c.snapshot().activity.running);
+  const traceLog = logged().slice(beforeTrace.length);
+  // Like drawing the first map it goes to the best model, and like a check it may run things, inside the sandbox.
+  assert.ok(traceLog.includes(`--model opus --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then show the user one real example passing through this system, following .vibecanvas/EXAMPLE_GUIDE.md from start to finish. Do not change any code and do not change the map.`), traceLog);
+  assert.ok(traceLog.includes('The example the user asked for:\na photo of the dog'), 'the case the user named is passed on');
+  assert.ok(fs.readFileSync(path.join(dir, 'EXAMPLE_GUIDE.md'), 'utf8').startsWith('# VibeCanvas: showing a real example'), 'its instructions are written beside the guide');
+  assert.ok(fs.readFileSync(path.join(dir, 'AGENT_GUIDE.md'), 'utf8').includes('.vibecanvas/EXAMPLE_GUIDE.md'), 'and the guide points to them');
+  assert.strictEqual(c.snapshot().trace, null, 'no example until the agent has written one');
+  // Asked for with no case named, the agent is told to pick a typical one.
+  c.agents.dismiss();
+  const beforeTypical = logged();
+  await c.onMessage({ type: 'runAgent', task: 'trace' });
+  await until('second example task finished', () => c.snapshot().activity && !c.snapshot().activity.running && logged() !== beforeTypical);
+  assert.ok(logged().slice(beforeTypical.length).includes('The user named no particular example: pick the most typical one.'));
+
+  // What the agent wrote down is read leniently, and of its pictures only those really inside the example's own folder are shown.
+  const exampleDir = path.join(dir, 'example');
+  fs.mkdirSync(exampleDir, { recursive: true });
+  const dot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  fs.writeFileSync(path.join(exampleDir, '1-photo.png'), dot);
+  fs.writeFileSync(path.join(exampleDir, 'empty.png'), '');
+  fs.writeFileSync(path.join(root, 'src', 'elsewhere.png'), dot);
+  fs.writeFileSync(path.join(path.dirname(root), 'private.png'), dot);
+  fs.symlinkSync(path.join(path.dirname(root), 'private.png'), path.join(exampleDir, 'link.png'));
+  const steps = [
+    { at: 'camera', says: 'The camera takes this photo.', shows: { image: '.vibecanvas/example/1-photo.png' }, ran: true },
+    { at: 'crop', says: 'A picture kept somewhere else in the project.', shows: { image: 'src/elsewhere.png' }, ran: true },
+    { at: 'normalise', says: 'A link that leads out of the project.', shows: { image: '.vibecanvas/example/link.png' }, ran: true },
+    { at: 'backbone', says: 'An empty file.', shows: { image: '.vibecanvas/example/empty.png' }, ran: false },
+    { at: 'head', says: 'A picture that is not there.', shows: { image: '.vibecanvas/example/gone.png', text: 'dog' }, ran: 'yes' },
+    { at: 'nowhere', says: 'A block the map does not have.' },
+    { at: 'door', says: 'The door stays shut.', shows: { bars: [['dog', 0.96, '96%'], ['cat', 0.04]] }, ran: true },
+  ];
+  // First an example that only passes through blocks with no code: nothing can have changed under it.
+  fs.writeFileSync(path.join(dir, 'example.json'), JSON.stringify({ title: 'The door alone', steps: steps.slice(-1) }));
+  await until('example shown', () => c.snapshot().trace && c.snapshot().trace.stale === false);
+  assert.deepStrictEqual(c.snapshot().trace, { title: 'The door alone', steps: [{ at: 'door', says: 'The door stays shut.', shows: { bars: [{ label: 'dog', value: 0.96, shown: '96%' }, { label: 'cat', value: 0.04, shown: '0.04' }] }, ran: true, problem: '' }], stale: false });
+  fs.writeFileSync(path.join(dir, 'example.json'), JSON.stringify({ title: 'A photo of the dog', steps }));
+  await until('the whole example shown', () => c.snapshot().trace && c.snapshot().trace.steps.length === 6);
+  const followed = c.snapshot().trace;
+  assert.deepStrictEqual(followed.steps.map((s) => [s.at, s.ran]), [['camera', true], ['crop', true], ['normalise', true], ['backbone', false], ['head', false], ['door', true]]);
+  const pictureAt = followed.steps[0].shows.src;
+  assert.ok(typeof pictureAt === 'string' && pictureAt.includes('vscode-resource') && /\/\.vibecanvas\/example\/1-photo\.png\?v(=|%3D)\d+$/.test(pictureAt), 'the picture has an address the canvas can load: ' + pictureAt);
+  assert.deepStrictEqual(followed.steps.slice(1, 5).map((s) => s.shows.src), [undefined, undefined, undefined, undefined], 'a picture elsewhere in the project, a link that leads out, an empty file and a missing one are not shown');
+  assert.deepStrictEqual(followed.steps[4].shows, { image: '.vibecanvas/example/gone.png', text: 'dog' }, 'what else the step shows is kept');
+  // The camera's code is newer than the example, so the example is an old one.
+  await until('the example is seen to be old', () => c.snapshot().trace.stale === true);
+  // The canvas may load from the project nothing but that folder.
+  const roots = c.panel.webview.options.localResourceRoots.map((u) => u.fsPath);
+  assert.deepStrictEqual(roots.slice(1), [exampleDir]);
+  assert.ok(roots[0].endsWith('dist') && roots.length === 2);
+  // Tried for real: a panel with the same permissions loads the picture, and cannot load one from elsewhere in the project.
+  // This is what caught the address being built from where the file really is: a test folder under /var is
+  // really under /private/var, which VS Code does not count as inside the folder it was told to allow.
+  // (A panel in a window that is not in front may never load; then this is reported, not failed.)
+  const probe = vscode.window.createWebviewPanel('vibecanvas.probe', 'Probe', { viewColumn: vscode.ViewColumn.Active, preserveFocus: true }, { enableScripts: true, localResourceRoots: c.panel.webview.options.localResourceRoots });
+  // The probe's rule for pictures is the canvas's own, word for word.
+  assert.ok(c.panel.webview.html.includes(`img-src ${c.panel.webview.cspSource} data:;`), 'the canvas allows pictures from its own folders only');
+  const answers = {};
+  probe.webview.onDidReceiveMessage((m) => { answers[m.id] = m; });
+  const elsewhere = probe.webview.asWebviewUri(vscode.Uri.file(path.join(root, 'src', 'elsewhere.png'))).toString();
+  probe.webview.html = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${probe.webview.cspSource} data:; script-src 'nonce-probe'"></head><body>
+<script nonce="probe">const api = acquireVsCodeApi(); for (const [id, src] of ${JSON.stringify([['shown', pictureAt], ['refused', elsewhere]])}) { const i = new Image(); i.onload = () => api.postMessage({ id, ok: true, width: i.naturalWidth }); i.onerror = () => api.postMessage({ id, ok: false }); i.src = src; }</script></body></html>`;
+  await until('the probe answered', () => answers.shown && answers.refused, 12000).catch(() => {});
+  if (answers.shown && answers.refused) {
+    assert.deepStrictEqual(answers.shown, { id: 'shown', ok: true, width: 1 }, 'the example\'s picture loads in a real panel');
+    assert.deepStrictEqual(answers.refused, { id: 'refused', ok: false }, 'a picture outside the example\'s folder does not');
+    console.log('EXAMPLE PICTURE LOADED IN A PANEL: yes');
+  } else {
+    console.log('EXAMPLE PICTURE LOADED IN A PANEL: no (the panel gave no answer; the test window was probably not in front)');
+  }
+  probe.dispose();
+  // The folder itself may not be a link to somewhere else: then none of its pictures is shown.
+  const elsewhereDir = path.join(path.dirname(root), 'pictures-elsewhere');
+  fs.mkdirSync(elsewhereDir, { recursive: true });
+  fs.writeFileSync(path.join(elsewhereDir, '1-photo.png'), dot);
+  fs.renameSync(exampleDir, exampleDir + '-kept');
+  fs.symlinkSync(elsewhereDir, exampleDir);
+  fs.writeFileSync(path.join(dir, 'example.json'), JSON.stringify({ title: 'Through a linked folder', steps }));
+  await until('the linked folder is judged', () => c.snapshot().trace && c.snapshot().trace.title === 'Through a linked folder');
+  assert.deepStrictEqual(c.snapshot().trace.steps.map((s) => s.shows.src), [undefined, undefined, undefined, undefined, undefined, undefined], 'pictures reached through a linked folder are not shown');
+  fs.unlinkSync(exampleDir);
+  fs.renameSync(exampleDir + '-kept', exampleDir);
+  fs.writeFileSync(path.join(dir, 'example.json'), JSON.stringify({ title: 'A photo of the dog', steps }));
+  await until('the real folder is back', () => c.snapshot().trace && c.snapshot().trace.title === 'A photo of the dog' && c.snapshot().trace.steps[0].shows.src);
+
   // The user can keep the agent from running anything: then the task starts without the sandbox and refusals are reported.
   await c.onMessage({ type: 'setSetting', key: 'letAgentTry', value: 'maybe' });
   assert.strictEqual(c.snapshot().settings.letAgentTry, 'yes');
@@ -337,6 +427,10 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.ok(!/<script[^>]+src=|<link[^>]+href=/.test(copyHtml), 'nothing is loaded from elsewhere');
   assert.ok(copyHtml.includes('Here a photo is taken.') && copyHtml.includes('"quote":""'), 'the copy says where the code is, in words');
   assert.ok(!copyHtml.includes('print(\\"frame\\")'), 'and carries none of the code the map quotes');
+  assert.ok(c.snapshot().trace && !copyHtml.includes('A photo of the dog') && copyHtml.includes('"trace":null'), 'nor the real example, which is the project\'s own data');
+  fs.rmSync(path.join(dir, 'example.json'));
+  fs.rmSync(exampleDir, { recursive: true });
+  await until('the example is gone', () => !c.snapshot().trace);
 
   // ---- a large project: the map in layers, and the file list that follows the map ----
   const topBefore = fs.readFileSync(path.join(dir, 'graph.json'), 'utf8');

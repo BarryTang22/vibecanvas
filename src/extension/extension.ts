@@ -4,6 +4,7 @@ import { promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
+import * as T from '../shared/trace.ts';
 import { sharePage, sharedState } from '../shared/share.ts';
 import type { AgentId, AgentSettings, AgentTask, CanvasState, ModelChoice, SettingKey, Drift, Graph, Item, Layout, WebviewMessage } from '../shared/model.ts';
 import { AgentRunner } from './agents.ts';
@@ -131,6 +132,12 @@ export class CanvasController implements vscode.Disposable {
   private checks: M.Checks | null = null;
   /** When checks.json was written; a block whose code changed after this is no longer vouched for. */
   private checksTime = 0;
+  /** One real example followed through the system, as the agent last wrote it down. */
+  private trace: M.Trace | null = null;
+  /** When example.json was written; code it passes through that changed after this makes it an old example. */
+  private traceTime = 0;
+  /** The pictures of that example the canvas may show: where each one is, and when it was last written. */
+  private pictures = new Map<string, { abs: string; time: number }>();
   /** Which map file each block is written in: graph.json, or the file for the inside of the block around it. */
   private where: Record<string, string> = {};
   /** The project's source files, as last counted. */
@@ -286,9 +293,55 @@ export class CanvasController implements vscode.Disposable {
     this.layout = M.savedLayout(await this.readJson('layout.json').catch(() => undefined));
     this.checks = M.normalizeChecks(await this.readJson('checks.json').catch(() => undefined), this.graph);
     this.checksTime = await fsp.stat(this.file('checks.json')).then((s) => s.mtimeMs, () => 0);
+    const trace = T.normalizeTrace(await this.readJson(T.TRACE_FILE).catch(() => undefined), this.graph);
+    this.traceTime = await fsp.stat(this.file(T.TRACE_FILE)).then((s) => s.mtimeMs, () => 0);
+    this.pictures = await this.findPictures(trace);
+    this.trace = trace;
 
     await this.refreshDrift(false);
     this.post();
+  }
+
+  /**
+   * Which of an example's pictures the canvas may show. A picture counts only when it is an
+   * ordinary file of a kind the canvas shows, small enough, and really inside the folder kept
+   * for the example's pictures: a link that leads somewhere else is not followed.
+   */
+  private async findPictures(trace: M.Trace | null): Promise<Map<string, { abs: string; time: number }>> {
+    const found = new Map<string, { abs: string; time: number }>();
+    const home = await fsp.realpath(this.file(T.TRACE_DIR)).catch(() => null);
+    // The folder itself must be a real folder of this project, not a link to somewhere else.
+    const expected = await fsp.realpath(this.root).then((root) => path.join(root, path.relative(this.root, this.file(T.TRACE_DIR))), () => null);
+    if (!home || home !== expected) return found;
+    for (const rel of T.tracePictures(trace)) {
+      const abs = this.resolveInRoot(rel);
+      const real = abs && T.PICTURE.test(rel) ? await fsp.realpath(abs).catch(() => null) : null;
+      if (!real || !T.PICTURE.test(real)) continue;
+      const back = path.relative(home, real);
+      if (!back || back.startsWith('..') || path.isAbsolute(back)) continue;
+      const stat = await fsp.stat(real).catch(() => null);
+      // The address handed to the canvas is the path as VS Code knows the project, which is what it
+      // allows the canvas to load from; where the file really is has only been used to judge it.
+      if (stat?.isFile() && stat.size > 0 && stat.size <= T.PICTURE_MAX_BYTES) found.set(rel, { abs: abs!, time: stat.mtimeMs });
+    }
+    return found;
+  }
+
+  /** The example as the canvas shows it: each picture that may be shown gets an address the canvas can load it from. */
+  private shownTrace(): M.Trace | null {
+    const trace = this.trace;
+    const webview = this.panel?.webview;
+    if (!trace) return null;
+    return {
+      ...trace,
+      steps: trace.steps.map((step) => {
+        const picture = step.shows?.image ? this.pictures.get(step.shows.image) : undefined;
+        if (!step.shows || !picture || !webview) return step;
+        // The time it was written is part of the address, so a picture that was made again is loaded again.
+        const src = webview.asWebviewUri(vscode.Uri.file(picture.abs)).with({ query: 'v=' + Math.round(picture.time) }).toString();
+        return { ...step, shows: { ...step.shows, src } };
+      }),
+    };
   }
 
   /** Resolves a project-relative path, refusing anything that points outside the project. */
@@ -462,6 +515,15 @@ export class CanvasController implements vscode.Disposable {
       }
       stale.set(check, latest > this.checksTime + DRIFT_SLACK_MS);
     }
+    // An example is an old one once code it passes through has changed since it was made.
+    const followed = this.trace;
+    let outdated = false;
+    for (const id of T.traceBlocks(followed)) {
+      for (const rel of this.graph.nodes.find((n) => n.id === id)?.files ?? []) {
+        const abs = this.resolveInRoot(rel);
+        if (abs && ((await timeOf(abs)) ?? 0) > this.traceTime + DRIFT_SLACK_MS) outdated = true;
+      }
+    }
 
     const all = [...index.mtime.keys()];
     const found = M.places(listed, all);
@@ -481,6 +543,7 @@ export class CanvasController implements vscode.Disposable {
     this.drift = drift;
     this.proof = proof;
     for (const [check, old] of stale) check.stale = old;
+    if (followed && followed === this.trace) followed.stale = outdated;
     this.places = found.places;
     this.sources = all.filter(M.isSource);
     this.sourceCount = this.sources.length;
@@ -518,6 +581,7 @@ export class CanvasController implements vscode.Disposable {
       proposal: this.proposal,
       checks: this.checks,
       proof: this.proof,
+      trace: this.shownTrace(),
       // The block whose file the agent is on; failing that, the block whose inside it was asked to draw.
       workingOn:
         (this.agents.activity?.running && this.agents.activity.file ? M.blockOfFile(this.graph, this.agents.activity.file) : null) ??
@@ -669,7 +733,8 @@ export class CanvasController implements vscode.Disposable {
     const choice = this.modelChoice;
     if (choice !== 'auto') return choice;
     if (task === 'sync' || task === 'plain' || task === 'check') return 'balanced';
-    if (task === 'map') return 'best';
+    // Following one case through the running code takes understanding all of it, like drawing the first map.
+    if (task === 'map' || task === 'trace') return 'best';
     const verdict = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'VibeCanvas: sizing up the task' },
       () => this.agents.classify(text)
@@ -723,7 +788,8 @@ export class CanvasController implements vscode.Disposable {
   attach(panel: vscode.WebviewPanel) {
     this.panel = panel;
     const dist = vscode.Uri.joinPath(this.context.extensionUri, 'dist');
-    panel.webview.options = { enableScripts: true, localResourceRoots: [dist] };
+    // Besides its own files the canvas may load one thing from the project: the pictures of a real example.
+    panel.webview.options = { enableScripts: true, localResourceRoots: [dist, vscode.Uri.file(this.file(T.TRACE_DIR))] };
     panel.webview.html = this.html(panel.webview, dist);
     panel.webview.onDidReceiveMessage((msg: WebviewMessage) => {
       this.onMessage(msg).catch((err: Error) => {
@@ -1079,15 +1145,16 @@ export class CanvasController implements vscode.Disposable {
     }
     await this.setupAgent(true);
     const tier = await this.route(task, words);
-    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', build: words.split('\n')[0].slice(0, 90) }[task];
+    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: 'Show a real example', build: words.split('\n')[0].slice(0, 90) }[task];
     // Setting up has just looked through the project, so its size and what is out of step are current.
     const prompt =
       task === 'build' ? agentGuide.prompts.build(words)
       : task === 'map' ? agentGuide.prompts.map({ files: this.sourceCount, overview: M.folderOverview(this.sources) })
       : task === 'sync' ? agentGuide.prompts.sync(this.noticed())
+      : task === 'trace' ? agentGuide.prompts.trace(words)
       : agentGuide.prompts[task];
     // Trying the system needs commands, like a build task; the restore point shows if it changed anything after all.
-    await this.handToAgent(title, prompt, tier, task === 'build' || task === 'check' ? 'build' : 'map', task === 'build' ? words : undefined);
+    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' ? 'map' : 'build', task === 'build' ? words : undefined);
   }
 
   /**
@@ -1247,6 +1314,7 @@ export class CanvasController implements vscode.Disposable {
   async setupAgent(quiet = false) {
     await fsp.mkdir(this.dir, { recursive: true });
     await fsp.writeFile(this.file('AGENT_GUIDE.md'), agentGuide.guide);
+    await fsp.writeFile(this.file(agentGuide.EXAMPLE_GUIDE), agentGuide.exampleGuide);
     const readOrEmpty = (target: string) =>
       fsp.readFile(target, 'utf8').catch((err: NodeJS.ErrnoException) => {
         if (err.code === 'ENOENT') return '';

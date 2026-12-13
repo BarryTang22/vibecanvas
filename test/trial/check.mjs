@@ -1,9 +1,10 @@
 // Checks a project's map the way the canvas would: problems, depth, level sizes, files, wording.
 // A map kept in layers is put together first. Usage: node check.mjs <projectDir>
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 const M = await import('../../src/shared/model.ts');
-const { proofOf, readMap, survey } = await import('./project.mjs');
+const { proofOf, readMap, survey, traceOf } = await import('./project.mjs');
+const T = await import('../../src/shared/trace.ts');
 const root = process.argv[2];
 const map = readMap(path.join(root, '.vibecanvas/graph.json'));
 if (!map) throw new Error('no .vibecanvas/graph.json in ' + root);
@@ -75,3 +76,33 @@ for (const part of [...graph.nodes, ...graph.edges]) {
 console.log(`quotes found on another line than the map says (${off.length}):`, off.slice(0, 10));
 const lone = graph.nodes.filter((n) => !(kids.get(n.id) || []).length && !graph.edges.some((e) => e.from === n.id || e.to === n.id));
 console.log('blocks with no connections:', lone.map((n) => n.id));
+
+// A real example, when the agent has made one: read as the canvas reads it, with what it could not show.
+const followed = traceOf(root, graph);
+if (followed) {
+  if (!followed.trace) console.log('example: ' + followed.problem);
+  else {
+    const t = followed.trace;
+    const written = Array.isArray(followed.raw?.steps) ? followed.raw.steps.length : 0;
+    const ran = T.traceRan(t);
+    console.log(`example: "${t.title}": ${t.steps.length} steps (${written - t.steps.length} of those written were dropped), ${ran.ran} of ${ran.of} seen running; ${followed.pictures.length} pictures shown, ${followed.refused.length} not`);
+    const shows = (x) =>
+      !x ? 'nothing'
+      : x.image ? `picture ${x.image}${x.src ? '' : ' (NOT SHOWN)'}`
+      : x.bars ? 'amounts ' + x.bars.map((b) => `${b.label}=${b.shown}`).join(', ')
+      : x.rows ? `table of ${x.rows.length} rows${x.head ? ' under ' + x.head.join(' | ') : ''}: ${x.rows[0].join(' | ')}`
+      : 'words: ' + x.text;
+    t.steps.forEach((s, i) => console.log(`  ${i + 1}. [${s.at}] ${s.ran ? 'ran ' : 'read'}${s.problem ? ' FAILED (' + s.problem + ')' : ''} ${s.says} => ${shows(s.shows)}`));
+    for (const r of followed.refused) console.log('  picture not shown: ' + r);
+    const gaps = T.traceGaps(graph, t);
+    console.log(`  goes where the map shows no way (${gaps.length}):`, gaps.map((g) => `${g.from}->${g.to}`));
+    const hard = [t.title, ...t.steps.flatMap((s) => [s.says, s.problem])].filter((text) => jargon.test(text));
+    console.log(`  possible jargon in its words (${hard.length}):`, hard);
+    const stepsAt = new Set(t.steps.map((s) => s.at));
+    const parents = new Set(graph.nodes.map((n) => n.parent).filter(Boolean));
+    console.log('  steps at a block that has blocks inside it:', [...stepsAt].filter((id) => parents.has(id)));
+  }
+  const home = path.join(root, '.vibecanvas', T.TRACE_DIR);
+  if (existsSync(home)) console.log('  in .vibecanvas/example/:', readdirSync(home).map((f) => `${f} (${statSync(path.join(home, f)).size} bytes)`).join(', '));
+}
+

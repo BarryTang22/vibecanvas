@@ -10,7 +10,8 @@ const unquoted = <T extends { proof?: ProofPlace[] }>(part: T): T => (part.proof
 
 /**
  * The canvas state a shared copy carries: the map, where its blocks sit, how they did when tried
- * and whether they were found in the code. Nothing of the user's work in progress, and no code.
+ * and whether they were found in the code. Nothing of the user's work in progress, no code, and
+ * none of the project's data.
  */
 export function sharedState(state: CanvasState, when: string): CanvasState {
   return {
@@ -33,6 +34,8 @@ export function sharedState(state: CanvasState, when: string): CanvasState {
     modelChoice: null,
     lastChange: null,
     proposal: null,
+    // A real example holds the project's own data (a photo, a customer's record), so a copy does not carry it.
+    trace: null,
   };
 }
 

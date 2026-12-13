@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
+import * as T from '../shared/trace.ts';
 import type { Activity, CanvasState, FileOpened, Item, LastChange, Layout, SettingKey } from '../shared/model.ts';
 import * as R from '../shared/requests.ts';
 import { post, ReadOnly, shared, vscode } from './vscode.ts';
@@ -36,7 +37,11 @@ export function App() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [fitTo, setFitTo] = useState<string | null>(null);
   /** The walk-through of the flow, while it is showing: which step, and whether it moves on by itself. */
-  const [tour, setTour] = useState<{ i: number; playing: boolean; proposal?: boolean; intro?: boolean } | null>(null);
+  const [tour, setTour] = useState<{ i: number; playing: boolean; proposal?: boolean; intro?: boolean; trace?: boolean } | null>(null);
+  /** The card that asks for a real example, while it is open. */
+  const [askTrace, setAskTrace] = useState(false);
+  /** What one block gave out for the example, while it is shown large. */
+  const [large, setLarge] = useState<{ exhibit: M.Exhibit; label: string; says: string } | null>(null);
   /** Walk-throughs left waiting while the inside of one of their blocks is told: where each one was. */
   const [tourStack, setTourStack] = useState<{ level: string | null; i: number }[]>([]);
   const seen = useRef<Map<string, string> | null>(null);
@@ -103,7 +108,27 @@ export function App() {
   // With a plan on show, Play tells the plan wherever blocks of it are in view.
   const planHere = !!proposal && !!view && view.nodes.some((n) => M.fromPlan(n.requestId));
   const showingProposal = !!proposal && (tour ? !!tour.proposal : planHere);
-  const steps = useMemo(() => {
+  // One real case followed through the system, and its walk across the level on screen.
+  const written = remote?.trace ?? null;
+  // Its pictures are fetched ahead, so each is there the moment its step is told. One that will not
+  // load is treated as missing, so no step ever shows a broken frame.
+  const [unloadable, setUnloadable] = useState<ReadonlySet<string>>(new Set());
+  const pictureKey = written ? written.steps.map((s) => s.shows?.src ?? '').join('\n') : '';
+  useEffect(() => {
+    const fetching = [...new Set(pictureKey.split('\n').filter(Boolean))].map((src) => {
+      const picture = new Image();
+      picture.onerror = () => setUnloadable((old) => new Set([...old, src]));
+      picture.src = src;
+      return picture;
+    });
+    return () => fetching.forEach((picture) => (picture.onerror = null));
+  }, [pictureKey]);
+  const trace = useMemo(() => {
+    if (!written || !written.steps.some((s) => s.shows?.src && unloadable.has(s.shows.src))) return written;
+    return { ...written, steps: written.steps.map((s) => (s.shows?.src && unloadable.has(s.shows.src) ? { ...s, shows: { ...s.shows, src: undefined } } : s)) };
+  }, [written, unloadable]);
+  const traceWalk = useMemo(() => (view && graph && trace ? T.traceTour(view, graph, trace) : []), [view, graph, trace]);
+  const story = useMemo(() => {
     if (!view || !graph) return [];
     if (showingProposal) {
       // Inside a block of the plan, the story opens with that block rather than with the whole plan.
@@ -117,6 +142,7 @@ export function App() {
     // The first walk-through of a project ends by saying what can be done from here.
     return tour?.intro && told.length ? [...told, M.INTRO_STEP] : told;
   }, [view, graph, showingProposal, proposal, tour?.intro]);
+  const steps = tour?.trace ? traceWalk : story;
 
   // A suggestion that has just arrived is shown at once: the canvas goes to where it sits and walks through it.
   const proposalKey = proposal ? JSON.stringify(proposal) : '';
@@ -149,32 +175,61 @@ export function App() {
     if (!tourStep?.playing) return;
     const timer = setTimeout(
       () => setTour((t) => (t ? (t.i + 1 < steps.length ? { ...t, i: t.i + 1 } : { ...t, playing: false }) : t)),
-      2600
+      // A step of a real example has something to look at as well as something to read.
+      tourStep.trace ? 4200 : 2600
     );
     return () => clearTimeout(timer);
   }, [tourStep, steps.length]);
+  // Plays the example from the start: where the user is when it can be seen from there, otherwise from the top.
+  const showTrace = () => {
+    if (!trace) return;
+    setAskTrace(false);
+    setSel(null);
+    setPopover(null);
+    setLarge(null);
+    setTourStack([]);
+    if (traceWalk.length > 1) setTour({ i: 0, playing: true, trace: true });
+    else goTo(null, null, { i: 0, playing: true, trace: true });
+  };
+  // An example that has just been made is played at once, as soon as the agent has finished writing it.
+  const traceKey = trace ? JSON.stringify([trace.title, trace.steps.map((s) => [s.at, s.says, s.ran, s.problem, s.shows && { ...s.shows, src: '' }])]) : '';
+  const shownTrace = useRef<string | null>(null);
+  const working = !!remote?.activity?.running;
+  useEffect(() => {
+    if (!remote) return;
+    // What was already there when the canvas opened is not news.
+    if (shownTrace.current === null) shownTrace.current = traceKey;
+    if (traceKey === shownTrace.current || working) return;
+    shownTrace.current = traceKey;
+    // Someone reading the story is left alone. Someone watching the example it replaces sees the new one from its start.
+    if (traceKey && (!tour || tour.trace) && !proposal && !shared) showTrace();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [traceKey, working, !remote]);
   // The block being told has a story of its own when its inside has a flow to walk.
   const current = tourStep ? steps[tourStep.i] : null;
   const hasDetails = useMemo(() => {
     if (!graph || !current || !index?.children.get(current.node)?.length) return false;
     // A block of the plan can be looked into when the plan says what is inside it.
     if (showingProposal) return proposal!.nodes.some((n) => n.parent === current.node);
+    // A step of the example can be looked into when it happens in a block inside the one that is lit.
+    if (tour?.trace) return !!trace && !!current.shown?.inside && T.traceTour(M.levelView(graph, current.node, items, drift), graph, trace).length > 1;
     return M.tour(M.levelView(graph, current.node, items, drift)).length > 1;
-  }, [graph, current, index, items, drift, showingProposal, proposal]);
+  }, [graph, current, index, items, drift, showingProposal, proposal, tour?.trace, trace]);
   const waiting = tourStack[tourStack.length - 1];
   const tourDetails = () => {
     if (!tourStep || !current) return;
     setTourStack([...tourStack, { level, i: tourStep.i }]);
-    goTo(current.node, null, { i: 0, playing: true, proposal: showingProposal || undefined });
+    goTo(current.node, null, { i: 0, playing: true, proposal: showingProposal || undefined, trace: tourStep.trace });
   };
   const tourUp = () => {
     if (!waiting) return;
     setTourStack(tourStack.slice(0, -1));
-    goTo(waiting.level, null, { i: waiting.i, playing: true, proposal: showingProposal || undefined });
+    goTo(waiting.level, null, { i: waiting.i, playing: true, proposal: showingProposal || undefined, trace: tour?.trace });
   };
   const closeTour = () => {
     setTour(null);
     setTourStack([]);
+    setLarge(null);
   };
   const play = useMemo(
     () =>
@@ -185,6 +240,9 @@ export function App() {
             seen: new Set([...steps.slice(0, tourStep.i).map((s) => s.node), steps[tourStep.i].fromId ?? '']),
             seenEdges: new Set(steps.slice(0, tourStep.i).flatMap((s) => (s.edge ? [s.edge] : []))),
             step: tourStep.i,
+            carried: steps[tourStep.i].shown?.carried || undefined,
+            back: steps[tourStep.i].shown?.back,
+            failed: !!steps[tourStep.i].shown?.problem,
           }
         : null,
     [tourStep, steps]
@@ -260,7 +318,7 @@ export function App() {
     post({ type: 'saveLayout', layout: next });
   }, []);
 
-  const goTo = useCallback((next: string | null, select: Selection = null, tourAt: { i: number; playing: boolean; proposal?: boolean } | null = null, lead = true) => {
+  const goTo = useCallback((next: string | null, select: Selection = null, tourAt: { i: number; playing: boolean; proposal?: boolean; trace?: boolean } | null = null, lead = true) => {
     setLevel(next);
     setExpanded(new Set());
     setFitTo(null);
@@ -410,6 +468,32 @@ export function App() {
     const node = index.byId.get(id);
     goTo(node?.parent ?? null, node ? { type: 'node', id: node.id } : null);
   };
+  // A real example can be asked for wherever there is an agent to make one; a shared copy has none.
+  const canAskTrace = !!agentName && !frozen;
+  const openAskTrace = () => {
+    closeTour();
+    setSel(null);
+    setPopover(null);
+    setAskTrace(true);
+  };
+  // The two things Play can show. The tabs are left out where there is nothing to choose between,
+  // and while a plan or the first walk-through of a project is being told.
+  const exampleTabs =
+    (trace || canAskTrace) && !showingProposal && !tour?.intro
+      ? {
+          trace: !!tourStep?.trace || askTrace,
+          onStory:
+            story.length > 1
+              ? () => {
+                  setAskTrace(false);
+                  setTourStack([]);
+                  setLarge(null);
+                  setTour({ i: 0, playing: true });
+                }
+              : null,
+          onTrace: trace ? showTrace : openAskTrace,
+        }
+      : null;
 
   return (
     <ReadOnly.Provider value={frozen}>
@@ -502,12 +586,15 @@ export function App() {
           )}
           <button
             type="button"
-            disabled={steps.length < 2}
+            disabled={steps.length < 2 && traceWalk.length < 2}
             aria-pressed={!!tourStep}
             onClick={() => {
               if (tourStep) return closeTour();
               setSel(null);
               setPopover(null);
+              setAskTrace(false);
+              // Where the map has no flow to tell, an example that passes through is what there is to play.
+              if (story.length < 2) return showTrace();
               setTour({ i: 0, playing: true, proposal: planHere || undefined });
             }}
             title="Watch how this works, one step at a time, along the main flow"
@@ -728,10 +815,25 @@ export function App() {
             of={steps.length}
             playing={tourStep.playing}
             onGo={(i, playing) => setTour((t) => ({ ...t, i, playing }))}
-            onClose={closeTour}
+            onClose={() => (large ? setLarge(null) : closeTour())}
             onDetails={hasDetails ? tourDetails : null}
+            tabs={exampleTabs}
+            example={
+              tourStep.trace && trace
+                ? {
+                    trust: T.traceTrust(trace),
+                    old: !!trace.stale,
+                    gaps: T.walkGaps(steps),
+                    onAnother: canAskTrace ? openAskTrace : null,
+                    onLarge: (exhibit, label, says) => {
+                      setTour((t) => (t ? { ...t, playing: false } : t));
+                      setLarge({ exhibit, label, says });
+                    },
+                  }
+                : null
+            }
             onPlain={
-              agentName && !remote.agentRunning && !showingProposal && !frozen
+              agentName && !remote.agentRunning && !showingProposal && !frozen && !tourStep.trace
                 ? () => {
                     closeTour();
                     post({ type: 'runAgent', task: 'plain' });
@@ -741,10 +843,25 @@ export function App() {
             up={waiting ? { label: waiting.level ? labelOf(waiting.level) : graph.title || 'the top level', go: tourUp } : null}
           />
         )}
-        {!empty && !tourStep && proposal && (
+        {!empty && tourStep && large && <Large {...large} onClose={() => setLarge(null)} />}
+        {!empty && !tourStep && askTrace && agentName && (
+          <TraceAsk
+            agentName={agentName}
+            busy={remote.agentRunning}
+            readOnly={remote.agent === 'claude' && remote.settings.runAgentIn !== 'terminal' && remote.settings.letAgentTry === 'no'}
+            again={!!trace}
+            tabs={exampleTabs}
+            onMake={(text) => {
+              setAskTrace(false);
+              post(text ? { type: 'runAgent', task: 'trace', text } : { type: 'runAgent', task: 'trace' });
+            }}
+            onClose={() => setAskTrace(false)}
+          />
+        )}
+        {!empty && !tourStep && !askTrace && proposal && (
           <ProposalBar proposal={proposal} whole={graph.nodes.length === 0} busy={remote.agentRunning} canBuild={!!agentName} waiting={drafts} onShow={showProposal} />
         )}
-        {!empty && !tourStep && !proposal && agentName && sketch && (
+        {!empty && !tourStep && !askTrace && !proposal && agentName && sketch && (
           <SketchBar
             agentName={agentName}
             busy={remote.agentRunning}
@@ -757,14 +874,15 @@ export function App() {
             }}
           />
         )}
-        {!empty && !tourStep && !proposal && agentName && !sketch && (
+        {!empty && !tourStep && !askTrace && !proposal && agentName && !sketch && (
           <AskBar
             agentName={agentName}
             busy={remote.agentRunning}
             about={askAbout ? askAbout.label : null}
             waiting={drafts}
             onSend={ask}
-            next={askAbout || drafts || remote.agentRunning || remote.activity ? [] : M.nextSteps(graph, remote.checks, marks, stale, places, view.level, !!proof && proof.bare && proof.need > 0)}
+            next={askAbout || drafts || remote.agentRunning || remote.activity ? [] : M.nextSteps(graph, remote.checks, marks, stale, places, view.level, !!proof && proof.bare && proof.need > 0, !!trace)}
+            onExample={openAskTrace}
           />
         )}
       </main>
@@ -890,7 +1008,7 @@ function ModelName(props: { id: string; label: string; value: string; placeholde
 }
 
 /** The one place to say what you want: about the selected block, or about the whole project. */
-function AskBar(props: { agentName: string; busy: boolean; about: string | null; waiting: number; onSend(text: string): void; next: M.NextStep[] }) {
+function AskBar(props: { agentName: string; busy: boolean; about: string | null; waiting: number; onSend(text: string): void; next: M.NextStep[]; onExample(): void }) {
   const { agentName, busy, about, waiting } = props;
   const [text, setText] = useState('');
   const ready = !busy && (text.trim() !== '' || waiting > 0);
@@ -915,7 +1033,9 @@ function AskBar(props: { agentName: string; busy: boolean; about: string | null;
               key={step.label}
               type="button"
               onClick={() =>
-                post(
+                // A real example is asked for on a card of its own, which says what will happen and lets the user name one.
+                step.task === 'trace' ? props.onExample()
+                : post(
                   step.inside ? { type: 'mapInside', node: step.inside }
                   : step.text ? { type: 'runAgent', task: step.task, text: step.text }
                   : { type: 'runAgent', task: step.task }
@@ -1207,6 +1327,157 @@ function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolea
   );
 }
 
+/** The two things Play can show: the story the map tells, or one real case going through it. */
+interface PlayTabs {
+  /** True while the example, or the card that asks for one, is on show. */
+  trace: boolean;
+  onStory: (() => void) | null;
+  onTrace(): void;
+}
+function Tabs({ tabs }: { tabs: PlayTabs }) {
+  return (
+    <div className="tabs" role="tablist" aria-label="What Play shows">
+      <button type="button" role="tab" aria-selected={!tabs.trace} disabled={!tabs.onStory} onClick={() => tabs.trace && tabs.onStory?.()} title="What each part does, in the order things happen">
+        The story
+      </button>
+      <button type="button" role="tab" aria-selected={tabs.trace} onClick={() => !tabs.trace && tabs.onTrace()} title="One real case, followed through your code from start to finish">
+        A real example
+      </button>
+    </div>
+  );
+}
+
+/** True when there is something of an exhibit to put on screen. A picture that could not be loaded is not. */
+const hasSomething = (exhibit: M.Exhibit) => !!((exhibit.image && exhibit.src) || exhibit.bars?.length || exhibit.rows?.length || exhibit.text);
+
+/** What one block gave out for the example. Small on the caption card; pressing it shows it large. */
+/** How wide a cell's words are on the card, measured as the heading row is written (the widest). */
+let ruler: CanvasRenderingContext2D | null | undefined;
+function textWidth(text: string): number {
+  if (ruler === undefined) ruler = document.createElement('canvas').getContext('2d');
+  if (!ruler) return text.length * 7;
+  ruler.font = `600 11.5px ${getComputedStyle(document.body).fontFamily}`;
+  return ruler.measureText(text).width;
+}
+
+function ExhibitView({ exhibit, label, onPress, whole = false }: { exhibit: M.Exhibit; label: string; onPress(): void; whole?: boolean }) {
+  // On the card only the first few bars and rows fit; the large view has them all.
+  const bars = exhibit.bars ?? [];
+  const rows = exhibit.rows ?? [];
+  const someBars = whole ? bars : bars.slice(0, 4);
+  const someRows = whole ? rows : rows.slice(0, 3);
+  const top = Math.max(0, ...bars.map((b) => Math.abs(b.value)));
+  const picture = exhibit.image && exhibit.src;
+  const more = (bars.length - someBars.length) + (rows.length - someRows.length);
+  // On the card a table has 340 dots at most. Its columns share them by need, so a long cell is
+  // shortened with dots and no column is ever pushed out of sight.
+  const lines = [...(exhibit.head ? [exhibit.head] : []), ...someRows];
+  const columns = Math.max(0, ...lines.map((line) => line.length));
+  // (A cell's width is counted with the 12 dots of space around its words.)
+  const widths = whole || !columns ? null : T.shareRoom(Array.from({ length: columns }, (_, i) => Math.ceil(Math.max(...lines.map((line) => textWidth(line[i] ?? '')))) + 13), 326);
+  if (!hasSomething(exhibit)) return null;
+  const kind = picture ? 'picture' : bars.length ? 'amounts' : rows.length ? 'table' : 'said';
+  return (
+    <button type="button" className={'exhibit ' + kind} onClick={onPress} aria-label={whole ? 'Close the large view' : `Show larger what came out of “${label}”`}>
+      {picture ? (
+        <img src={exhibit.src} alt={`What came out of “${label}”`} draggable={false} />
+      ) : bars.length ? (
+        <span className="grid">
+          {someBars.map((b, i) => (
+            <Fragment key={i}>
+              <span className="name" title={b.label}>{b.label}</span>
+              <span className="bar"><i className={b.value < 0 ? 'below' : undefined} style={{ width: `${top ? Math.round((Math.abs(b.value) / top) * 100) : 0}%` }} /></span>
+              <span className="value">{b.shown}</span>
+            </Fragment>
+          ))}
+        </span>
+      ) : rows.length ? (
+        <table>
+          {exhibit.head && (
+            <thead>
+              <tr>{exhibit.head.map((c, i) => <th key={i} title={c} style={widths ? { maxWidth: widths[i] } : undefined}>{c}</th>)}</tr>
+            </thead>
+          )}
+          <tbody>
+            {someRows.map((r, i) => (
+              <tr key={i}>{r.map((c, j) => <td key={j} title={c} style={widths ? { maxWidth: widths[j] } : undefined}>{c}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <span className="text">{exhibit.text}</span>
+      )}
+      {/* A picture or a table can come with a few words of its own. */}
+      {whole && exhibit.text && (picture || bars.length > 0 || rows.length > 0) && <span className="text">{exhibit.text}</span>}
+      {more > 0 && <span className="more">and {more} more</span>}
+    </button>
+  );
+}
+
+/** What one block gave out, large, over the map. Anywhere pressed closes it. */
+function Large({ exhibit, label, says, onClose }: { exhibit: M.Exhibit; label: string; says: string; onClose(): void }) {
+  return (
+    <figure id="large" role="dialog" aria-label={`What came out of “${label}”`} onClick={onClose}>
+      <ExhibitView exhibit={exhibit} label={label} onPress={onClose} whole />
+      <figcaption>
+        <strong>{label}</strong>
+        <span>{says}</span>
+      </figcaption>
+    </figure>
+  );
+}
+
+/** The card that asks the agent for a real example: what will happen, and room to say which one. */
+function TraceAsk(props: {
+  agentName: string;
+  busy: boolean;
+  /** True when the agent may only read and write files, so nothing will be run. */
+  readOnly: boolean;
+  /** True when there is an example already, which a new one replaces. */
+  again: boolean;
+  tabs: PlayTabs | null;
+  onMake(text: string): void;
+  onClose(): void;
+}) {
+  const { agentName, busy, readOnly, again, tabs, onMake, onClose } = props;
+  const [text, setText] = useState('');
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <section id="tour" className="ask" aria-label="Ask for a real example">
+      {tabs && <Tabs tabs={tabs} />}
+      <form
+        className="words"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy) onMake(text.trim());
+        }}
+      >
+        <strong>{again ? 'Watch another example go through' : 'Watch one real example go through'}</strong>
+        <p>
+          {agentName} follows one real case through your code and shows here what each block makes of it. Your code is not changed.
+          {again ? ' It replaces the example there is now.' : ''}
+        </p>
+        {readOnly && <span className="guess">{agentName} is set to read only, so it will work the example out without running anything.</span>}
+        <div className="row">
+          <input type="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Which one? Leave empty for a typical case." aria-label="Which example to follow" maxLength={300} autoFocus />
+          <button className="primary" type="submit" disabled={busy} title={busy ? `${agentName} is still working on the last task` : `Starts ${agentName} on it. This uses your ${agentName} plan like any other task.`}>
+            Make the example
+          </button>
+        </div>
+      </form>
+      <div className="buttons">
+        <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+          ×
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /** The caption and controls of the walk-through. */
 function TourBar(props: {
   step: M.TourStep;
@@ -1221,26 +1492,61 @@ function TourBar(props: {
   up: { label: string; go(): void } | null;
   /** Asks the agent to reword the map in everyday language. */
   onPlain: (() => void) | null;
+  tabs: PlayTabs | null;
+  /** Set while a real example is being played: how far it can be trusted, and what can be done with it. */
+  example: {
+    trust: string;
+    /** True when code the example passes through has changed since it was made. */
+    old: boolean;
+    /** How many of its steps go where the map shows no way. */
+    gaps: number;
+    onAnother: (() => void) | null;
+    onLarge(exhibit: M.Exhibit, label: string, says: string): void;
+  } | null;
 }) {
-  const { step, at, of, playing, onGo, onClose, onDetails, up, onPlain } = props;
+  const { step, at, of, playing, onGo, onClose, onDetails, up, onPlain, tabs, example } = props;
   const last = at === of - 1;
+  const shown = step.shown;
+  // The first card of an example says what it is and how far to trust it.
+  const opening = !!example && !shown;
+  // What this block gave out, when there is something of it the card can show.
+  const shows = example && shown?.exhibit && hasSomething(shown.exhibit) ? shown.exhibit : null;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   return (
-    <section id="tour" aria-label="Walk-through" aria-live="polite">
+    <section id="tour" className={example ? (shows ? 'trace' : 'trace bare') : undefined} aria-label="Walk-through" aria-live="polite">
+      {tabs && <Tabs tabs={tabs} />}
       <span className="count">
         {at + 1} / {of}
       </span>
+      {example && shows && <ExhibitView exhibit={shows} label={step.label} onPress={() => example.onLarge(shows, step.label, step.summary)} />}
       <div className="words">
-        <strong>{step.label}</strong>
+        <strong>
+          {step.label}
+          {shown?.inside && <span className="inside">in “{shown.inside}”</span>}
+        </strong>
         {step.summary && <p>{step.summary}</p>}
         {step.from && (
           <span className="arrives">
             {step.carries ? `It gets ${step.carries} from “${step.from}”.` : `This comes after “${step.from}”.`}
           </span>
+        )}
+        {opening && <span className="trust">{example.trust}</span>}
+        {opening && example.old && <span className="odd">The code has changed since this example was made.</span>}
+        {opening && example.gaps > 0 && (
+          <span className="odd">{example.gaps === 1 ? 'At one step it goes' : `At ${example.gaps} steps it goes`} where the map shows no way.</span>
+        )}
+        {shown?.problem && <span className="broke">{shown.problem}</span>}
+        {shown?.gap && <span className="odd">The map shows no way from “{shown.gap}” to here.</span>}
+        {shown && !shown.ran && <span className="guess">Worked out by reading the code, not run.</span>}
+        {shown?.exhibit?.image && !shown.exhibit.src && <span className="guess">The picture for this step could not be shown.</span>}
+        {opening && example.onAnother && (
+          <button className="link" type="button" onClick={example.onAnother} title="Asks the agent to follow a different case through your code. It replaces this example.">
+            {example.old ? 'Make it again' : 'Try another example'}
+          </button>
         )}
         {onPlain && (
           <button className="link" type="button" onClick={onPlain} title="Asks the agent to reword every name and explanation on this map for someone who has never programmed. The code is not changed.">
@@ -1269,13 +1575,13 @@ function TourBar(props: {
           Next
         </button>
         {onDetails && (
-          <button className="primary" type="button" onClick={onDetails} title="Pause here and walk through what happens inside this block">
+          <button className="primary into" type="button" onClick={onDetails} title="Pause here and walk through what happens inside this block">
             Details
           </button>
         )}
         {up && (
           <button
-            className={last && !playing ? 'primary' : undefined}
+            className={last && !playing ? 'primary up' : 'up'}
             type="button"
             onClick={up.go}
             title={`Go back to ${up.label} and carry on from where you left it`}

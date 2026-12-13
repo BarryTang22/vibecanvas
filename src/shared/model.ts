@@ -275,6 +275,8 @@ export interface CanvasState {
   checks: Checks | null;
   /** What the canvas found when it looked up every place the map points to in the code. */
   proof?: ProofReport;
+  /** One real case followed through the system, as the agent last wrote it down, or null when there is none. */
+  trace?: Trace | null;
   /** Set on a copy saved with Share: when it was saved. Such a copy can be looked at but not changed. */
   shared?: string;
   /** The block whose code the agent is reading or writing right now, or null. */
@@ -301,6 +303,39 @@ export interface FileOpened {
   file: string;
   /** The block it belongs to: the one whose listed path fits it most closely. Null when no block covers it. */
   node: string | null;
+}
+/** What one block gave out for the example: a picture, a few bars, a small table or a few words. */
+export interface Exhibit {
+  /** A picture the agent saved: its path in the project. */
+  image?: string;
+  /** Where the canvas can load that picture from. Set by the canvas itself, never read from the agent's file. */
+  src?: string;
+  /** A handful of named amounts, such as how sure it is of each answer. */
+  bars?: { label: string; value: number; shown: string }[];
+  /** A small table, with the names of its columns when the agent gave them. */
+  rows?: string[][];
+  head?: string[];
+  text?: string;
+}
+/** One step of a real example: what happened to it in one block. */
+export interface TraceStep {
+  /** The block it happens in. */
+  at: string;
+  /** One everyday sentence on what happens to this example here. */
+  says: string;
+  shows: Exhibit | null;
+  /** True when the agent saw this come out of the running code; false when it worked it out by reading. */
+  ran: boolean;
+  /** What went wrong here when the code was run, if anything did. */
+  problem: string;
+}
+/** One real case followed through the system: what goes in, and what each block makes of it. */
+export interface Trace {
+  /** What the example is, in a few everyday words: "A photo of a tabby cat at the door". */
+  title: string;
+  steps: TraceStep[];
+  /** Set by the canvas when code the example passes through changed after it was made. */
+  stale?: boolean;
 }
 /** The agent's report after trying the system and comparing the map with the code. */
 export interface Checks {
@@ -430,7 +465,8 @@ export interface Activity {
 export type ModelChoice = 'auto' | 'best' | 'balanced' | 'fast';
 /** plain asks the agent to reword the map for someone who does not program. */
 /** check tries the system and marks each block as working or not; it does not change code. */
-export type AgentTask = 'map' | 'sync' | 'build' | 'plain' | 'check';
+/** trace follows one real example through the system and writes down what each block makes of it; it does not change code either. */
+export type AgentTask = 'map' | 'sync' | 'build' | 'plain' | 'check' | 'trace';
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -1465,6 +1501,24 @@ export interface TourStep {
   from: string;
   /** The block that connection comes from, when it should stay lit. */
   fromId?: string;
+  /** Set on a step of a real example: what this block gave out, and how far that can be trusted. */
+  shown?: TraceShown;
+}
+/** What a step of a real example adds to the walk-through. */
+export interface TraceShown {
+  /** The lowest-level block the step happens in, which may sit inside the one that is lit. */
+  block: string;
+  /** The name of the lit block, when the step happens in a block inside it. */
+  inside: string;
+  exhibit: Exhibit | null;
+  ran: boolean;
+  problem: string;
+  /** The block the example came from, when the map shows no way from there to here. */
+  gap: string;
+  /** The picture that travels in along the connection: what the step before gave out. */
+  carried: string;
+  /** True when the example travels against the arrow of its connection. */
+  back: boolean;
 }
 
 /**
@@ -1641,6 +1695,9 @@ export function fixRequest(label: string, note: string, inner: string[] = []): s
 /** What the canvas calls having the agent point every block and connection at its code. */
 export const PROOF_STEP = 'Link the map to the code';
 
+/** What the canvas calls having the agent follow one real case through the system. */
+export const TRACE_STEP = 'Show a real example';
+
 /** Something the canvas offers to do next, so the user is never left wondering what to ask. */
 export interface NextStep {
   label: string;
@@ -1654,7 +1711,7 @@ export interface NextStep {
  * What would move the project on from where it stands, most pressing first: repair what was
  * seen to fail, bring a lagging map back in step, hold a map against the code that never was,
  * look inside the largest part that is not drawn yet, try what has not been tried, build what is
- * only planned. At most three, so they read at a glance.
+ * only planned, watch one real case go through. At most three, so they read at a glance.
  */
 export function nextSteps(
   graph: Graph,
@@ -1665,7 +1722,9 @@ export function nextSteps(
   /** The level on screen, when there is one: only a block the user can see there is offered for looking inside. */
   here?: string | null,
   /** True for a map whose blocks have code but which does not point to any of it yet. */
-  unproven = false
+  unproven = false,
+  /** False when no real example has been followed through the system yet, so one can be offered. */
+  traced = true
 ): NextStep[] {
   const steps: NextStep[] = [];
   const parents = new Set(graph.nodes.map((n) => n.parent).filter(Boolean));
@@ -1688,6 +1747,9 @@ export function nextSteps(
   if (!coarse && leaves.some((n) => n.status !== 'planned' && !tried.has(n.id))) steps.push({ label: 'Check that it works', task: 'check' });
   const planned = leaves.find((n) => n.status === 'planned');
   if (planned) steps.push({ label: `Build “${planned.label}”`, task: 'build', text: `Build the part called "${planned.label}".${planned.summary ? ' ' + planned.summary : ''}` });
+  // Watching one real case go through moves nothing on by itself, so it is offered last, where there is room:
+  // once the map is drawn and in step, and at least two parts of it exist for the case to travel between.
+  if (!traced && !stale && !coarse && leaves.filter((n) => n.status !== 'planned').length > 1) steps.push({ label: TRACE_STEP, task: 'trace' });
   return steps.slice(0, 3);
 }
 

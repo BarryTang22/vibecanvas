@@ -17,6 +17,7 @@ const [root, task, text = '', inside = ''] = process.argv.slice(2);
 const dir = path.join(root, '.vibecanvas');
 await fsp.mkdir(dir, { recursive: true });
 await fsp.writeFile(path.join(dir, 'AGENT_GUIDE.md'), G.guide);
+await fsp.writeFile(path.join(dir, G.EXAMPLE_GUIDE), G.exampleGuide);
 for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   const t = path.join(root, name);
   const cur = existsSync(t) ? readFileSync(t, 'utf8') : '';
@@ -66,6 +67,8 @@ const table = {
   build: () => [G.prompts.build(text), 'opus', 'build'],
   feedback: () => [G.prompts.feedback, 'opus', 'build'],
   check: () => [G.prompts.check, 'sonnet', 'build'],
+  // A real example followed through the code; the words name the case, when the user named one.
+  trace: () => [G.prompts.trace(text), 'opus', 'build'],
 };
 if (!table[task]) throw new Error(`unknown task "${task}"; one of: ${Object.keys(table).join(', ')}`);
 const [prompt, model0, reach, fresh = false] = table[task]();

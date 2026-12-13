@@ -110,6 +110,12 @@ export interface Playing {
   seen: ReadonlySet<string>;
   seenEdges: ReadonlySet<string>;
   step: number;
+  /** With a real example: the picture that arrives along the connection, when the step before gave one out. */
+  carried?: string;
+  /** True when the example goes against the arrow of its connection. */
+  back?: boolean;
+  /** True when the running code failed at this block. */
+  failed?: boolean;
 }
 const Play = createContext<Playing | null>(null);
 
@@ -227,6 +233,7 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
   const play = useContext(Play);
   if (play ? play.node !== id && !play.seen.has(id) : focus?.fade && focus.id !== id && !focus.near.has(id)) classes.push('dim');
   if (play?.node === id) classes.push('playing');
+  if (play?.node === id && play.failed) classes.push('failed');
   if (n.childCount) classes.push('has-inside');
   if (n.requested) classes.push('requested');
   // A block the user drew keeps its connecting dot in view: it is how a sketch gets its lines.
@@ -459,7 +466,9 @@ function Flow({ id, source, target, data, selected }: EdgeProps<FlowEdge>) {
   const across = Math.max(B.x - (A.x + A.w), A.x - (B.x + B.w));
   const down = Math.max(B.y - (A.y + A.h), A.y - (B.y + B.h));
   const roomy = across >= Math.max(0, ...lines.map((l) => l.length)) * 6.2 + 22 || down >= lines.length * 18 + 14;
-  const showLabel = !aside && (pointer.labels || selected || named || pointer.edge === id || (e.requested && !data.quiet && roomy) || e.removing);
+  // A picture on its way along the line says what the line carries better than its name would, and needs the room.
+  const carrying = flowing && !!play?.carried;
+  const showLabel = !aside && !carrying && (pointer.labels || selected || named || pointer.edge === id || (e.requested && !data.quiet && roomy) || e.removing);
   if (pointer.edge === id) classes.push('hot');
   if (e.requested) classes.push('requested');
   if (e.removing) classes.push('removing');
@@ -478,7 +487,14 @@ function Flow({ id, source, target, data, selected }: EdgeProps<FlowEdge>) {
         markerStart={e.both ? 'url(#vc-arrow)' : undefined}
         interactionWidth={aside ? 0 : 16}
       />
-      {flowing && <circle key={play!.step} className="vc-dot" r={6} style={{ offsetPath: `path("${path}")` }} />}
+      {/* What travels along the line: a dot, or with a real example the picture the block before gave out. */}
+      {flowing && !play!.carried && <circle key={play!.step} className={'vc-dot' + (play!.back ? ' back' : '')} r={6} style={{ offsetPath: `path("${path}")` }} />}
+      {flowing && play!.carried && (
+        <g key={play!.step} className={'vc-parcel' + (play!.back ? ' back' : '')} style={{ offsetPath: `path("${path}")` }}>
+          <rect x={-24} y={-24} width={48} height={48} rx={10} />
+          <image href={play!.carried} x={-21} y={-21} width={42} height={42} preserveAspectRatio="xMidYMid slice" />
+        </g>
+      )}
       {lines.length > 0 && showLabel && (
         <EdgeLabelRenderer>
           <button

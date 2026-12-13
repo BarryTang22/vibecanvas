@@ -5,6 +5,11 @@
 // A sketch saved in pending.json beside the map is shown as drawn; a proposal.json there (a suggestion or
 // a plan) is shown in its place, as after "Plan it". PREVIEW_SKETCH=1 shows the sketch even when a plan exists.
 // The map itself may be missing: a project with nothing built yet has only the sketch or the plan.
+// A real example saved beside the map (example.json and its pictures) is there to be played:
+// PREVIEW_PLAY=example opens it, PREVIEW_PLAY=story the story; PREVIEW_STEP=4 stops at the fourth card.
+// PREVIEW_STILL=1 holds everything that moves, so a picture on its way rests halfway along its line.
+// PREVIEW_REPLY=<file> shows the card of a finished task with that file's text as the agent's closing message,
+// to see how a real one sits on the canvas; PREVIEW_TASK names the task ("Show a real example" when left out).
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { existsSync } from 'node:fs';
 import { normalizeChecks, normalizeGraph, normalizeItems, normalizeProposal, planSketch } from '../src/shared/model.ts';
-import { proofOf, readMap, survey } from './trial/project.mjs';
+import { proofOf, readMap, survey, traceOf } from './trial/project.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const [graphFile, out, level, theme, click] = process.argv.slice(2);
@@ -36,6 +41,10 @@ const state = {
 // The colours VS Code's own light theme hands to a panel; without them the canvas falls back to its dark defaults.
 const LIGHT = `:root{--vscode-editor-background:#ffffff;--vscode-editor-foreground:#3b3b3b;--vscode-descriptionForeground:#616161;--vscode-editorWidget-background:#f8f8f8;--vscode-editorWidget-border:#c8c8c8;--vscode-sideBar-background:#f8f8f8;--vscode-focusBorder:#005fb8;--vscode-textLink-foreground:#005fb8;--vscode-testing-iconPassed:#388a34;--vscode-editorWarning-foreground:#bf8803;--vscode-editorError-foreground:#e51400;--vscode-button-background:#005fb8;--vscode-button-foreground:#ffffff;--vscode-button-secondaryBackground:#e5e5e5;--vscode-button-secondaryForeground:#3b3b3b;--vscode-input-background:#ffffff;--vscode-input-foreground:#3b3b3b;--vscode-input-border:#cecece;--vscode-editorLineNumber-foreground:#6e7681}`;
 if (existsSync(checksFile)) state.checks = normalizeChecks(JSON.parse(readFileSync(checksFile, 'utf8')), state.graph);
+if (inProject) state.trace = traceOf(path.dirname(path.dirname(path.resolve(graphFile))), state.graph)?.trace ?? null;
+if (process.env.PREVIEW_REPLY) {
+  state.activity = { title: process.env.PREVIEW_TASK || 'Show a real example', model: 'opus', running: false, steps: [], reply: readFileSync(process.env.PREVIEW_REPLY, 'utf8').trim(), error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 201000 };
+}
 const pendingFile = path.join(path.dirname(graphFile), 'pending.json');
 const proposalFile = path.join(path.dirname(graphFile), 'proposal.json');
 if (existsSync(pendingFile)) state.items = normalizeItems(JSON.parse(readFileSync(pendingFile, 'utf8')));
@@ -50,7 +59,7 @@ ${theme === 'light' ? `<style>${LIGHT}</style>` : ''}<body class="${theme === 'l
 <script src="${pathToFileURL(path.join(root, 'dist/webview.js'))}"></script></body></html>`);
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 // PREVIEW_WIDTH tries a narrower window, such as the canvas with code open beside it.
-const page = await browser.newPage({ viewport: { width: Number(process.env.PREVIEW_WIDTH) || 1400, height: 820 }, deviceScaleFactor: 1 });
+const page = await browser.newPage({ viewport: { width: Number(process.env.PREVIEW_WIDTH) || 1400, height: Number(process.env.PREVIEW_HEIGHT) || 820 }, deviceScaleFactor: Number(process.env.PREVIEW_SCALE) || 1, reducedMotion: process.env.PREVIEW_STILL ? 'reduce' : 'no-preference' });
 await page.addInitScript(([s, lvl]) => {
   window.acquireVsCodeApi = () => ({
     getState: () => (lvl ? { level: lvl } : undefined),
@@ -78,6 +87,15 @@ if (click) {
     await page.hover(`.vc-node[data-id="${click}"]`);
   }
   await page.waitForTimeout(700);
+}
+if (process.env.PREVIEW_PLAY) {
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  if (process.env.PREVIEW_PLAY === 'example') await page.getByRole('tab', { name: 'A real example' }).click();
+  await page.waitForSelector('#tour');
+  for (let i = 1; i < (Number(process.env.PREVIEW_STEP) || 1); i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
+  if (Number(process.env.PREVIEW_STEP) <= 1) await page.getByRole('button', { name: 'Pause' }).click();
+  // The view glides to the block of the step; the picture is taken once it has arrived.
+  await page.waitForTimeout(1400);
 }
 // PREVIEW_PRESS presses a button by the words on it before the picture is taken, such as a note in the header.
 if (process.env.PREVIEW_PRESS) {
