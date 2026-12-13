@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import * as M from '../shared/model.ts';
+import * as P from '../shared/proof.ts';
 import { sharePage, sharedState } from '../shared/share.ts';
 import type { AgentId, AgentSettings, AgentTask, CanvasState, ModelChoice, SettingKey, Drift, Graph, Item, Layout, WebviewMessage } from '../shared/model.ts';
 import { AgentRunner } from './agents.ts';
@@ -23,6 +24,8 @@ const MAX_FILES = 60000;
 const UNMAPPED_SHOWN = 200;
 // A file counts as changed when it was written this long after the map was.
 const DRIFT_SLACK_MS = 2000;
+/** A file the map points to is read to look its quote up, unless it is larger than this. */
+const PROOF_MAX_BYTES = 2_000_000;
 
 /** Every file in the project the canvas keeps track of, and when each was last written. */
 interface FileIndex {
@@ -107,6 +110,8 @@ export class CanvasController implements vscode.Disposable {
   unmappedCount = 0;
   /** Where each block's code lives, and how many source files it covers. */
   places: Record<string, M.Place> = {};
+  /** What was found at each place in the code the map points to, as of the last look through the project. */
+  proof: M.ProofReport = { blocks: {}, edges: {} };
   /** The block whose inside the agent has been asked to draw, until it is done. */
   drawing: string | null = null;
   awaitingAgent = false;
@@ -460,10 +465,21 @@ export class CanvasController implements vscode.Disposable {
 
     const all = [...index.mtime.keys()];
     const found = M.places(listed, all);
+
+    // The map is held against the code: each file it points to is read, and each quote looked up in it.
+    const texts = new Map<string, string | null>();
+    for (const file of P.proofFiles(listed)) {
+      const abs = this.resolveInRoot(file);
+      const size = abs ? await fsp.stat(abs).then((s) => (s.isFile() ? s.size : -1), () => -1) : -1;
+      texts.set(file, abs && size >= 0 && size <= PROOF_MAX_BYTES ? await fsp.readFile(abs, 'utf8').catch(() => null) : null);
+    }
+    const proof = P.checkProof(listed, (file) => texts.get(file));
+
     // Everything above was worked out for the map as it was when this look began. If the map or
     // the files changed meanwhile, a newer look is on its way and this one is dropped whole.
     if (run !== this.scanRun) return;
     this.drift = drift;
+    this.proof = proof;
     for (const [check, old] of stale) check.stale = old;
     this.places = found.places;
     this.sources = all.filter(M.isSource);
@@ -501,6 +517,7 @@ export class CanvasController implements vscode.Disposable {
       sourceCount: this.sourceCount,
       proposal: this.proposal,
       checks: this.checks,
+      proof: this.proof,
       // The block whose file the agent is on; failing that, the block whose inside it was asked to draw.
       workingOn:
         (this.agents.activity?.running && this.agents.activity.file ? M.blockOfFile(this.graph, this.agents.activity.file) : null) ??
@@ -842,7 +859,7 @@ export class CanvasController implements vscode.Disposable {
         this.post();
         break;
       case 'openFile':
-        await this.openFile(msg.path);
+        await this.openFile(msg.path, msg.line);
         break;
       case 'send':
         await this.send(msg.via);
@@ -913,7 +930,8 @@ export class CanvasController implements vscode.Disposable {
     }
   }
 
-  private async openFile(rel: string) {
+  /** Opens a file of the project beside the map. With `line`, counted from 1, that line is picked out and brought into view. */
+  private async openFile(rel: string, line?: number) {
     const abs = typeof rel === 'string' ? this.resolveInRoot(rel) : null;
     if (!abs || !(await this.exists(abs))) {
       vscode.window.showWarningMessage(`VibeCanvas: ${rel} does not exist in this project.`);
@@ -930,7 +948,14 @@ export class CanvasController implements vscode.Disposable {
     setTimeout(() => {
       if (this.ownOpen === abs) this.ownOpen = null;
     }, 800);
-    await vscode.window.showTextDocument(uri, { viewColumn: column, preview: true });
+    const editor = await vscode.window.showTextDocument(uri, { viewColumn: column, preview: true });
+    const at = typeof line === 'number' && Number.isFinite(line) ? Math.floor(line) - 1 : -1;
+    if (at >= 0 && at < editor.document.lineCount) {
+      // The whole line is picked out, so someone who does not read code still sees which one is meant.
+      const range = editor.document.lineAt(at).range;
+      editor.selection = new vscode.Selection(range.start, range.end);
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+    }
   }
 
   /**
@@ -991,6 +1016,8 @@ export class CanvasController implements vscode.Disposable {
     const missing = Object.values(this.drift).flatMap((d) => d.missing);
     if (missing.length) lines.push(`- Listed on the map but no longer there: ${some(missing)}.`);
     if (this.unmappedCount) lines.push(`- Source files no block covers (${this.unmappedCount}): ${some(this.unmapped, this.unmappedCount)}.`);
+    const unproven = P.proofNotice(this.graph, P.proofSummary(this.graph, this.proof, this.places));
+    if (unproven) lines.push(unproven);
     return lines.join('\n');
   }
 

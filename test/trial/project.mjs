@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const REPO = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const M = await import(REPO + '/src/shared/model.ts');
+const P = await import(REPO + '/src/shared/proof.ts');
 
 const SKIP = M.SKIP_DIRS;
 
@@ -32,6 +33,22 @@ export function readMap(graphFile) {
   const merged = M.mergeLayers(JSON.parse(readFileSync(graphFile, 'utf8')), layers);
   const { graph, problems } = M.normalizeGraph(merged.raw);
   return { graph, problems: [...merged.problems, ...problems], where: merged.where, layers: layers.map((l) => l.name) };
+}
+
+/**
+ * The map held against the code, as the canvas does it: every place the map points to is looked up
+ * in its file. `places` says how many source files each block covers. Files outside the project are not read.
+ */
+export function proofOf(root, graph, places) {
+  const read = (file) => {
+    const abs = path.resolve(root, file);
+    const back = path.relative(root, abs);
+    if (back.startsWith('..') || path.isAbsolute(back)) return null;
+    const st = statSync(abs, { throwIfNoEntry: false });
+    return st?.isFile() && st.size <= 2_000_000 ? readFileSync(abs, 'utf8') : null;
+  };
+  const report = P.checkProof(graph, read);
+  return { report, summary: P.proofSummary(graph, report, places) };
 }
 
 /** What the canvas works out from the files: where each block lives, and what no block covers. */

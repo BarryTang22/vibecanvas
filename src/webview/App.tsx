@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import * as M from '../shared/model.ts';
+import * as P from '../shared/proof.ts';
 import type { Activity, CanvasState, FileOpened, Item, LastChange, Layout, SettingKey } from '../shared/model.ts';
 import * as R from '../shared/requests.ts';
 import { post, ReadOnly, shared, vscode } from './vscode.ts';
@@ -12,6 +13,9 @@ export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
 const NOTHING: Item[] = [];
 const NO_DRIFT: M.Drift = {};
 const NO_PLACES: Record<string, M.Place> = {};
+const NO_ALERTS: Record<string, string> = {};
+/** How many of the blocks and connections that were not found in the code are listed by name. */
+const GAPS_SHOWN = 30;
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`;
 
 /** Has the file list show where this block's code lives, so the map and the folders move together. */
@@ -24,7 +28,7 @@ export function App() {
   const [layout, setLayout] = useState<Layout | null>(null);
   const [level, setLevel] = useState<string | null>(vscode.getState()?.level ?? null);
   const [sel, setSel] = useState<Selection>(null);
-  const [popover, setPopover] = useState<'problems' | 'unmapped' | 'tried' | 'agent' | 'add' | null>(null);
+  const [popover, setPopover] = useState<'problems' | 'unmapped' | 'tried' | 'proof' | 'agent' | 'add' | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const [fitKey, setFitKey] = useState(0);
   const [sideOpen, setSideOpen] = useState(false);
@@ -87,6 +91,9 @@ export function App() {
   );
   const marks = useMemo(() => (graph ? M.checkMarks(graph, remote?.checks ?? null) : {}), [graph, remote?.checks]);
   const places = remote?.places ?? NO_PLACES;
+  // How the map stands when held against the code. Null when nobody has looked: a copy saved by an earlier version.
+  const proof = useMemo(() => (graph && remote?.proof ? P.proofSummary(graph, remote.proof, remote.places) : null), [graph, remote?.proof, remote?.places]);
+  const alerts = useMemo(() => (graph && proof ? P.proofAlerts(graph, proof) : NO_ALERTS), [graph, proof]);
   // Connection names show when a block or a line is pointed at, never all at once.
   const labels = false;
   // While a suggestion is on show everything is laid out afresh, so the new parts sit in the flow where they belong.
@@ -374,13 +381,16 @@ export function App() {
   const empty = graph.nodes.length + view.nodes.length === 0;
   const rootLabel = graph.nodes.length ? graph.title : proposal?.title || (sketch ? 'Your sketch' : graph.title);
   const chain = [{ id: null as string | null, label: rootLabel }, ...view.crumbs];
-  const toggle = (name: 'problems' | 'unmapped' | 'tried' | 'agent' | 'add') => () => setPopover(popover === name ? null : name);
+  const toggle = (name: 'problems' | 'unmapped' | 'tried' | 'proof' | 'agent' | 'add') => () => setPopover(popover === name ? null : name);
   const agentName = remote.agents.find((a) => a.id === remote.agent)?.label ?? null;
   // The side panel stays out of the way until there is something to show in it.
   // With an agent connected a sketch is not a list of requests: it is on the canvas, and its bar is below it.
   const unlisted = new Set(agentName ? items.filter((i) => sketched.has(i.id) || i.state === 'planned').map((i) => i.id) : []);
   const showSide = !empty && (!!sel || items.length > unlisted.size || remote.awaitingAgent || (sideOpen && !agentName && !frozen));
-  const stale = remote.unmapped.length > 0 || Object.keys(remote.drift).length > 0;
+  // A map that points to the code is judged by it: what was not found is listed. One that never did is only offered the check.
+  const proven = !!proof && !proof.bare && proof.need > 0;
+  const gaps = proven ? proof.gaps : [];
+  const stale = remote.unmapped.length > 0 || Object.keys(remote.drift).length > 0 || gaps.length > 0;
   const unmappedCount = remote.unmappedCount ?? remote.unmapped.length;
   // The block being looked into, and where it lives in the project.
   const here = view.crumbs[view.crumbs.length - 1];
@@ -439,6 +449,11 @@ export function App() {
           {tried && (
             <button className={'flag tried' + (tried.broken.length || doubts.length ? ' bad' : '')} type="button" aria-expanded={popover === 'tried'} onClick={toggle('tried')} title="How each part did when the system was last tried">
               {triedText}
+            </button>
+          )}
+          {proven && (
+            <button className={'flag proof' + (gaps.length ? ' bad' : '')} type="button" aria-expanded={popover === 'proof'} onClick={toggle('proof')} title="Whether each block and connection of the map can be found in your code">
+              {gaps.length ? `${M.count(gaps.length)} not found in the code` : 'Found in the code'}
             </button>
           )}
         </div>
@@ -601,6 +616,39 @@ export function App() {
           {tried.works.length > 0 && <p className="works">Works: {tried.works.map(labelOf).join(', ')}.</p>}
         </div>
       )}
+      {popover === 'proof' && proven && (
+        <div id="popover" className="tried proof" role="dialog" aria-label="The map held against the code">
+          <h3>The map, held against the code</h3>
+          <p>
+            {frozen
+              ? 'Every block and connection points to a line in the code. VibeCanvas looked each one up when this copy was saved.'
+              : 'Every block and connection points to a line in your code. VibeCanvas looks each one up itself, again whenever the code changes.'}
+          </p>
+          {gaps.length > 0 ? (
+            <>
+              <h4 className="lost">Not found in the code</h4>
+              <ul>
+                {gaps.slice(0, GAPS_SHOWN).map((g) => (
+                  <li key={g.block ?? g.from + '>' + g.to}>
+                    <button className="link" type="button" onClick={() => goToBlock(g.block ?? g.from!)}>
+                      {g.block ? labelOf(g.block) : `${labelOf(g.from!)} → ${labelOf(g.to!)}`}
+                    </button>
+                    <div>{P.proofReason(g.why)}</div>
+                  </li>
+                ))}
+              </ul>
+              {gaps.length > GAPS_SHOWN && <p className="rest">…and {M.count(gaps.length - GAPS_SHOWN)} more.</p>}
+              <p className="works">
+                {proof.found > 1 ? `The other ${M.count(proof.found)} were found. ` : proof.found === 1 ? 'The other one was found. ' : ''}
+                {frozen ? '' : agentName ? `Press Update map and ${agentName} looks again.` : 'Ask your agent to update the map.'}
+              </p>
+            </>
+          ) : (
+            <p className="works found">{proof.need > 1 ? `All ${M.count(proof.need)} were found.` : 'It was found.'}</p>
+          )}
+          <p className="rest">This shows the map was drawn from real code. Whether the code works is a separate question.</p>
+        </div>
+      )}
       {popover === 'unmapped' && remote.unmapped.length > 0 && (
         <div id="popover">
           <h3>Source files not on the map</h3>
@@ -654,6 +702,7 @@ export function App() {
             touched={touchedHere}
             marks={marks}
             places={places}
+            alerts={alerts}
             working={workingHere}
             play={play}
             locked={!!proposal}
@@ -715,7 +764,7 @@ export function App() {
             about={askAbout ? askAbout.label : null}
             waiting={drafts}
             onSend={ask}
-            next={askAbout || drafts || remote.agentRunning || remote.activity ? [] : M.nextSteps(graph, remote.checks, marks, stale, places, view.level)}
+            next={askAbout || drafts || remote.agentRunning || remote.activity ? [] : M.nextSteps(graph, remote.checks, marks, stale, places, view.level, !!proof && proof.bare && proof.need > 0)}
           />
         )}
       </main>
@@ -740,6 +789,7 @@ export function App() {
               busy={remote.agentRunning}
               onFix={(text) => post({ type: 'runAgent', task: 'build', text })}
               places={places}
+              proof={proven && remote.proof ? { report: remote.proof, gaps } : null}
               drawing={remote.drawing ?? null}
               onInside={(id) => post({ type: 'mapInside', node: id })}
               onDone={() => setSel(null)}

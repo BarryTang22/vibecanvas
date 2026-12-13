@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 const M = await import('../../src/shared/model.ts');
-const { readMap, survey } = await import('./project.mjs');
+const { proofOf, readMap, survey } = await import('./project.mjs');
 const root = process.argv[2];
 const map = readMap(path.join(root, '.vibecanvas/graph.json'));
 if (!map) throw new Error('no .vibecanvas/graph.json in ' + root);
@@ -42,6 +42,8 @@ const jargon = /\b(API|JSON|UI|DB|CLI|config|server|database|module|endpoint|bac
 const words = [];
 for (const n of graph.nodes) for (const k of ['label', 'summary', 'story']) if (jargon.test(n[k] || '')) words.push(`${n.id}.${k}: ${n[k]}`);
 for (const e of graph.edges) if (jargon.test(e.label || '')) words.push(`edge ${e.from}->${e.to}: ${e.label}`);
+// What a line of code shows is told to the same reader as the rest of the map.
+for (const part of [...graph.nodes, ...graph.edges]) for (const p of part.proof ?? []) if (jargon.test(p.note)) words.push(`${part.id ?? part.from + '->' + part.to} proof note: ${p.note}`);
 console.log(`possible jargon (${words.length}):\n  ` + words.slice(0, 25).join('\n  '));
 // Stories are read out one step at a time: more than two sentences is more than a step.
 const sentences = (text) => (text || '').split(/[.!?]+(?:\s+|$)/).filter((part) => part.trim()).length;
@@ -59,5 +61,17 @@ for (const p of ['', ...graph.nodes.filter((n) => (kids.get(n.id) || []).length)
   console.log(`row of "${p ? by.get(p).label : 'top'}" (${view.nodes.length} blocks, ${view.edges.length} lines, ${marked.length} main): ${row.map(name).join(' → ') || '(none)'}`);
   if (off.length) console.log(`  main connections off the row: ${off.map((e) => `${name(e.from)} → ${name(e.to)}`).join('; ')}`);
 }
+// The map held against the code: how many blocks and connections point to a line that is there.
+const held = proofOf(root, graph, seen.places);
+const places = [...graph.nodes, ...graph.edges].flatMap((part) => part.proof ?? []);
+const gapName = (g) => (g.block ? g.block : `${g.from}->${g.to}`);
+console.log(`proof: ${held.summary.found} of ${held.summary.need} found in the code${held.summary.bare ? ' (the map points to no code at all)' : ''}; ${places.length} places quoted, ${places.filter((p) => !p.note).length} without a note`);
+for (const g of held.summary.bare ? [] : held.summary.gaps) console.log(`  not found: ${gapName(g)}: ${g.why}${g.place ? ` ("${g.place.quote}" in ${g.place.file}:${g.place.line})` : ''}`);
+const off = [];
+for (const part of [...graph.nodes, ...graph.edges]) {
+  const seenAt = part.id ? held.report.blocks[part.id] : held.report.edges[M.edgeKey(part.from, part.to)];
+  (part.proof ?? []).forEach((p, i) => { if (seenAt?.[i]?.line && p.line && seenAt[i].line !== p.line) off.push(`${part.id ?? part.from + '->' + part.to}: says ${p.line}, is ${seenAt[i].line}`); });
+}
+console.log(`quotes found on another line than the map says (${off.length}):`, off.slice(0, 10));
 const lone = graph.nodes.filter((n) => !(kids.get(n.id) || []).length && !graph.edges.some((e) => e.from === n.id || e.to === n.id));
 console.log('blocks with no connections:', lone.map((n) => n.id));

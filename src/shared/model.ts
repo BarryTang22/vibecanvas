@@ -31,6 +31,20 @@ export const DEEP_FILES = 12;
 /** The folder, next to graph.json, that holds one file for the inside of each block drawn later. */
 export const LAYER_DIR = 'inside';
 
+/** A block or a connection points to at most this many places in the code. */
+export const PROOF_PLACES = 3;
+/** A place in the code that a block or a connection points to, so the map can be held against the code. */
+export interface ProofPlace {
+  /** The file, from the project root. */
+  file: string;
+  /** The line the agent read it on. The canvas finds the quote itself, so this only says where to look first. 0 when not given. */
+  line: number;
+  /** A short piece of that line, exactly as it stands in the file. */
+  quote: string;
+  /** What the line shows, in everyday words. */
+  note: string;
+}
+
 export interface GraphNode {
   id: string;
   label: string;
@@ -43,6 +57,8 @@ export interface GraphNode {
   inputs: string[];
   outputs: string[];
   files: string[];
+  /** Where the code shows what this block does. Left out when the map names no place. */
+  proof?: ProofPlace[];
   /** True when the block covers more than one block should and its inside has not been drawn yet. */
   deeper?: boolean;
   /** Set on blocks the user has asked for that the agent has not built yet. */
@@ -57,6 +73,8 @@ export interface GraphEdge {
   label: string;
   /** True for the few connections that carry the system's main flow. */
   main?: boolean;
+  /** Where in the code the two blocks meet. Left out when the map names no place. */
+  proof?: ProofPlace[];
   requested?: boolean;
   requestId?: string;
 }
@@ -255,6 +273,8 @@ export interface CanvasState {
   proposal: Proposal | null;
   /** What the agent found when it last tried the system, or null when it has not been tried. */
   checks: Checks | null;
+  /** What the canvas found when it looked up every place the map points to in the code. */
+  proof?: ProofReport;
   /** Set on a copy saved with Share: when it was saved. Such a copy can be looked at but not changed. */
   shared?: string;
   /** The block whose code the agent is reading or writing right now, or null. */
@@ -289,6 +309,45 @@ export interface Checks {
   /** Connections on the map that the agent could not find in the code. */
   doubts: { from: string; to: string; note: string }[];
 }
+/**
+ * Why a place the map points to does not count. file: the file is not there. quote: the quoted
+ * piece is not in it. owner: the file belongs to another block. short: the quote is too short to
+ * tell one line from another. Empty when the place was found.
+ */
+export type ProofWhy = '' | 'file' | 'quote' | 'owner' | 'short';
+/** What the canvas found at one place the map points to. */
+export interface PlaceCheck {
+  /** The line the quote was found on, counted from 1. 0 when it was not found. */
+  line: number;
+  why: ProofWhy;
+}
+/** Every place the map points to, looked up in the code: by block id, and by connection (see edgeKey). */
+export interface ProofReport {
+  blocks: Record<string, PlaceCheck[]>;
+  edges: Record<string, PlaceCheck[]>;
+}
+/** A block or a connection that the canvas could not find in the code. */
+export interface ProofGap {
+  /** The block, or the two ends of the connection. */
+  block?: string;
+  from?: string;
+  to?: string;
+  /** none: the map names no place for it at all. */
+  why: 'none' | Exclude<ProofWhy, ''>;
+  /** The place that was not found, when the map names one. */
+  place?: ProofPlace;
+}
+/** How the whole map stands when it is held against the code. */
+export interface ProofSummary {
+  /** How many blocks and connections should point to the code, or do. */
+  need: number;
+  /** How many of them were found there, every place of theirs. */
+  found: number;
+  /** True when nothing on the map points to the code: a map from before this was asked for, not one that fails it. */
+  bare: boolean;
+  gaps: ProofGap[];
+}
+
 /** How a block did, counting the blocks inside it. */
 export interface CheckMark {
   result: 'works' | 'broken';
@@ -377,7 +436,8 @@ export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'saveLayout'; layout: Layout }
   | { type: 'setItems'; items: Item[] }
-  | { type: 'openFile'; path: string }
+  /** Opens a file beside the map; with `line`, at that line, counted from 1. */
+  | { type: 'openFile'; path: string; line?: number }
   | { type: 'send'; via: 'clipboard' | 'agent' }
   | { type: 'runAgent'; task: AgentTask; text?: string }
   /** Asks the agent to draw the inside of one block that has not been opened yet. */
@@ -414,6 +474,22 @@ function strList(v: unknown): string[] {
   if (typeof v === 'string') v = [v];
   if (!Array.isArray(v)) return [];
   return v.map(str).filter(Boolean);
+}
+
+/** The places in the code a block or a connection points to, as far as they can be looked up: each names a file. */
+function proofList(v: unknown): ProofPlace[] {
+  const list: unknown[] = Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : [];
+  const places: ProofPlace[] = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const p = raw as Record<string, unknown>;
+    const file = claimPath(str(p.file));
+    if (!file) continue;
+    const line = Math.floor(Number(p.line));
+    places.push({ file, line: line > 0 && Number.isFinite(line) ? line : 0, quote: str(p.quote) || str(p.text), note: str(p.note) });
+    if (places.length === PROOF_PLACES) break;
+  }
+  return places;
 }
 
 /** Turns whatever the agent wrote into a well-formed graph and lists what was wrong with it. */
@@ -456,6 +532,8 @@ export function normalizeGraph(raw: unknown): { graph: Graph; problems: string[]
       files: strList(n.files),
       ...(n.deeper === true ? { deeper: true } : {}),
     };
+    const proof = proofList(n.proof);
+    if (proof.length) node.proof = proof;
     byId.set(id, node);
     graph.nodes.push(node);
   }
@@ -494,7 +572,8 @@ export function normalizeGraph(raw: unknown): { graph: Graph; problems: string[]
     }
     if (from === to || seenEdges.has(edgeKey(from, to))) continue;
     seenEdges.add(edgeKey(from, to));
-    graph.edges.push({ from, to, label: str(e.label), ...(e.main === true ? { main: true } : {}) });
+    const proof = proofList(e.proof);
+    graph.edges.push({ from, to, label: str(e.label), ...(e.main === true ? { main: true } : {}), ...(proof.length ? { proof } : {}) });
   }
   return { graph, problems };
 }
@@ -1559,6 +1638,9 @@ export function fixRequest(label: string, note: string, inner: string[] = []): s
     : `Fix the part called "${label}". When it was tried: ${note || 'it did not work.'}`;
 }
 
+/** What the canvas calls having the agent point every block and connection at its code. */
+export const PROOF_STEP = 'Link the map to the code';
+
 /** Something the canvas offers to do next, so the user is never left wondering what to ask. */
 export interface NextStep {
   label: string;
@@ -1570,9 +1652,9 @@ export interface NextStep {
 
 /**
  * What would move the project on from where it stands, most pressing first: repair what was
- * seen to fail, bring a lagging map back in step, look inside the largest part that is not
- * drawn yet, try what has not been tried, build what is only planned. At most three, so they
- * read at a glance.
+ * seen to fail, bring a lagging map back in step, hold a map against the code that never was,
+ * look inside the largest part that is not drawn yet, try what has not been tried, build what is
+ * only planned. At most three, so they read at a glance.
  */
 export function nextSteps(
   graph: Graph,
@@ -1581,7 +1663,9 @@ export function nextSteps(
   stale: boolean,
   where: Record<string, Place> = {},
   /** The level on screen, when there is one: only a block the user can see there is offered for looking inside. */
-  here?: string | null
+  here?: string | null,
+  /** True for a map whose blocks have code but which does not point to any of it yet. */
+  unproven = false
 ): NextStep[] {
   const steps: NextStep[] = [];
   const parents = new Set(graph.nodes.map((n) => n.parent).filter(Boolean));
@@ -1590,7 +1674,9 @@ export function nextSteps(
     const mark = marks[n.id];
     if (mark?.broken.includes(n.id)) steps.push({ label: `Fix “${n.label}”`, task: 'build', text: fixRequest(n.label, mark.note) });
   }
+  // Updating the map also has it point to the code, so one of the two is offered, never both.
   if (stale) steps.push({ label: 'Update the map', task: 'sync' });
+  else if (unproven) steps.push({ label: PROOF_STEP, task: 'sync' });
   const closed = leaves.filter((n) => undrawn(n, 0, where[n.id]?.files));
   const largest = closed
     .filter((n) => here === undefined || (n.parent ?? null) === here)

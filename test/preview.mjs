@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { existsSync } from 'node:fs';
 import { normalizeChecks, normalizeGraph, normalizeItems, normalizeProposal, planSketch } from '../src/shared/model.ts';
-import { readMap, survey } from './trial/project.mjs';
+import { proofOf, readMap, survey } from './trial/project.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const [graphFile, out, level, theme, click] = process.argv.slice(2);
@@ -30,6 +30,8 @@ const state = {
   settings: { agent: 'auto', model: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: '', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku' },
   sourceCount: seen ? seen.sources.length : 10, lastChange: null, proposal: null,
   checks: null,
+  // In a project, the map is held against the code as the canvas holds it.
+  ...(seen ? { proof: proofOf(path.dirname(path.dirname(path.resolve(graphFile))), map.graph, seen.places).report } : {}),
 };
 // The colours VS Code's own light theme hands to a panel; without them the canvas falls back to its dark defaults.
 const LIGHT = `:root{--vscode-editor-background:#ffffff;--vscode-editor-foreground:#3b3b3b;--vscode-descriptionForeground:#616161;--vscode-editorWidget-background:#f8f8f8;--vscode-editorWidget-border:#c8c8c8;--vscode-sideBar-background:#f8f8f8;--vscode-focusBorder:#005fb8;--vscode-textLink-foreground:#005fb8;--vscode-testing-iconPassed:#388a34;--vscode-editorWarning-foreground:#bf8803;--vscode-editorError-foreground:#e51400;--vscode-button-background:#005fb8;--vscode-button-foreground:#ffffff;--vscode-button-secondaryBackground:#e5e5e5;--vscode-button-secondaryForeground:#3b3b3b;--vscode-input-background:#ffffff;--vscode-input-foreground:#3b3b3b;--vscode-input-border:#cecece;--vscode-editorLineNumber-foreground:#6e7681}`;
@@ -76,6 +78,11 @@ if (click) {
     await page.hover(`.vc-node[data-id="${click}"]`);
   }
   await page.waitForTimeout(700);
+}
+// PREVIEW_PRESS presses a button by the words on it before the picture is taken, such as a note in the header.
+if (process.env.PREVIEW_PRESS) {
+  await page.getByRole('button', { name: process.env.PREVIEW_PRESS }).first().click();
+  await page.waitForTimeout(400);
 }
 await page.screenshot({ path: out });
 await browser.close();

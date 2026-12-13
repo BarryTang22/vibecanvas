@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as M from '../src/shared/model.ts';
 import * as R from '../src/shared/requests.ts';
+import * as P from '../src/shared/proof.ts';
+import { sharedState } from '../src/shared/share.ts';
 import { graph as example } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -1231,4 +1233,200 @@ test('the helper is asked to keep its account of a plan short enough for the bar
     assert.match(asked, /"summary" is shown in a small bar under the map, so hold it to that length: say there what matters most, and the rest in your closing message\./);
   }
   assert.match(prompts.plan({ ask: '', sketch, fresh: false }), /45 words in all: what you added, moved, renamed or changed in the sketch and why, or that you kept it as drawn"/);
+});
+
+// ---- the map held against the code -------------------------------------------
+
+/** The example's code, as far as these tests need it: what a file reader would hand the canvas. */
+const code: Record<string, string> = {
+  'src/camera.py': 'import cv2\n\n\ndef on_motion(frame):\n    photo = grab(frame)\n    return photo\n',
+  'src/preprocess/crop.py': 'def crop_to_animal(photo):\n\tbox = find_animal(photo)\n\treturn photo.crop(box)\n\n\ndef crop_to_face(photo):\n\treturn photo.crop(box)\n',
+  'src/preprocess/normalise.py': 'def normalise(photo):\r\n    small = photo.resize((224, 224))\r\n    return (small - MEAN) / DEVIATION\r\n',
+  'src/model/backbone.py': 'class Backbone:\n    def features(self, tensor):\n        return self.net(tensor)\n',
+  'src/model/head.py': 'def cat_or_dog(features):\n    return LABELS[int(score(features) > 0.5)]\n',
+  'src/door.py': 'def run(frame):\n    tidy = normalise(crop_to_animal(on_motion(frame)))\n    return cat_or_dog(Backbone().features(tidy))\n',
+};
+const readCode = (file: string) => code[file] ?? null;
+const at = (file: string, line: number, quote: string, note = '') => ({ file, line, quote, note });
+/** The example with each built or half-built block and connection pointing to its code. */
+const proven = () => {
+  const raw = structuredClone(example) as unknown as { nodes: Record<string, unknown>[]; edges: Record<string, unknown>[] };
+  const node = (id: string) => raw.nodes.find((n) => n.id === id)!;
+  const edge = (from: string, to: string) => raw.edges.find((e) => e.from === from && e.to === to)!;
+  node('camera').proof = [at('src/camera.py', 4, 'def on_motion(frame):', 'Here a photo is taken when something moves.')];
+  node('crop').proof = [at('src/preprocess/crop.py', 1, 'def crop_to_animal(photo):', 'Here the photo is cut down to the animal.')];
+  node('normalise').proof = at('src/preprocess/normalise.py', 2, 'photo.resize((224, 224))', 'Here the photo is made small.');
+  node('backbone').proof = [at('src/model/backbone.py', 2, 'def features(self, tensor):', 'Here the shapes in the photo are picked out.')];
+  node('head').proof = [at('src/model/head.py', 1, 'def cat_or_dog(features):', 'Here it is decided: cat or dog.')];
+  edge('camera', 'crop').proof = [at('src/door.py', 2, 'crop_to_animal(on_motion(frame))', 'Here the photo is handed on to be cut down.')];
+  edge('crop', 'normalise').proof = [at('src/door.py', 2, 'normalise(crop_to_animal(', 'Here the cut photo is handed on to be made small.')];
+  edge('normalise', 'backbone').proof = [at('src/door.py', 3, 'Backbone().features(tidy)', 'Here the small photo goes to be looked at.')];
+  return raw;
+};
+
+test('the map says where the code shows each part, and what it says is read leniently', () => {
+  const g = M.normalizeGraph(proven()).graph;
+  const by = (id: string) => g.nodes.find((n) => n.id === id)!;
+  assert.deepEqual(by('camera').proof, [{ file: 'src/camera.py', line: 4, quote: 'def on_motion(frame):', note: 'Here a photo is taken when something moves.' }]);
+  assert.equal(by('normalise').proof!.length, 1, 'one place written without a list still counts');
+  assert.equal(by('decide').proof, undefined, 'a block that names no place carries none');
+  assert.equal(g.edges.find((e) => e.from === 'camera' && e.to === 'crop')!.proof![0].line, 2);
+  assert.equal(g.edges.find((e) => e.from === 'decide' && e.to === 'door')!.proof, undefined);
+
+  const odd = M.normalizeGraph({
+    nodes: [{ id: 'a', proof: [
+      { file: './src/a.py/', line: '12', text: '  def a():  ', note: ' Here. ' }, { line: 3, quote: 'no file' }, 'nonsense', null,
+      { file: 'src/a.py', line: -4, quote: 'x = 1' }, { file: 'src/a.py', line: 2.9 }, { file: 'src/a.py', line: 9 },
+    ] }, { id: 'b', proof: 'src/b.py' }],
+    edges: [],
+  });
+  assert.deepEqual(odd.problems, [], 'a place that cannot be used is left out without fuss');
+  assert.deepEqual(odd.graph.nodes[0].proof, [
+    { file: 'src/a.py', line: 12, quote: 'def a():', note: 'Here.' },
+    { file: 'src/a.py', line: 0, quote: 'x = 1', note: '' },
+    { file: 'src/a.py', line: 2, quote: '', note: '' },
+  ], 'at most three places, each with a file; "text" is read as the quote');
+  assert.equal(odd.graph.nodes[1].proof, undefined);
+});
+
+test('a quote is found whatever its spacing, on the line nearest to where the map says', () => {
+  const file = code['src/preprocess/crop.py'];
+  assert.equal(P.findQuote(file, 'def crop_to_animal(photo):'), 1);
+  assert.equal(P.findQuote(file, '   box   =   find_animal(photo)  ', 1), 2, 'indentation and runs of spaces do not matter');
+  assert.equal(P.findQuote(file, 'find_animal(photo)'), 2, 'a piece of a line is enough');
+  assert.equal(P.findQuote(file, 'return photo.crop(box)'), 3, 'with no line given, the first one');
+  assert.equal(P.findQuote(file, 'return photo.crop(box)', 3), 3);
+  assert.equal(P.findQuote(file, 'return photo.crop(box)', 6), 7, 'the nearest one to the line the map names');
+  assert.equal(P.findQuote(file, 'return photo.crop(box)', 400), 7, 'even when that line number is far off');
+  assert.equal(P.findQuote(file, 'box = find_animal(photo)\n    return photo.crop(box)', 9), 2, 'a quote that runs over two lines is found where it starts');
+  assert.equal(P.findQuote(file, 'def crop_to_animals('), 0);
+  assert.equal(P.findQuote(file, 'Def crop_to_animal('), 0, 'letters have to match exactly');
+  assert.equal(P.findQuote(file, '   '), 0);
+  assert.equal(P.findQuote('', 'anything at all'), 0);
+  assert.equal(P.findQuote(code['src/preprocess/normalise.py'], 'return (small - MEAN) / DEVIATION', 1), 3, 'line ends written the Windows way');
+});
+
+test('every place the map points to is looked up: found, gone, changed, somebody else\'s, or too little to tell', () => {
+  const g = M.normalizeGraph(proven()).graph;
+  assert.deepEqual(P.proofFiles(g).sort(), ['src/camera.py', 'src/door.py', 'src/model/backbone.py', 'src/model/head.py', 'src/preprocess/crop.py', 'src/preprocess/normalise.py']);
+  const report = P.checkProof(g, readCode);
+  assert.deepEqual(report.blocks, {
+    camera: [{ line: 4, why: '' }], crop: [{ line: 1, why: '' }], normalise: [{ line: 2, why: '' }], backbone: [{ line: 2, why: '' }], head: [{ line: 1, why: '' }],
+  });
+  assert.deepEqual(report.edges, {
+    [M.edgeKey('camera', 'crop')]: [{ line: 2, why: '' }],
+    [M.edgeKey('crop', 'normalise')]: [{ line: 2, why: '' }],
+    [M.edgeKey('normalise', 'backbone')]: [{ line: 3, why: '' }],
+  }, 'two blocks may meet in a file that belongs to neither');
+
+  const by = (id: string) => g.nodes.find((n) => n.id === id)!;
+  by('camera').proof = [at('src/camera.py', 4, 'def on_motion(frame):'), at('src/camera.py', 9, 'def take_photo(frame):')];
+  by('crop').proof = [at('src/preprocess/gone.py', 1, 'def crop_to_animal(photo):')];
+  by('normalise').proof = [at('src/preprocess/crop.py', 1, 'def crop_to_animal(photo):')];
+  by('backbone').proof = [at('src/model/backbone.py', 3, 'return ')];
+  // A block that is drawn inside may point into the code of its inner blocks, and to nothing else.
+  by('model').proof = [at('src/model/head.py', 1, 'def cat_or_dog(features):')];
+  by('preprocess').proof = [at('src/camera.py', 4, 'def on_motion(frame):')];
+  const later = P.checkProof(g, readCode);
+  assert.deepEqual(later.blocks.camera, [{ line: 4, why: '' }, { line: 0, why: 'quote' }]);
+  assert.deepEqual(later.blocks.crop, [{ line: 0, why: 'file' }]);
+  assert.deepEqual(later.blocks.normalise, [{ line: 0, why: 'owner' }]);
+  assert.deepEqual(later.blocks.backbone, [{ line: 0, why: 'short' }]);
+  assert.deepEqual(later.blocks.model, [{ line: 1, why: '' }]);
+  assert.deepEqual(later.blocks.preprocess, [{ line: 0, why: 'owner' }]);
+  assert.equal(P.PROOF_MIN, 8);
+});
+
+test('the map as a whole is summed up against the code, and a map that never pointed to it is not blamed', () => {
+  const g = M.normalizeGraph(proven()).graph;
+  const all = P.proofSummary(g, P.checkProof(g, readCode));
+  // Five blocks with code and the three connections between built blocks; the half-built head is not owed its connection yet.
+  assert.deepEqual([all.need, all.found, all.bare, all.gaps], [8, 8, false, []]);
+  assert.deepEqual(P.proofAlerts(g, all), {});
+  assert.equal(P.proofNotice(g, all), '');
+
+  // The code moves on: one line is rewritten, one file goes, and one block never said where it is.
+  const by = (id: string) => g.nodes.find((n) => n.id === id)!;
+  delete by('camera').proof;
+  const moved: Record<string, string> = { ...code, 'src/model/head.py': 'def decide(features):\n    return LABELS[0]\n' };
+  delete moved['src/preprocess/crop.py'];
+  const sum = P.proofSummary(g, P.checkProof(g, (f) => moved[f] ?? null));
+  assert.deepEqual([sum.need, sum.found, sum.bare], [8, 5, false]);
+  assert.deepEqual(sum.gaps.map((x) => [x.block ?? `${x.from}>${x.to}`, x.why]), [['camera', 'none'], ['crop', 'file'], ['head', 'quote']]);
+  assert.equal(sum.gaps[2].place!.quote, 'def cat_or_dog(features):');
+  // The block itself says why; the block around it says that something inside is not found.
+  assert.deepEqual(P.proofAlerts(g, sum), {
+    camera: 'The map does not say where this is in the code.',
+    crop: 'The map points to a file that is not there.',
+    preprocess: 'A block inside it was not found in the code.',
+    head: 'The line the map points to is not in the code.',
+    model: 'A block inside it was not found in the code.',
+  });
+  assert.equal(P.proofReason('owner'), 'The map points into the code of another block.');
+  assert.equal(P.proofReason('short'), 'The map points to too little of a line to be sure of it.');
+  // The agent is told which, in words it can act on.
+  assert.equal(
+    P.proofNotice(g, sum),
+    '- Proof the canvas could not find (the guide\'s section "Proof: point each part at its code" says what it takes): block "Camera input" (id "camera"): no proof given; block "Animal crop" (id "crop"): src/preprocess/crop.py is not there; block "Cat/dog head" (id "head"): the quote "def cat_or_dog(features):" is not in src/model/head.py.'
+  );
+
+  // A map from before any of this: everything with code is owed, nothing is found, and nothing is flagged.
+  const old = M.normalizeGraph(example).graph;
+  const bare = P.proofSummary(old, P.checkProof(old, readCode));
+  assert.deepEqual([bare.need, bare.found, bare.bare, bare.gaps.length], [8, 0, true, 8]);
+  assert.ok(bare.gaps.every((x) => x.why === 'none'));
+  assert.deepEqual(P.proofAlerts(old, bare), {}, 'no marks on a map that never pointed to the code');
+  assert.match(P.proofNotice(old, bare), /^- No block or connection points to its code yet\. Give each one that has code its "proof"/);
+  // Planned blocks are owed nothing, and neither is a connection that reaches one.
+  assert.ok(!bare.gaps.some((x) => x.block === 'decide' || x.block === 'door' || x.to === 'decide'));
+  assert.ok(!bare.gaps.some((x) => x.block === 'preprocess' || x.block === 'model'), 'a block that is drawn inside is owed none of its own: its inner blocks carry it');
+  assert.ok(P.needsProof(old.nodes.find((n) => n.id === 'camera')!) && !P.needsProof(old.nodes.find((n) => n.id === 'decide')!));
+  assert.ok(!P.needsProof(old.nodes.find((n) => n.id === 'model')!, undefined, 2));
+
+  // When the canvas knows what a block holds: a block of pictures has no line to point to.
+  const held = Object.fromEntries(old.nodes.map((n) => [n.id, { path: '', folder: false, files: n.id === 'camera' ? 0 : 1 }]));
+  const known = P.proofSummary(old, { blocks: {}, edges: {} }, held);
+  assert.ok(!known.gaps.some((x) => x.block === 'camera'));
+  assert.ok(known.gaps.some((x) => x.from === 'camera' && x.to === 'crop'), 'the other end still has code, so the connection is owed');
+  const nothing = Object.fromEntries(old.nodes.map((n) => [n.id, { path: '', folder: false, files: 0 }]));
+  assert.deepEqual(P.proofSummary(old, { blocks: {}, edges: {} }, nothing), { need: 0, found: 0, bare: true, gaps: [] });
+  assert.equal(P.proofNotice(old, P.proofSummary(old, { blocks: {}, edges: {} }, nothing)), '');
+
+  // A map rewritten a moment ago, not looked up yet: what is not known is neither counted nor blamed.
+  const early = P.proofSummary(g, { blocks: {}, edges: {} });
+  assert.deepEqual([early.need, early.found, early.bare, early.gaps.map((x) => x.block)], [1, 0, false, ['camera']]);
+});
+
+test('holding the map against the code is offered for a map that never was, and comes with every update', () => {
+  const g = example as unknown as M.Graph;
+  assert.equal(M.PROOF_STEP, 'Link the map to the code');
+  assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, true).map((s) => [s.label, s.task]), [['Link the map to the code', 'sync'], ['Check that it works', 'check'], ['Build “Decision rules”', 'build']]);
+  // A map that is behind is updated, which brings the proof with it: one offer, not two.
+  assert.deepEqual(M.nextSteps(g, null, {}, true, {}, undefined, true).map((s) => s.label), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
+  assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
+
+  assert.match(prompts.sync(), /every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says/);
+  assert.match(prompts.plain, /connection label and proof note/);
+  assert.match(prompts.plain, /in every proof its file, line and quote/);
+  // The rulebook says what proof is, how to quote, and that a connection without a line is not drawn.
+  assert.match(guide, /### Proof: point each part at its code/);
+  assert.match(guide, /"proof": \[\s+\{ "file": "src\/preprocess\.py", "line": 12, "quote": "def crop_to_animal\(photo\):"/);
+  assert.match(guide, /copied exactly as it stands in the file, never retyped\s+from memory/);
+  assert.match(guide, /eight characters or more/);
+  assert.match(guide, /without double quotes or backslashes/);
+  assert.match(guide, /leave the\s+connection off the map rather than point at something else/);
+  assert.match(guide, /with every field, `proof` included/);
+});
+
+test('a copy for sharing says where each part is in the code, but carries none of the code', () => {
+  const g = M.normalizeGraph(proven()).graph;
+  const report = P.checkProof(g, readCode);
+  const state = { graph: g, proof: report, items: [], problems: [], drift: {}, unmapped: [] } as unknown as M.CanvasState;
+  const copy = sharedState(state, '13 December 2026');
+  const text = JSON.stringify(copy);
+  assert.ok(!text.includes('def on_motion') && !text.includes('crop_to_animal(on_motion'), 'no quoted code in the copy');
+  assert.deepEqual(copy.graph.nodes.find((n) => n.id === 'camera')!.proof, [{ file: 'src/camera.py', line: 4, quote: '', note: 'Here a photo is taken when something moves.' }]);
+  assert.deepEqual(copy.graph.edges[0].proof![0].quote, '');
+  assert.deepEqual(copy.proof, report, 'what was found travels with the copy');
+  assert.equal(g.nodes.find((n) => n.id === 'camera')!.proof![0].quote, 'def on_motion(frame):', 'the map itself is left as it was');
 });

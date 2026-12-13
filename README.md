@@ -15,6 +15,8 @@ the map and keeps it up to date as it works. You read it, and steer.
 - **Sketch, plan, then build.** Draw a few boxes, let the agent turn them into a plan, and have it
   built only when the plan looks right.
 - **Check.** Ask the agent to try the system. Each block then shows whether it worked.
+- **Found in the code.** Every block and connection points to a line in your code. The canvas
+  looks each one up itself, and tells you when the map says something the code does not have.
 - **Undo and Share.** Take back the agent's last task, or send the map to anyone as one web page.
 
 **Play** tells the story one step at a time:
@@ -28,6 +30,11 @@ the map and keeps it up to date as it works. You read it, and steer.
 **A check** marks each block with how it did when the agent tried it:
 
 ![Blocks marked with a tick or a cross, and one line that sums up the check](docs/pictures/check.png)
+
+**Found in the code** means every block and connection was looked up in your code. A sentence
+under Code opens the very line:
+
+![A block's details: three sentences under Code, each with its file and line, and the note Found in the code in the header](docs/pictures/code.png)
 
 ## Before you start
 
@@ -57,7 +64,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.1.1.vsix
+code --install-extension vibecanvas-0.2.0.vsix
 ```
 
 ## Use
@@ -78,8 +85,10 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   mind, name them, connect them, and click **Plan it**.
 - **To read the diagram:** point at a block for its description and the names of its connections,
   or point at a line.
-- **To read a block in full:** click it. A panel opens on the right with what it does, what it receives
-  and produces, and its files. Click the background to close it.
+- **To read a block in full:** click it. A panel opens on the right with what it does, where it
+  is in the code, and what it receives and produces. Click the background to close it.
+- **To see the code behind a block or a line:** click it, then click a sentence under **Code**.
+  The file opens beside the map with that line picked out.
 - **To change the design:** select a block and write what should change, use **Add block**, or drag
   from the dot on a block's right edge to another block. Then click **Send to Claude Code**.
   Blocks you add by hand are a sketch: **Plan it** turns them into a plan before anything is built.
@@ -121,10 +130,11 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   up on the map.
 - **Share.** **Share** saves the map as one web page. Anyone can open it in a browser, without
   VS Code: they can open blocks, read them and press Play, but not change anything. It carries
-  the map and the check results, not your code.
+  the map, the check results and, in words, where each part was found in the code. None of your
+  code goes with it, not even the lines the map points to.
 - **What next?** While the ask bar is empty it offers up to three next steps drawn from the map:
-  fix a part that failed, update a map that has fallen behind, check what has not been tried,
-  build a part that is only planned. One click starts it.
+  fix a part that failed, update a map that has fallen behind, link a map to the code when it
+  never was, check what has not been tried, build a part that is only planned. One click starts it.
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
@@ -181,7 +191,20 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   connections light up while you point at it, and a block with more than four names only the ones
   on the main flow. Inside a block, supporting links to parts outside it are left out of the
   picture until you point at the block they belong to.
-- **Checked against the code.** Each block lists its files. The canvas flags files that do not
+- **Found in the code.** A map drawn by an agent could describe code that is not there. So the
+  agent gives every block that has code, and every connection between built blocks, up to three
+  places that show it: a file, a line, a few words copied from that line, and a sentence saying
+  what happens there. The canvas looks each one up itself, without the agent and at no cost, and
+  looks again whenever the code changes. One note in the header reads **Found in the code** when
+  every one is there. Otherwise it counts the ones that are not, and lists them with the reason:
+  no place given, a file that is gone, a line that is no longer there, or a place in another
+  block's code. Those blocks get the same small **!** as a block whose code changed, and **Update
+  map** is told exactly which ones to look at again. Click a block or a line, and under **Code**
+  each sentence opens the file beside the map with that line picked out. A map drawn before this
+  version is not marked as wrong: the ask bar offers **Link the map to the code** instead. This
+  shows that the map was drawn from real code. Whether the code works is what **Check that it
+  works** is for.
+- **Checked against the files.** Each block lists its files. The canvas flags files that do not
   exist, code that changed after the map was last updated, and source files no block accounts for.
 - **Two-way.** Attach a request to a block, draw a connection, ask for a block or connection to be
   removed, then send the batch to your agent. The requests clear when the agent has applied them.
@@ -260,7 +283,7 @@ Everything else lives in `.vibecanvas/` in your project:
 
 | File | Written by | Purpose |
 |---|---|---|
-| `graph.json` | the agent | Blocks, their nesting, connections, status and files. In a large project: the top level |
+| `graph.json` | the agent | Blocks, their nesting, connections, status, files, and where in the code each one is. In a large project: the top level |
 | `inside/<block id>.json` | the agent | In a large project: the inside of one block, written when you ask for it |
 | `feedback.md` | the canvas | Your requests; the agent deletes it when done |
 | `pending.json` | the canvas | Requests you have drafted or sent, and the blocks and connections of a sketch |
@@ -283,14 +306,27 @@ What has and has not been tried:
   blocks on an empty project, and two blocks drawn onto a map of twenty. Both plans kept every block
   drawn, under its name and where it was put. Larger sketches, and building from a plan of a whole
   new system, have not been tried with a real agent.
+- The check against the code has been tried with the real agent on one small project only, a
+  website of 24 code files: a first map, an older map brought up to date, and one change to a line
+  the map pointed at. Every place the agent gave was found (38 on one map, 39 on the other), and
+  after the change it had moved its pointer in the same turn. Larger projects, maps kept in
+  layers, and Codex have not been tried with it.
 - VibeCanvas is built for projects made with a coding agent, including ones that have grown to a
   few hundred files. It can map a far larger codebase a layer at a time, but it is not tuned for
   that, and the bigger a part is, the less of it the agent can read before drawing it.
 
 How it behaves:
 
-- The map is written by the agent, so it can be wrong. The file checks catch missing, changed and
-  unclaimed files, but not a block whose description misstates what its code does.
+- The map is written by the agent, so it can be wrong. The canvas catches missing, changed and
+  unclaimed files, and a block or connection that points to a line the code does not have. It
+  cannot tell whether the sentence the agent wrote about a line is true. Click the sentence and
+  the line is in front of you, for you or for someone who reads code.
+- A line counts as found when the words the map quotes from it are in the file it names, spacing
+  aside. Words that appear more than once are taken where they are nearest the line the map gave.
+  A block may only point into its own files; a connection may point anywhere in the project,
+  since two parts often meet in a third one's code. A file larger than 2 MB is not read, so a
+  place in it counts as not found. Blocks that are only planned, blocks with other blocks drawn
+  inside them, and blocks with no code of their own are not asked for a place.
 - While a block is open in place, everything is laid out automatically and blocks cannot be
   dragged. Positions you dragged come back when the blocks are closed.
 - The row is the longest path through the connections marked as the main flow. When the agent

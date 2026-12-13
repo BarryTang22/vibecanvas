@@ -21,6 +21,7 @@ to the program's path when it is somewhere else.
 - `src/shared/` holds the logic used by both sides. `model.ts`: levels, layers, which block each
   file belongs to, the request list and the feedback text. `layout.ts`: where blocks go (the main
   row, and what hangs off it) and how lines are routed around them; plain geometry, no library.
+  `proof.ts`: looking up, in the code, the places the map points to.
 - `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
 - `src/webview/` is the canvas, built with React and React Flow.
 - `test/` holds the three test suites, with made-up projects to run them on.
@@ -63,7 +64,7 @@ much, counted in dollars at list prices.
 
 ```
 node test/trial/trial.mjs <project> map|inside|sync|plain|check|propose|revise|plan|build|buildProposal|feedback ["words"] [blockId]
-node test/trial/check.mjs <project>        # is the map it wrote sound: files, levels, layers, wording
+node test/trial/check.mjs <project>        # is the map it wrote sound: files, levels, layers, wording, places in the code
 node test/trial/checkplan.mjs <project>    # does a plan keep to the sketch it was made from
 node test/trial/feedback.mjs <project> '<items json>'   # writes the requests file as the canvas would
 ```

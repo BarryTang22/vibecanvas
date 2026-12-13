@@ -1,14 +1,21 @@
 // Builds the page behind Share: the map as one file that opens in any browser, to look at but not to change.
-import type { CanvasState } from './model.ts';
+import type { CanvasState, ProofPlace } from './model.ts';
 
 /** The colours VS Code's light theme hands to a panel, for people whose browser is set to light. */
 export const LIGHT_COLOURS =
   '--vscode-editor-background:#ffffff;--vscode-editor-foreground:#3b3b3b;--vscode-descriptionForeground:#616161;--vscode-editorWidget-background:#f8f8f8;--vscode-editorWidget-border:#c8c8c8;--vscode-sideBar-background:#f8f8f8;--vscode-focusBorder:#005fb8;--vscode-textLink-foreground:#005fb8;--vscode-testing-iconPassed:#388a34;--vscode-editorWarning-foreground:#bf8803;--vscode-editorError-foreground:#e51400;--vscode-button-background:#005fb8;--vscode-button-foreground:#ffffff;--vscode-button-secondaryBackground:#e5e5e5;--vscode-button-secondaryForeground:#3b3b3b;--vscode-input-background:#ffffff;--vscode-input-foreground:#3b3b3b;--vscode-input-border:#cecece;--vscode-editorLineNumber-foreground:#6e7681';
 
-/** The canvas state a shared copy carries: the map, where its blocks sit and how they did when tried. Nothing of the user's work in progress. */
+/** A place the map points to, without the piece of code it quotes: a copy shows the map, not the code. */
+const unquoted = <T extends { proof?: ProofPlace[] }>(part: T): T => (part.proof ? { ...part, proof: part.proof.map((p) => ({ ...p, quote: '' })) } : part);
+
+/**
+ * The canvas state a shared copy carries: the map, where its blocks sit, how they did when tried
+ * and whether they were found in the code. Nothing of the user's work in progress, and no code.
+ */
 export function sharedState(state: CanvasState, when: string): CanvasState {
   return {
     ...state,
+    graph: { ...state.graph, nodes: state.graph.nodes.map(unquoted), edges: state.graph.edges.map(unquoted) },
     shared: when,
     problems: [],
     error: null,

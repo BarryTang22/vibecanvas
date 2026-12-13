@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 const REPO = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const G = await import(REPO + '/src/extension/agentGuide.ts');
 const M = await import(REPO + '/src/shared/model.ts');
-const { listFiles, readMap, survey } = await import(REPO + '/test/trial/project.mjs');
+const P = await import(REPO + '/src/shared/proof.ts');
+const { listFiles, proofOf, readMap, survey } = await import(REPO + '/test/trial/project.mjs');
 const [root, task, text = '', inside = ''] = process.argv.slice(2);
 const dir = path.join(root, '.vibecanvas');
 await fsp.mkdir(dir, { recursive: true });
@@ -50,11 +51,13 @@ const planPrompt = () => {
   if (!sketch && !text) throw new Error('nothing to plan from: no sketch in .vibecanvas/pending.json and no words given');
   return G.prompts.plan({ ask: text, sketch, fresh: known.nodes.length === 0 });
 };
+/** What the canvas tells "Update map" about the places in the code it could not find, when no other words are given. */
+const unproven = () => (graph ? P.proofNotice(graph, proofOf(root, graph, survey(root, graph).places).summary) : '');
 // Each task: its words, the model the canvas would pick, how far it may reach, and whether it starts a conversation of its own.
 const table = {
   map: () => [G.prompts.map({ files: sources.length, overview: M.folderOverview(sources) }), 'opus', 'map'],
   inside: () => [insidePrompt(), 'opus', 'map', true],
-  sync: () => [G.prompts.sync(text), 'sonnet', 'map'],
+  sync: () => [G.prompts.sync(text || unproven()), 'sonnet', 'map'],
   plain: () => [G.prompts.plain, 'sonnet', 'map'],
   plan: () => [planPrompt(), 'opus', 'map'],
   propose: () => [G.prompts.propose(text, where ? { id: where.id, label: where.label } : null), 'opus', 'map'],

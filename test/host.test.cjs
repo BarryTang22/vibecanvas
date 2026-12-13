@@ -71,6 +71,38 @@ exports.run = async function run() {
   await until('unmapped', () => c.unmapped.includes('src/extra.py'));
   assert.ok(!c.unmapped.includes('src/camera.py'));
 
+  // The example claims nothing about code that is not there, so the canvas holds nothing against it.
+  assert.deepStrictEqual(c.snapshot().proof, { blocks: {}, edges: {} });
+  // The map says where a block is in the code, and the canvas looks it up itself: found, on the line it is really on.
+  const pointed = JSON.parse(fs.readFileSync(path.join(dir, 'graph.json'), 'utf8'));
+  pointed.nodes.find((n) => n.id === 'camera').proof = [{ file: 'src/camera.py', line: 9, quote: 'print("frame")', note: 'Here a photo is taken.' }];
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(pointed));
+  await until('the line is found', () => c.snapshot().proof.blocks.camera);
+  assert.deepStrictEqual(c.snapshot().proof.blocks.camera, [{ line: 1, why: '' }]);
+  assert.strictEqual(c.noticed().includes('block "Camera at the door" (id "camera"):'), false, 'a block that was found is not reported');
+  // The code moves on: without anyone asking, the same look says the line is gone, and Update map is told which.
+  // (Each rewrite gets a time of its own: VS Code passes over a change that leaves a file's time as it was.)
+  const rewrite = (text, ms) => {
+    fs.writeFileSync(path.join(root, 'src', 'camera.py'), text);
+    const when = new Date(later.getTime() + ms);
+    fs.utimesSync(path.join(root, 'src', 'camera.py'), when, when);
+  };
+  rewrite('print("picture")\n', 1500);
+  await until('the line is missed', () => c.snapshot().proof.blocks.camera[0].why === 'quote');
+  assert.ok(c.noticed().includes('- Proof the canvas could not find (the guide\'s section "Proof: point each part at its code" says what it takes): block "Camera at the door" (id "camera"): the quote "print("frame")" is not in src/camera.py'), c.noticed());
+  // A place outside the project is never read, whatever the map says.
+  const outside = path.join(path.dirname(root), 'outside.py');
+  fs.writeFileSync(outside, 'print("frame")\n');
+  pointed.nodes.find((n) => n.id === 'camera').proof = [{ file: '../outside.py', line: 1, quote: 'print("frame")', note: 'Here a photo is taken.' }];
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(pointed));
+  await until('a place outside the project is not found', () => c.snapshot().proof.blocks.camera && c.snapshot().proof.blocks.camera[0].why !== 'quote');
+  assert.notStrictEqual(c.snapshot().proof.blocks.camera[0].why, '', 'a file outside the project proves nothing');
+  // Put right again: the line is found, and the map is at peace with the code.
+  rewrite('print("frame")\n', 3000);
+  pointed.nodes.find((n) => n.id === 'camera').proof = [{ file: 'src/camera.py', line: 1, quote: 'print("frame")', note: 'Here a photo is taken.' }];
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(pointed));
+  await until('the line is found again', () => c.snapshot().proof.blocks.camera && c.snapshot().proof.blocks.camera[0].why === '' && c.snapshot().proof.blocks.camera[0].line === 1);
+
   // Requests from the canvas become feedback.md plus a prompt.
   await c.onMessage({
     type: 'setItems',
@@ -303,6 +335,8 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.ok(copyHtml.includes('"agents":[]') && copyHtml.includes('"activity":null') && copyHtml.includes('"unmapped":[]'));
   assert.ok(copyHtml.length > 300000, 'the canvas itself is inside the page');
   assert.ok(!/<script[^>]+src=|<link[^>]+href=/.test(copyHtml), 'nothing is loaded from elsewhere');
+  assert.ok(copyHtml.includes('Here a photo is taken.') && copyHtml.includes('"quote":""'), 'the copy says where the code is, in words');
+  assert.ok(!copyHtml.includes('print(\\"frame\\")'), 'and carries none of the code the map quotes');
 
   // ---- a large project: the map in layers, and the file list that follows the map ----
   const topBefore = fs.readFileSync(path.join(dir, 'graph.json'), 'utf8');
@@ -486,6 +520,19 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await sleep(300);
   assert.strictEqual(c.lastOpened, null);
   assert.ok(c.panel.visible);
+  // A line the map points to opens the same way, with the whole line picked out.
+  // (A plain text file, so the counts of code files this test goes on to read stay as they are.)
+  fs.writeFileSync(path.join(root, 'lines.txt'), 'one = 1\ntwo = 2\nthree = 3\n');
+  await c.onMessage({ type: 'openFile', path: 'lines.txt', line: 2 });
+  await until('the line is picked out', () => shownCode() && shownCode().document.uri.fsPath === path.join(root, 'lines.txt') && shownCode().selection.start.line === 1);
+  assert.strictEqual(shownCode().document.getText(shownCode().selection), 'two = 2');
+  assert.notStrictEqual(shownCode().viewColumn, c.panel.viewColumn, 'the line opens beside the map');
+  // A line past the end of the file opens the file and picks nothing.
+  await c.onMessage({ type: 'openFile', path: 'lib/big/sub/b.py', line: 99 });
+  await until('the file is open again', () => shownCode() && shownCode().document.uri.fsPath === path.join(big, 'sub', 'b.py'));
+  assert.ok(shownCode().selection.isEmpty);
+  await sleep(300);
+  assert.strictEqual(c.lastOpened, null);
   await sleep(900);
   // The user can switch it off: files then open where VS Code puts them by itself, and the map stays put.
   await vscode.workspace.getConfiguration('vibecanvas').update('followOpenedFile', false, vscode.ConfigurationTarget.Global);

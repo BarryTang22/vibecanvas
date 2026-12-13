@@ -13,9 +13,10 @@ it honest and update it in the same turn as the code it describes.
 - **Before coding something new:** add the blocks you intend to build with \`"status": "planned"\`,
   so the user can correct the design before code exists.
 - **When you start on a block:** set it to \`"building"\`.
-- **When its code works:** set it to \`"built"\` and list its files. If you can run commands, try
-  what you built first (run its checks, or run it once) and fix what fails. If you cannot run
-  commands, leave it at \`"building"\` and say in your closing message that it is untried.
+- **When its code works:** set it to \`"built"\`, list its files and point to its code with
+  \`proof\`. If you can run commands, try what you built first (run its checks, or run it once)
+  and fix what fails. If you cannot run commands, leave it at \`"building"\` and say in your
+  closing message that it is untried.
 - **Whenever the structure changes:** a component is added, removed, split, merged or rewired,
   or files move.
 
@@ -39,11 +40,19 @@ rather than a command.
       "parent": null,
       "inputs": ["photo from the camera"],
       "outputs": ["small, tidy photo"],
-      "files": ["src/preprocess.py"]
+      "files": ["src/preprocess.py"],
+      "proof": [
+        { "file": "src/preprocess.py", "line": 12, "quote": "def crop_to_animal(photo):",
+          "note": "Here the photo is cut down to just the animal." }
+      ]
     }
   ],
   "edges": [
-    { "from": "preprocess", "to": "model", "label": "tidy photo", "main": true }
+    { "from": "preprocess", "to": "model", "label": "tidy photo", "main": true,
+      "proof": [
+        { "file": "src/door.py", "line": 31, "quote": "label = model.predict(tidy)",
+          "note": "Here the tidy photo is handed over to be judged." }
+      ] }
   ]
 }
 \`\`\`
@@ -84,6 +93,7 @@ sense to them.
   recognise ("the photo"), not as function signatures.
 - \`files\`: paths from the project root to the code behind the block. A folder path covers
   everything in it. Only list files that exist.
+- \`proof\`: the lines in the code that show it; see "Proof: point each part at its code" below.
 - An edge means data or control flows from one block to the other. Label it with what flows, in
   two or three words.
 - \`main\`: set \`"main": true\` on the few connections that carry the system's main flow: the one
@@ -95,6 +105,32 @@ sense to them.
   draws the main flow bold and the rest faint, so marking everything as main is the same as
   marking nothing.
 - Connect the most specific blocks involved; the canvas lifts connections to parent blocks itself.
+
+### Proof: point each part at its code
+
+The user cannot read code, so the canvas holds the map against the code for them. For that, every
+block that has code, and every connection between two built blocks, says in \`proof\` where the
+code shows it:
+
+- A block gets one or two places in its own files, three at most: the lines that do what its name
+  says, not an import, a comment or a closing bracket. A connection gets one place: the line where
+  the two blocks meet, such as the call, the message sent or the file handed over, in whichever
+  file that line stands. When one of the two has no code of its own, such as an outside service,
+  point to the line that reaches it.
+- \`file\` is the path from the project root, and \`line\` the line number as you read it.
+- \`quote\` is a short piece of that line, copied exactly as it stands in the file, never retyped
+  from memory or tidied up: eight characters or more, enough to tell the line apart, such as
+  \`def crop_to_animal(\` or \`fetch('/orders'\`. Choose a piece without double quotes or backslashes.
+- \`note\` is one short everyday sentence on what the line shows, written like the rest of the map.
+  The user clicks it to see the line.
+- The canvas looks every quote up in its file, again each time the code changes, and shows the
+  user each block and connection whose quote it cannot find. A line number that has shifted does
+  no harm; a quote that is not in the file does. So when you change code, check the proof of the
+  blocks and connections that code belongs to in the same turn, and replace what no longer holds.
+- A planned block has no proof yet. A block that is drawn inside needs none of its own; its inner
+  blocks carry it.
+- If you cannot find the line where a connection happens, it is probably not there: leave the
+  connection off the map rather than point at something else.
 
 ## How to choose blocks
 
@@ -141,8 +177,8 @@ map is then kept in several small files, so that drawing one block never means r
 
   \`of\` is the id of the block whose inside the file draws. Every block in \`nodes\` sits directly
   inside that block unless it names another \`parent\`. Blocks and connections are written exactly
-  as in \`graph.json\`, with every field. Ids are unique across all the files, and a connection may
-  name any block on the map, whichever file that block is written in.
+  as in \`graph.json\`, with every field, \`proof\` included. Ids are unique across all the files,
+  and a connection may name any block on the map, whichever file that block is written in.
 
 Rules for a map in layers:
 
@@ -276,7 +312,7 @@ The block is "${block.label}" (id "${block.id}"), written in .vibecanvas/${block
   buildProposal: `${READ_GUIDE} The user has approved the plan in .vibecanvas/proposal.json. Build it: first add its blocks and connections to the map with status "planned" (keep its ids and wording, its main path, and its title and about when it has them; in .vibecanvas/graph.json, or in the file under .vibecanvas/inside/ that holds that level when the map is kept in layers), then write the code, updating the map as each part is built. When it is built, delete .vibecanvas/proposal.json.`,
   /** Added to the build of a plan when the user also marked other changes on the canvas. */
   alongside: ' The user also marked other changes on the canvas, written in .vibecanvas/feedback.md: make them as part of the same work, following the steps at the top of that file.',
-  plain: `${READ_GUIDE} Then rewrite the words in .vibecanvas/graph.json (and in the files in .vibecanvas/inside/, when the map is kept in layers) for someone who has never programmed, following the section "The words are for someone who has never programmed": every label, summary, input, output and connection label, and add "about" and a "story" for every block. Keep every id, parent, status, file list and connection exactly as it is. Do not change any code; only reword the map.`,
+  plain: `${READ_GUIDE} Then rewrite the words in .vibecanvas/graph.json (and in the files in .vibecanvas/inside/, when the map is kept in layers) for someone who has never programmed, following the section "The words are for someone who has never programmed": every label, summary, input, output, connection label and proof note, and add "about" and a "story" for every block. Keep every id, parent, status, file list and connection exactly as it is, and in every proof its file, line and quote. Do not change any code; only reword the map.`,
   check: `${READ_GUIDE} Then check this system for the user, who cannot read code. Do not change any code. Do two things.
 
 1. Try it. If you can run commands, run the project's own checks if it has any, and try each lowest-level block of the map in the simplest honest way (run it, call it, start it). Do not install anything and do not use the internet; a part that needs either counts as "untried". Remove any files your trying leaves behind. If you cannot run commands at all, every block is "untried".
@@ -296,7 +332,7 @@ Then write .vibecanvas/checks.json:
 In the map files change one thing only: the "status" of a lowest-level block you saw work becomes "built", and of one you saw fail becomes "building". Leave everything else in the map exactly as it is.`,
   /** Brings a lagging map up to date. `noticed` is what the canvas already knows is out of step. */
   sync: (noticed = '') =>
-    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written. Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
+    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says. Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
   feedback: 'Apply the canvas feedback in .vibecanvas/feedback.md, then follow the steps at the top of that file.',
   build: (task: string) =>
     `${READ_GUIDE} Before writing code, add the blocks you plan to build to the map with status "planned" (in .vibecanvas/graph.json, or in the file under .vibecanvas/inside/ that holds that level when the map is kept in layers), then update the map as each part is built.\n\nThe task:\n${task}`,

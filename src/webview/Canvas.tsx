@@ -44,6 +44,8 @@ interface Props {
   marks: Record<string, CheckMark>;
   /** Where each block's code lives and how much of it there is. */
   places: Record<string, Place>;
+  /** What to say on each block that was not found in the code, or that has such a block inside it. */
+  alerts: Record<string, string>;
   /** Blocks the agent is reading or writing right now. */
   working: ReadonlySet<string>;
   /** The walk-through step to show, or null. */
@@ -115,6 +117,8 @@ const Play = createContext<Playing | null>(null);
 const Marks = createContext<Record<string, CheckMark>>({});
 /** Where each block's code lives and how much of it there is. */
 const Places = createContext<Record<string, Place>>({});
+/** For each block the canvas could not find in the code: why, in a sentence. */
+const Alerts = createContext<Record<string, string>>({});
 
 const Focus = createContext<{ id: string; near: ReadonlySet<string>; fade: boolean; many: boolean } | null>(null);
 /**
@@ -241,6 +245,8 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
   const holds = place?.files ? `${M.count(place.files)} code ${place.files === 1 ? 'file' : 'files'}` : '';
   const tried = !mark ? '' : mark.result === 'works' ? 'Tried, and it works' : mark.broken.includes(id) ? 'Tried, and it did not work' : 'A part inside did not work when tried';
   const drift = n.missing.length ? 'A file this block lists is missing' : n.changed.length ? 'Its code changed after the map was updated' : '';
+  // Held against the code and not found there. It shares the one "!" with code that changed: both say the map needs updating.
+  const lost = useContext(Alerts)[id] ?? '';
   const asks = `${n.prompts} request${n.prompts === 1 ? '' : 's'} for the agent`;
   return (
     <div className={classes.join(' ')} data-id={id}>
@@ -287,8 +293,8 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
             </svg>
           </span>
         )}
-        {drift && (
-          <span className="alert" aria-label={drift}>
+        {(drift || lost) && (
+          <span className="alert" aria-label={drift || lost.replace(/\.$/, '')}>
             !
           </span>
         )}
@@ -311,12 +317,13 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
           {kindText(n)} · {data.working ? 'The agent is working here' : statusText(n)}
         </div>
         {n.summary && <div className="tip-summary">{n.summary}</div>}
-        {(n.childCount > 0 || drift || n.prompts > 0 || n.removing || mark || more) && (
+        {(n.childCount > 0 || drift || lost || n.prompts > 0 || n.removing || mark || more) && (
           <ul className="tip-notes">
             {mark && <li className={'check ' + mark.result}>{tried}.{mark.note ? ' ' + mark.note : ''}</li>}
             {n.childCount > 0 && <li className="inside">{n.childCount} blocks inside. Click to open.</li>}
             {more && <li className="inside">Its inside is not drawn yet{holds ? ` (${holds})` : ''}. Click it, then “Draw what is inside”.</li>}
             {drift && <li className="alert">{drift}.{n.changed.length > 0 && !n.missing.length ? ' Press Update map to refresh it.' : ''}</li>}
+            {lost && <li className="alert">{lost}{drift ? '' : ' Press Update map to refresh it.'}</li>}
             {n.removing && <li className="alert">You asked to remove this block.</li>}
             {n.prompts > 0 && <li className="asks">{asks}.</li>}
           </ul>
@@ -505,7 +512,7 @@ function useColorMode(): ColorMode {
   return mode;
 }
 
-export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, marks, places, working, play, locked, drawnAs, fitKey, softFitKey, fitTo, labels, onSelect, onExpand, onOpen, onMove, onConnect }: Props) {
+export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, marks, places, alerts, working, play, locked, drawnAs, fitKey, softFitKey, fitTo, labels, onSelect, onExpand, onOpen, onMove, onConnect }: Props) {
   const flow = useReactFlow<FlowNode, FlowEdge>();
   const colorMode = useColorMode();
 
@@ -762,6 +769,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
       <FrameActions.Provider value={frameActions}>
       <Marks.Provider value={marks}>
       <Places.Provider value={places}>
+      <Alerts.Provider value={alerts}>
       <svg className="vc-defs" aria-hidden="true">
         <defs>
           <marker id="vc-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
@@ -842,6 +850,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
         {touched.size > 0 && <span><i className="swatch touched" />Just changed</span>}
         {working.size > 0 && <span><i className="swatch working" />Being worked on</span>}
       </div>
+      </Alerts.Provider>
       </Places.Provider>
       </Marks.Provider>
       </FrameActions.Provider>

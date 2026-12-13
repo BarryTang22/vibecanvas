@@ -1,7 +1,8 @@
 import { useContext, useState } from 'react';
-import type { CheckMark, Checks, Drift, EdgeMember, Graph, GraphNode, Item, LevelView, Place, Stub, ViewEdge, ViewNode } from '../shared/model.ts';
+import type { CheckMark, Checks, Drift, EdgeMember, Graph, GraphNode, Item, LevelView, Place, PlaceCheck, ProofGap, ProofPlace, ProofReport, Stub, ViewEdge, ViewNode } from '../shared/model.ts';
 import * as R from '../shared/requests.ts';
-import { count, fixRequest, fromPlan, undrawn } from '../shared/model.ts';
+import { count, edgeKey, fixRequest, fromPlan, undrawn } from '../shared/model.ts';
+import { proofReason } from '../shared/proof.ts';
 import { post, ReadOnly } from './vscode.ts';
 import { kindText, statusText } from './Canvas.tsx';
 import type { Selection } from './App.tsx';
@@ -40,6 +41,11 @@ interface DetailsProps {
   onFix(text: string): void;
   /** Where each block's code lives and how much of it there is. */
   places: Record<string, Place>;
+  /**
+   * How the map stood when the canvas held it against the code: what it found at each place the
+   * map points to, and what it could not find. Null for a map that does not point to the code.
+   */
+  proof: { report: ProofReport; gaps: ProofGap[] } | null;
   /** The block whose inside the agent is drawing right now, or null. */
   drawing: string | null;
   /** Asks the agent to draw the inside of a block that has not been opened yet. */
@@ -94,6 +100,46 @@ function List({ title, values }: { title: string; values: string[] }) {
   );
 }
 
+/**
+ * The lines in the code that show a block or a connection, each as the everyday sentence the map
+ * gives it. A click opens the file beside the map with that line picked out. `seen` is what the
+ * canvas found when it looked each one up, and `unsaid` is set when the map should name a place
+ * and names none.
+ */
+function InCode({ places, seen, unsaid }: { places: ProofPlace[]; seen?: PlaceCheck[]; unsaid: boolean }) {
+  const frozen = useContext(ReadOnly);
+  if (!places.length && !unsaid) return null;
+  return (
+    <ul className="in-code">
+      {places.map((p, i) => {
+        const found = seen?.[i];
+        const line = found?.line || p.line;
+        const where = p.file.slice(p.file.lastIndexOf('/') + 1) + (line ? `, line ${line}` : '');
+        const says = p.note || 'See it in the code';
+        // A file that is gone cannot be opened, and a copy has no project behind it.
+        const opens = !frozen && found?.why !== 'file';
+        return (
+          <li key={p.file + ':' + i} className={found?.why ? 'lost' : undefined}>
+            {opens ? (
+              <button className="link" type="button" title={`Show this in ${p.file}`} onClick={() => post({ type: 'openFile', path: p.file, ...(line ? { line } : {}) })}>
+                {says}
+              </button>
+            ) : (
+              <span>{says}</span>
+            )}
+            <span className={found?.why ? 'file-note' : 'file-count'}>{found?.why ? proofReason(found.why) : where}</span>
+          </li>
+        );
+      })}
+      {unsaid && (
+        <li className="lost">
+          <span className="file-note">{proofReason('none')}</span>
+        </li>
+      )}
+    </ul>
+  );
+}
+
 /** What happened when the agent last tried this block, in one or two plain sentences. */
 function Tried(props: { node: ViewNode; checks: Checks | null; mark: CheckMark | undefined; labelOf(id: string): string; canFix: boolean; onFix(text: string): void }) {
   const { node: n, mark } = props;
@@ -125,10 +171,16 @@ function Tried(props: { node: ViewNode; checks: Checks | null; mark: CheckMark |
   );
 }
 
-function Block({ node: n, items, drift, labelOf, setItems, goTo, agentName, checks, marks, busy, onFix, places, drawing, onInside }: DetailsProps & { node: ViewNode }) {
+function Block({ node: n, items, drift, labelOf, setItems, goTo, agentName, checks, marks, busy, onFix, places, proof, drawing, onInside }: DetailsProps & { node: ViewNode }) {
   const [text, setText] = useState('');
   const frozen = useContext(ReadOnly);
   const held = places[n.id]?.files ?? 0;
+  // The lines that show this block in the code come first under Code, in everyday words; the files follow.
+  const shows = n.proof ?? [];
+  const unsaid = !!proof?.gaps.some((g) => g.block === n.id && g.why === 'none');
+  const inCode = <InCode places={shows} seen={proof?.report.blocks[n.id]} unsaid={unsaid} />;
+  const ownFolder = !n.files.length && n.childCount > 0 && !!places[n.id]?.folder && !!places[n.id].path;
+  const noFiles = !n.files.length && !n.childCount && n.status === 'built';
   // A big part with nothing drawn inside it yet.
   const more = undrawn(n, n.childCount, held);
   const own = drift[n.id] || { changed: [], missing: [] };
@@ -172,12 +224,11 @@ function Block({ node: n, items, drift, labelOf, setItems, goTo, agentName, chec
         </>
       )}
       <Tried node={n} checks={checks} mark={marks[n.id]} labelOf={labelOf} canFix={!!agentName && !busy} onFix={onFix} />
-      <List title="Receives" values={n.inputs} />
-      <List title="Produces" values={n.outputs} />
-
+      {/* Where it is in the code comes before what goes in and out: it is what says the block is real. */}
       {n.files.length > 0 && (
         <>
           <h3>Code</h3>
+          {inCode}
           <ul>
             {n.files.map((f) => (
               <li key={f}>
@@ -193,9 +244,10 @@ function Block({ node: n, items, drift, labelOf, setItems, goTo, agentName, chec
         </>
       )}
       {/* A block that is drawn inside lists no code itself; its blocks do, and together they have one home. */}
-      {!n.files.length && n.childCount > 0 && places[n.id]?.folder && !!places[n.id].path && (
+      {ownFolder && (
         <>
           <h3>Code</h3>
+          {inCode}
           <ul>
             <li>
               <FileLink path={places[n.id].path} />
@@ -204,15 +256,24 @@ function Block({ node: n, items, drift, labelOf, setItems, goTo, agentName, chec
           </ul>
         </>
       )}
-      {!n.files.length && !n.childCount && n.status === 'built' && (
+      {noFiles && (
         <>
           <h3>Code</h3>
+          {inCode}
           <p className="file-note">Marked as built, but the map lists no files for it.</p>
+        </>
+      )}
+      {!n.files.length && !ownFolder && !noFiles && shows.length > 0 && (
+        <>
+          <h3>Code</h3>
+          {inCode}
         </>
       )}
       {(inside(n.changed) || inside(n.missing)) && (
         <p className="file-note">Blocks inside this one have code that changed or is missing. Open it to see which.</p>
       )}
+      <List title="Receives" values={n.inputs} />
+      <List title="Produces" values={n.outputs} />
 
       {/* A copy or an earlier map is for looking, so nothing here asks for changes. */}
       {!frozen && (
@@ -346,8 +407,14 @@ function Outside({ stub, targetOf, goTo }: DetailsProps & { stub: Stub }) {
   );
 }
 
-function Connection({ edge, view, items, labelOf, setItems }: DetailsProps & { edge: ViewEdge }) {
+function Connection({ edge, view, graph, items, labelOf, setItems, proof }: DetailsProps & { edge: ViewEdge }) {
   const end = (id: string) => view.stubs.find((s) => s.id === id)?.label ?? labelOf(id);
+  /** Where in the code the two blocks of one connection meet, as the map says and as the canvas found it. */
+  const inCode = (m: EdgeMember) => ({
+    shows: graph.edges.find((e) => e.from === m.from && e.to === m.to)?.proof ?? [],
+    seen: proof?.report.edges[edgeKey(m.from, m.to)],
+    unsaid: !!proof?.gaps.some((g) => g.from === m.from && g.to === m.to && g.why === 'none'),
+  });
   return (
     <>
       <h2>
@@ -358,13 +425,13 @@ function Connection({ edge, view, items, labelOf, setItems }: DetailsProps & { e
         <p className="meta">{edge.members.length} connections between the blocks inside run along this line.</p>
       )}
       {edge.members.map((m) => (
-        <Member key={m.from + '>' + m.to} member={m} items={items} labelOf={labelOf} setItems={setItems} />
+        <Member key={m.from + '>' + m.to} member={m} items={items} labelOf={labelOf} setItems={setItems} {...inCode(m)} />
       ))}
     </>
   );
 }
 
-function Member({ member: m, items, labelOf, setItems }: { member: EdgeMember; items: Item[]; labelOf(id: string): string; setItems(items: Item[]): void }) {
+function Member({ member: m, items, labelOf, setItems, shows, seen, unsaid }: { member: EdgeMember; items: Item[]; labelOf(id: string): string; setItems(items: Item[]): void; shows: ProofPlace[]; seen?: PlaceCheck[]; unsaid: boolean }) {
   const frozen = useContext(ReadOnly);
   const request = m.requested ? items.find((i) => i.id === m.requestId) : undefined;
   const [flowText, setFlowText] = useState(m.label);
@@ -405,6 +472,7 @@ function Member({ member: m, items, labelOf, setItems }: { member: EdgeMember; i
     <>
       {title}
       <p>{m.label ? `Carries: ${m.label}` : 'The map does not say what flows here.'}</p>
+      <InCode places={shows} seen={seen} unsaid={unsaid} />
       <div className="actions" hidden={frozen}>
         {removal ? (
           <button type="button" onClick={() => setItems(R.dropItem(items, removal.id))}>

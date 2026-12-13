@@ -723,6 +723,20 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 #popover.tried li div { color: var(--muted); }
 #popover.tried .works { margin: 10px 0 0; color: var(--muted); }
 
+/* The map held against the code: one quiet pill when every part was found, and what it opens. */
+.flag.proof { border-color: var(--line); color: var(--muted); }
+.flag.proof:not(.bad)::before { content: '✓'; margin-right: 5px; color: var(--built); }
+.flag.proof.bad { border-color: var(--warn); color: var(--fg); }
+#popover.proof .found { margin: 0 0 8px; color: var(--fg); }
+#popover.proof h4.lost { color: var(--warn); }
+#popover.proof .rest { margin: 10px 0 0; font-size: 12px; }
+/* In a block's details: the lines that show it in the code, each as an everyday sentence, above the files. */
+#side ul.in-code { margin: 0 0 8px; }
+#side ul.in-code li { margin: 0 0 6px; }
+#side ul.in-code li > .link, #side ul.in-code li > span:first-child { display: block; }
+#side ul.in-code .file-count, #side ul.in-code .file-note { display: block; margin-left: 0; }
+#side ul.in-code li.lost > span:first-child { color: var(--muted); }
+
 /* ---- a large project, drawn in layers ---- */
 
 /* A big part with nothing drawn inside it yet: a stack in outline only, waiting to be opened. */

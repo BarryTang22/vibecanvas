@@ -11,6 +11,7 @@ import { graph as example, big, bigFiles, bigInside, bigOpened } from './fixture
 import { graph as shipped } from '../src/extension/example.ts';
 import { mergeLayers, normalizeGraph, places } from '../src/shared/model.ts';
 import { sharePage, sharedState } from '../src/shared/share.ts';
+import { checkProof } from '../src/shared/proof.ts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const shots = path.join(root, 'test', 'screenshots');
@@ -1536,4 +1537,194 @@ test('a very large project says what the canvas could not list or count', async 
   assert.equal(await page.locator('#popover li').count(), 200);
   assert.match(await page.locator('#popover').innerText(), /…and 1,034 more\./);
   assert.match(await page.locator('#flags').innerText(), /Only the first 60,000 files are counted/);
+});
+
+// ---- the map held against the code -------------------------------------------
+
+/** The example's code, as far as these tests need it: what the canvas would read from the project. */
+const code = {
+  'src/camera.py': 'import cv2\n\n\ndef on_motion(frame):\n    photo = grab(frame)\n    return photo\n',
+  'src/preprocess/crop.py': 'def crop_to_animal(photo):\n    box = find_animal(photo)\n    return photo.crop(box)\n',
+  'src/preprocess/normalise.py': 'def normalise(photo):\n    small = photo.resize((224, 224))\n    return (small - MEAN) / DEVIATION\n',
+  'src/model/backbone.py': 'class Backbone:\n    def features(self, tensor):\n        return self.net(tensor)\n',
+  'src/model/head.py': 'def cat_or_dog(features):\n    return LABELS[int(score(features) > 0.5)]\n',
+  'src/door.py': 'def run(frame):\n    tidy = normalise(crop_to_animal(on_motion(frame)))\n    return cat_or_dog(Backbone().features(tidy))\n',
+};
+const at = (file, line, quote, note) => ({ file, line, quote, note });
+/** The example with each part that has code pointing to it, and what the canvas finds when it looks each one up. */
+const held = (files = code, change = () => {}) => {
+  const raw = structuredClone(example);
+  const node = (id) => raw.nodes.find((n) => n.id === id);
+  const edge = (from, to) => raw.edges.find((e) => e.from === from && e.to === to);
+  // The map says line 40; the canvas finds the words on line 4 and shows that.
+  node('camera').proof = [at('src/camera.py', 40, 'def on_motion(frame):', 'Here a photo is taken when something moves.')];
+  node('crop').proof = [at('src/preprocess/crop.py', 1, 'def crop_to_animal(photo):', 'Here the photo is cut down to the animal.')];
+  node('normalise').proof = [at('src/preprocess/normalise.py', 2, 'photo.resize((224, 224))', 'Here the photo is made small.')];
+  node('backbone').proof = [at('src/model/backbone.py', 2, 'def features(self, tensor):', 'Here the shapes in the photo are picked out.')];
+  node('head').proof = [at('src/model/head.py', 1, 'def cat_or_dog(features):', 'Here it is decided: cat or dog.')];
+  edge('camera', 'crop').proof = [at('src/door.py', 2, 'crop_to_animal(on_motion(frame))', 'Here the photo is handed on to be cut down.')];
+  edge('crop', 'normalise').proof = [at('src/door.py', 2, 'normalise(crop_to_animal(', 'Here the cut photo is handed on to be made small.')];
+  edge('normalise', 'backbone').proof = [at('src/door.py', 3, 'Backbone().features(tidy)', 'Here the small photo goes to be looked at.')];
+  change(node, edge);
+  const graph = normalizeGraph(raw).graph;
+  return { graph, proof: checkProof(graph, (file) => files[file] ?? null) };
+};
+
+test('the map is held against the code: one quiet note when every part is found, and each line a click away', async () => {
+  await open({ ...base, drift: {}, unmapped: [], ...held() });
+  await page.waitForSelector('.vc-node');
+  const note = page.locator('#bar .flag.proof');
+  assert.equal(await note.innerText(), 'Found in the code');
+  assert.doesNotMatch(await note.getAttribute('class'), /bad/);
+  assert.equal(await page.locator('.vc-node .alert').count(), 0, 'nothing is marked on the picture');
+  assert.doesNotMatch((await page.getByRole('button', { name: 'Update map' }).getAttribute('class')) ?? '', /primary/);
+  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”'], 'a map that is found asks for nothing');
+  await note.click();
+  const pop = page.locator('#popover');
+  assert.match(await pop.innerText(), /VibeCanvas looks each one up itself, again whenever the code changes\./);
+  assert.match(await pop.innerText(), /All 8 were found\./);
+  assert.match(await pop.innerText(), /Whether the code works is a separate question\./, 'it says what this does not show');
+  await shot('32-found-in-the-code');
+  await note.click();
+  assert.equal(await pop.count(), 0);
+
+  // A block's details say where it is in the code, in everyday words; a click opens that very line.
+  await block('Camera input').click();
+  const details = page.locator('#details');
+  const rows = details.locator('ul.in-code li');
+  assert.equal(await rows.count(), 1);
+  assert.equal(await rows.getByRole('button').innerText(), 'Here a photo is taken when something moves.');
+  assert.equal(await rows.locator('.file-count').innerText(), 'camera.py, line 4', 'the line is where the canvas found it, not where the map guessed');
+  await rows.getByRole('button').click();
+  assert.deepEqual(await sent('openFile'), [{ type: 'openFile', path: 'src/camera.py', line: 4 }]);
+  assert.doesNotMatch(await details.innerText(), /def on_motion/, 'the code itself stays in the code');
+  await page.waitForTimeout(300);
+  await shot('33-a-block-in-the-code');
+
+  // A connection says where its two blocks meet.
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  const wire = await page.locator('.react-flow__edge[data-id="camera→preprocess"]').boundingBox();
+  await page.mouse.click(wire.x + wire.width / 2, wire.y + wire.height / 2);
+  await details.getByRole('heading', { name: 'Camera input → Preprocessing' }).waitFor();
+  assert.equal(await details.locator('ul.in-code button').innerText(), 'Here the photo is handed on to be cut down.');
+  assert.equal(await details.locator('ul.in-code .file-count').innerText(), 'door.py, line 2');
+  await details.locator('ul.in-code button').click();
+  assert.deepEqual((await sent('openFile')).at(-1), { type: 'openFile', path: 'src/door.py', line: 2 });
+
+  // A copy for sharing says what was found, and carries none of the code the map quotes.
+  const html = sharePage(sharedState({ ...base, drift: {}, unmapped: [], ...held() }, '13 December 2026'), readFileSync(path.join(root, 'dist/webview.css'), 'utf8'), readFileSync(path.join(root, 'dist/webview.js'), 'utf8'));
+  const data = html.slice(html.indexOf('"type":"state"'), html.indexOf('"shared":"13 December 2026"'));
+  assert.ok(data.includes('Here a photo is taken when something moves.'), 'the everyday sentence goes with the copy');
+  for (const quote of ['def on_motion(frame):', 'crop_to_animal(on_motion(frame))', 'photo.resize((224, 224))']) assert.ok(!html.includes(quote), 'no quoted code in a copy');
+  const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-share-'));
+  writeFileSync(path.join(dir, 'map.html'), html);
+  const copy = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  copy.on('pageerror', (err) => assert.fail('page error: ' + err.message));
+  await copy.goto(pathToFileURL(path.join(dir, 'map.html')).href);
+  await copy.waitForSelector('.vc-node');
+  await copy.locator('#bar .flag.proof').click();
+  assert.match(await copy.locator('#popover').innerText(), /VibeCanvas looked each one up when this copy was saved\./);
+  assert.match(await copy.locator('#popover').innerText(), /All 8 were found\./);
+  await copy.locator('#bar .flag.proof').click();
+  await copy.locator('.vc-node', { hasText: 'Camera input' }).click();
+  assert.match(await copy.locator('#details ul.in-code').innerText(), /Here a photo is taken when something moves\.\s+camera\.py, line 4/);
+  assert.equal(await copy.locator('#details button.link').count(), 0, 'nothing in a copy opens a file');
+  await copy.close();
+});
+
+test('what the map says and the code does not have is marked, explained in plain words, and put right by Update map', async () => {
+  // The code moved on: one file is gone, one line was rewritten, one block never said where it is, one connection is no longer there.
+  const moved = { ...code, 'src/model/head.py': 'def dog_or_cat(features):\n    return 0\n' };
+  delete moved['src/camera.py'];
+  const lost = held(moved, (node, edge) => {
+    delete node('backbone').proof;
+    edge('crop', 'normalise').proof[0].quote = 'normalise(crop_to_face(';
+  });
+  await open({ ...base, drift: {}, unmapped: [], ...held() });
+  await page.waitForSelector('.vc-node');
+  await page.evaluate((s) => window.__push(s), lost);
+  const note = page.locator('#bar .flag.proof');
+  await page.waitForFunction(() => document.querySelector('#bar .flag.proof')?.textContent === '4 not found in the code');
+  assert.match(await note.getAttribute('class'), /bad/);
+  assert.match(await page.getByRole('button', { name: 'Update map' }).getAttribute('class'), /primary/, 'the way to put it right stands out');
+  assert.equal((await page.locator('#next').getByRole('button').allInnerTexts())[0], 'Update the map');
+
+  // On the picture: the same small mark a block gets when its code changed, on the block and on the one around it. Nothing on the lines.
+  assert.equal(await block('Camera input').getByLabel('The map points to a file that is not there').count(), 1);
+  assert.equal(await block('Classifier').getByLabel('A block inside it was not found in the code').count(), 1);
+  assert.equal(await block('Preprocessing').locator('.alert').count(), 0, 'a connection that was not found marks no block');
+  assert.equal(await page.locator('.vc-node .alert').count(), 2);
+  await page.waitForTimeout(500); // a picture that has just been redrawn takes no notice of the pointer for a moment
+  await block('Camera input').hover();
+  await page.locator('.vc-tip li.alert').waitFor();
+  assert.equal(await page.locator('.vc-tip li.alert').innerText(), 'The map points to a file that is not there. Press Update map to refresh it.');
+  await page.mouse.move(5, 300);
+
+  await note.click();
+  const pop = page.locator('#popover');
+  assert.deepEqual(await pop.locator('li button').allInnerTexts(), ['Camera input', 'Feature backbone', 'Cat/dog head', 'Animal crop → Resize and normalise']);
+  assert.deepEqual(await pop.locator('li div').allInnerTexts(), [
+    'The map points to a file that is not there.',
+    'The map does not say where this is in the code.',
+    'The line the map points to is not in the code.',
+    'The line the map points to is not in the code.',
+  ]);
+  assert.match(await pop.innerText(), /The other 4 were found\. Press Update map and Claude Code looks again\./);
+  await page.waitForTimeout(300);
+  await shot('34-not-found-in-the-code');
+
+  // Each one leads to its block, wherever that is, and the details say the same thing there.
+  await pop.getByRole('button', { name: 'Cat/dog head' }).click();
+  const details = page.locator('#details');
+  await details.getByRole('heading', { name: 'Cat/dog head' }).waitFor();
+  const row = details.locator('ul.in-code li.lost');
+  assert.equal(await row.getByRole('button').innerText(), 'Here it is decided: cat or dog.');
+  assert.equal(await row.locator('.file-note').innerText(), 'The line the map points to is not in the code.');
+  await row.getByRole('button').click();
+  assert.deepEqual((await sent('openFile')).at(-1), { type: 'openFile', path: 'src/model/head.py', line: 1 }, 'the file is still one click away');
+  await page.waitForTimeout(300);
+  await shot('35-a-block-not-found');
+  await block('Feature backbone').click();
+  await details.getByRole('heading', { name: 'Feature backbone' }).waitFor();
+  assert.equal(await details.locator('ul.in-code li.lost').innerText(), 'The map does not say where this is in the code.');
+  assert.equal(await details.locator('ul.in-code button').count(), 0);
+
+  // A file that is gone cannot be opened, so its sentence is plain text.
+  await page.getByRole('button', { name: 'Cat/dog classifier' }).click();
+  await block('Camera input').click();
+  await details.getByRole('heading', { name: 'Camera input' }).waitFor();
+  assert.equal(await details.locator('ul.in-code li.lost .file-note').innerText(), 'The map points to a file that is not there.');
+  assert.equal(await details.locator('ul.in-code button').count(), 0);
+
+  // Update map is told what was not found; pressing it is all the user does.
+  await page.getByRole('button', { name: 'Update map' }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'sync' });
+
+  // Once the agent has put the map right, the marks go and the quiet note is back.
+  await page.evaluate((s) => window.__push(s), held());
+  await page.waitForFunction(() => document.querySelector('#bar .flag.proof')?.textContent === 'Found in the code');
+  assert.equal(await page.locator('.vc-node .alert').count(), 0);
+});
+
+test('a map drawn before the canvas could check it is not called wrong: one offer to check it, and no marks', async () => {
+  // No block or connection says where it is in the code yet.
+  await open({ ...base, drift: {}, unmapped: [], proof: checkProof(base.graph, (file) => code[file] ?? null) });
+  await page.waitForSelector('.vc-node');
+  assert.equal(await page.locator('#bar .flag.proof').count(), 0, 'no note about something the map never claimed');
+  assert.equal(await page.locator('.vc-node .alert').count(), 0);
+  assert.doesNotMatch((await page.getByRole('button', { name: 'Update map' }).getAttribute('class')) ?? '', /primary/);
+  const next = page.locator('#next');
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Link the map to the code', 'Check that it works', 'Build “Decision rules”']);
+  await block('Camera input').click();
+  assert.equal(await page.locator('#details ul.in-code').count(), 0);
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  await page.waitForTimeout(300);
+  await shot('36-a-map-not-checked-yet');
+  await next.getByRole('button', { name: 'Link the map to the code' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'sync' }]);
+
+  // A map that has fallen behind is offered one way to put it right, not two.
+  await page.evaluate(() => window.__push({ unmapped: ['scripts/train.py'] }));
+  await page.waitForFunction(() => document.querySelector('#next')?.textContent.includes('Update the map'));
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
 });
