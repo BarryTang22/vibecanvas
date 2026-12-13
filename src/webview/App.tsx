@@ -17,6 +17,8 @@ const NO_PLACES: Record<string, M.Place> = {};
 const NO_ALERTS: Record<string, string> = {};
 /** How many of the blocks and connections that were not found in the code are listed by name. */
 const GAPS_SHOWN = 30;
+/** The start of the sentence put ready in the bar under the map for naming the case of a real example. */
+const CASE_SEED = M.TRACE_STEP + ' with ';
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`;
 
 /** Has the file list show where this block's code lives, so the map and the folders move together. */
@@ -38,8 +40,12 @@ export function App() {
   const [fitTo, setFitTo] = useState<string | null>(null);
   /** The walk-through of the flow, while it is showing: which step, and whether it moves on by itself. */
   const [tour, setTour] = useState<{ i: number; playing: boolean; proposal?: boolean; intro?: boolean; trace?: boolean } | null>(null);
-  /** The card that asks for a real example, while it is open. */
+  /** The card that says a real example is being made, while it is open. */
   const [askTrace, setAskTrace] = useState(false);
+  // Whether this canvas has asked for an example, and when the one there at that moment was written.
+  const [asked, setAsked] = useState<{ state: 'no' | 'sent' | 'failed'; before: number; had?: boolean }>({ state: 'no', before: 0 });
+  // Words put ready in the bar under the map, for the user to finish.
+  const [seed, setSeed] = useState<{ text: string; n: number } | null>(null);
   /** What one block gave out for the example, while it is shown large. */
   const [large, setLarge] = useState<{ exhibit: M.Exhibit; label: string; says: string } | null>(null);
   /** Walk-throughs left waiting while the inside of one of their blocks is told: where each one was. */
@@ -184,6 +190,7 @@ export function App() {
   const showTrace = () => {
     if (!trace) return;
     setAskTrace(false);
+    setAsked((a) => (a.state === 'no' ? a : { state: 'no', before: 0 }));
     setSel(null);
     setPopover(null);
     setLarge(null);
@@ -205,6 +212,36 @@ export function App() {
     if (traceKey && (!tour || tour.trace) && !proposal && !shared) showTrace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [traceKey, working, !remote]);
+  // The example this canvas asked for plays when the agent has written it, also when it reads the same as the
+  // one before. When the agent finished without writing one, the card says so.
+  const exampleRunning = working && remote?.activity?.title === M.TRACE_STEP;
+  const sawRunning = useRef(false);
+  useEffect(() => {
+    if (asked.state === 'no') {
+      sawRunning.current = false;
+      return;
+    }
+    if (trace && (trace.made ?? 0) !== asked.before && !working) {
+      if (!proposal && !shared) showTrace();
+      else setAsked({ state: 'no', before: 0 });
+      return;
+    }
+    if (asked.state !== 'sent') return;
+    if (exampleRunning) sawRunning.current = true;
+    else if (sawRunning.current) {
+      sawRunning.current = false;
+      setAsked({ ...asked, state: 'failed' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked, trace?.made, working, exampleRunning]);
+  // An agent that works in the background shows itself within moments of being asked. When it never does,
+  // the canvas cannot tell what became of the task, so the card stops saying that an example is being made.
+  const followed = remote?.agent === 'claude' && remote.settings.runAgentIn !== 'terminal';
+  useEffect(() => {
+    if (asked.state !== 'sent' || !followed) return;
+    const timer = setTimeout(() => !sawRunning.current && setAsked((a) => (a.state === 'sent' ? { state: 'no', before: 0 } : a)), 45000);
+    return () => clearTimeout(timer);
+  }, [asked, followed]);
   // The block being told has a story of its own when its inside has a flow to walk.
   const current = tourStep ? steps[tourStep.i] : null;
   const hasDetails = useMemo(() => {
@@ -309,7 +346,11 @@ export function App() {
       if (text) setItems(askAbout ? R.addPrompt(items, askAbout.id, text) : R.addNote(items, text));
       post({ type: 'send', via: 'agent' });
     } else if (text) {
-      post({ type: 'runAgent', task: 'build', text });
+      // The sentence the canvas itself put ready names a case for a real example. It goes the same quick way as
+      // the button, not through the sizing-up of a build task.
+      const named = canAskTrace && text.toLowerCase().startsWith(CASE_SEED.toLowerCase()) ? text.slice(CASE_SEED.length).trim() : '';
+      if (named) startTrace(named);
+      else post({ type: 'runAgent', task: 'build', text });
     }
   };
 
@@ -468,13 +509,23 @@ export function App() {
     const node = index.byId.get(id);
     goTo(node?.parent ?? null, node ? { type: 'node', id: node.id } : null);
   };
-  // A real example can be asked for wherever there is an agent to make one; a shared copy has none.
+  // A real example can be made wherever there is an agent to make one; a shared copy has none.
   const canAskTrace = !!agentName && !frozen;
-  const openAskTrace = () => {
+  const startTrace = (named?: string) => {
+    setAsked({ state: 'sent', before: trace?.made ?? 0, had: !!trace });
+    post(named ? { type: 'runAgent', task: 'trace', text: named } : { type: 'runAgent', task: 'trace' });
+  };
+  // One press has the agent follow a typical case. Nothing is typed, and a card says where it will play.
+  const makeTrace = () => {
     closeTour();
     setSel(null);
     setPopover(null);
     setAskTrace(true);
+    // Asked once is enough: coming back to the card does not ask again.
+    if (asked.state === 'sent' || exampleRunning) return;
+    // While the agent is on another task the card says so, and offers the button for afterwards.
+    if (remote.agentRunning) setAsked({ state: 'no', before: 0 });
+    else startTrace();
   };
   // The two things Play can show. The tabs are left out where there is nothing to choose between,
   // and while a plan or the first walk-through of a project is being told.
@@ -482,6 +533,8 @@ export function App() {
     (trace || canAskTrace) && !showingProposal && !tour?.intro
       ? {
           trace: !!tourStep?.trace || askTrace,
+          // With no example yet, pressing the tab has the agent make one, and the tab says so.
+          make: !trace && !askTrace && !remote.agentRunning && asked.state !== 'sent',
           onStory:
             story.length > 1
               ? () => {
@@ -491,7 +544,7 @@ export function App() {
                   setTour({ i: 0, playing: true });
                 }
               : null,
-          onTrace: trace ? showTrace : openAskTrace,
+          onTrace: trace ? showTrace : makeTrace,
         }
       : null;
 
@@ -824,7 +877,16 @@ export function App() {
                     trust: T.traceTrust(trace),
                     old: !!trace.stale,
                     gaps: T.walkGaps(steps),
-                    onAnother: canAskTrace ? openAskTrace : null,
+                    onAgain: canAskTrace ? makeTrace : null,
+                    // Another case is asked for in the user's own words, in the bar under the map: offered where
+                    // that bar is free for it, with no sketch, plan or unsent canvas changes in the way.
+                    onOther:
+                      canAskTrace && !proposal && !sketch && !drafts
+                        ? () => {
+                            closeTour();
+                            setSeed((old) => ({ text: CASE_SEED, n: (old?.n ?? 0) + 1 }));
+                          }
+                        : null,
                     onLarge: (exhibit, label, says) => {
                       setTour((t) => (t ? { ...t, playing: false } : t));
                       setLarge({ exhibit, label, says });
@@ -847,14 +909,12 @@ export function App() {
         {!empty && !tourStep && askTrace && agentName && (
           <TraceAsk
             agentName={agentName}
-            busy={remote.agentRunning}
+            state={exampleRunning ? 'making' : working ? 'busy' : asked.state === 'sent' ? 'making' : remote.agentRunning ? 'busy' : asked.state === 'failed' ? 'failed' : 'idle'}
+            terminal={!followed}
             readOnly={remote.agent === 'claude' && remote.settings.runAgentIn !== 'terminal' && remote.settings.letAgentTry === 'no'}
-            again={!!trace}
+            again={asked.state === 'sent' ? !!asked.had : !!trace}
             tabs={exampleTabs}
-            onMake={(text) => {
-              setAskTrace(false);
-              post(text ? { type: 'runAgent', task: 'trace', text } : { type: 'runAgent', task: 'trace' });
-            }}
+            onMake={() => startTrace()}
             onClose={() => setAskTrace(false)}
           />
         )}
@@ -882,7 +942,9 @@ export function App() {
             waiting={drafts}
             onSend={ask}
             next={askAbout || drafts || remote.agentRunning || remote.activity ? [] : M.nextSteps(graph, remote.checks, marks, stale, places, view.level, !!proof && proof.bare && proof.need > 0, !!trace)}
-            onExample={openAskTrace}
+            onExample={makeTrace}
+            seed={seed}
+            onSeeded={() => setSeed(null)}
           />
         )}
       </main>
@@ -1008,9 +1070,32 @@ function ModelName(props: { id: string; label: string; value: string; placeholde
 }
 
 /** The one place to say what you want: about the selected block, or about the whole project. */
-function AskBar(props: { agentName: string; busy: boolean; about: string | null; waiting: number; onSend(text: string): void; next: M.NextStep[]; onExample(): void }) {
-  const { agentName, busy, about, waiting } = props;
+function AskBar(props: {
+  agentName: string;
+  busy: boolean;
+  about: string | null;
+  waiting: number;
+  onSend(text: string): void;
+  next: M.NextStep[];
+  onExample(): void;
+  /** The start of a request, put ready from elsewhere on the canvas for the user to finish. */
+  seed: { text: string; n: number } | null;
+  onSeeded(): void;
+}) {
+  const { agentName, busy, about, waiting, seed, onSeeded } = props;
   const [text, setText] = useState('');
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!seed) return;
+    setText(seed.text);
+    onSeeded();
+    const field = box.current;
+    if (!field) return;
+    field.focus();
+    // The cursor goes after the words, once they are in the field.
+    requestAnimationFrame(() => field.setSelectionRange(field.value.length, field.value.length));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seed?.n]);
   const ready = !busy && (text.trim() !== '' || waiting > 0);
   const send = () => {
     if (!ready) return;
@@ -1033,7 +1118,7 @@ function AskBar(props: { agentName: string; busy: boolean; about: string | null;
               key={step.label}
               type="button"
               onClick={() =>
-                // A real example is asked for on a card of its own, which says what will happen and lets the user name one.
+                // A real example starts at once too; a card says where it will play.
                 step.task === 'trace' ? props.onExample()
                 : post(
                   step.inside ? { type: 'mapInside', node: step.inside }
@@ -1049,6 +1134,7 @@ function AskBar(props: { agentName: string; busy: boolean; about: string | null;
       )}
       {about && <span className="about">{about}</span>}
       <textarea
+        ref={box}
         rows={1}
         value={text}
         disabled={busy}
@@ -1329,8 +1415,10 @@ function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolea
 
 /** The two things Play can show: the story the map tells, or one real case going through it. */
 interface PlayTabs {
-  /** True while the example, or the card that asks for one, is on show. */
+  /** True while the example, or the card that stands in for one, is on show. */
   trace: boolean;
+  /** True when pressing the example's tab starts the agent on one, since there is none yet. */
+  make: boolean;
   onStory: (() => void) | null;
   onTrace(): void;
 }
@@ -1340,8 +1428,14 @@ function Tabs({ tabs }: { tabs: PlayTabs }) {
       <button type="button" role="tab" aria-selected={!tabs.trace} disabled={!tabs.onStory} onClick={() => tabs.trace && tabs.onStory?.()} title="What each part does, in the order things happen">
         The story
       </button>
-      <button type="button" role="tab" aria-selected={tabs.trace} onClick={() => !tabs.trace && tabs.onTrace()} title="One real case, followed through your code from start to finish">
-        A real example
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tabs.trace}
+        onClick={() => !tabs.trace && tabs.onTrace()}
+        title={tabs.make ? 'Starts the agent on one typical case, followed through your code from start to finish. Your code is not changed.' : 'One real case, followed through your code from start to finish'}
+      >
+        {tabs.make ? 'Make a real example' : 'A real example'}
       </button>
     </div>
   );
@@ -1427,49 +1521,64 @@ function Large({ exhibit, label, says, onClose }: { exhibit: M.Exhibit; label: s
   );
 }
 
-/** The card that asks the agent for a real example: what will happen, and room to say which one. */
+/** The card behind the example's tab while there is no example to play: one is being made, or can be. */
 function TraceAsk(props: {
   agentName: string;
-  busy: boolean;
+  /** making: the agent is at it. busy: it is on another task. failed: it finished without one. idle: nothing asked yet. */
+  state: 'making' | 'busy' | 'failed' | 'idle';
+  /** True when the agent works in a terminal of its own, where the canvas cannot follow it. */
+  terminal: boolean;
   /** True when the agent may only read and write files, so nothing will be run. */
   readOnly: boolean;
   /** True when there is an example already, which a new one replaces. */
   again: boolean;
   tabs: PlayTabs | null;
-  onMake(text: string): void;
+  onMake(): void;
   onClose(): void;
 }) {
-  const { agentName, busy, readOnly, again, tabs, onMake, onClose } = props;
-  const [text, setText] = useState('');
+  const { agentName, state, terminal, readOnly, again, tabs, onMake, onClose } = props;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   return (
-    <section id="tour" className="ask" aria-label="Ask for a real example">
+    <section id="tour" className={'ask ' + state} aria-label="A real example" aria-live="polite">
       {tabs && <Tabs tabs={tabs} />}
-      <form
-        className="words"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!busy) onMake(text.trim());
-        }}
-      >
-        <strong>{again ? 'Watch another example go through' : 'Watch one real example go through'}</strong>
+      <div className="words">
+        <strong>
+          {state === 'making' && <i className="busy" aria-hidden="true" />}
+          {state === 'making' ? (again ? 'Making a new example' : 'Making a real example') : 'A real example'}
+        </strong>
         <p>
-          {agentName} follows one real case through your code and shows here what each block makes of it. Your code is not changed.
-          {again ? ' It replaces the example there is now.' : ''}
+          {state === 'making'
+            ? terminal
+              ? `${agentName} has been asked in its terminal to follow one typical case through your code. It plays here when it is ready.`
+              : `${agentName} is following one typical case through your code. It plays here when it is ready, usually within a minute. Your code is not changed.`
+            : state === 'busy'
+              ? terminal
+                ? `${agentName} has a terminal open and may still be working there. An example can be made once that terminal is closed.`
+                : `${agentName} is still working on another task. An example can be made when it has finished.`
+              : state === 'failed'
+                ? `No example came out of it. ${agentName}'s message at the top says why.`
+                : `${agentName} follows one typical case through your code and plays it here. Your code is not changed.`}
+          {state === 'making' && again ? ' It replaces the example there is now.' : ''}
         </p>
-        {readOnly && <span className="guess">{agentName} is set to read only, so it will work the example out without running anything.</span>}
-        <div className="row">
-          <input type="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Which one? Leave empty for a typical case." aria-label="Which example to follow" maxLength={300} autoFocus />
-          <button className="primary" type="submit" disabled={busy} title={busy ? `${agentName} is still working on the last task` : `Starts ${agentName} on it. This uses your ${agentName} plan like any other task.`}>
-            Make the example
-          </button>
-        </div>
-      </form>
+        {readOnly && state !== 'busy' && <span className="guess">{agentName} is set to read only, so it works the example out without running anything.</span>}
+      </div>
       <div className="buttons">
+        {/* Where the agent works in a terminal the canvas cannot tell how it went, so asking again stays possible. */}
+        {(state !== 'making' || terminal) && (
+          <button
+            className={state === 'making' ? undefined : 'primary'}
+            type="button"
+            disabled={state === 'busy'}
+            onClick={onMake}
+            title={state === 'busy' ? (terminal ? `${agentName} still has a terminal open` : `${agentName} is still working on the last task`) : `Starts ${agentName} on it. This uses your ${agentName} plan like any other task.`}
+          >
+            {state === 'making' ? 'Ask again' : state === 'failed' ? 'Try again' : 'Make the example'}
+          </button>
+        )}
         <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClose}>
           ×
         </button>
@@ -1500,7 +1609,10 @@ function TourBar(props: {
     old: boolean;
     /** How many of its steps go where the map shows no way. */
     gaps: number;
-    onAnother: (() => void) | null;
+    /** Starts the agent on a new example, in place of one the code has moved on from. */
+    onAgain: (() => void) | null;
+    /** Puts the start of a request ready in the bar under the map, for another case than this one. */
+    onOther: (() => void) | null;
     onLarge(exhibit: M.Exhibit, label: string, says: string): void;
   } | null;
 }) {
@@ -1543,9 +1655,14 @@ function TourBar(props: {
         {shown?.gap && <span className="odd">The map shows no way from “{shown.gap}” to here.</span>}
         {shown && !shown.ran && <span className="guess">Worked out by reading the code, not run.</span>}
         {shown?.exhibit?.image && !shown.exhibit.src && <span className="guess">The picture for this step could not be shown.</span>}
-        {opening && example.onAnother && (
-          <button className="link" type="button" onClick={example.onAnother} title="Asks the agent to follow a different case through your code. It replaces this example.">
-            {example.old ? 'Make it again' : 'Try another example'}
+        {opening && example.old && example.onAgain && (
+          <button className="link" type="button" onClick={example.onAgain} title="Starts the agent on a new example, made from the code as it is now. It replaces this one.">
+            Make it again
+          </button>
+        )}
+        {opening && !example.old && example.onOther && (
+          <button className="link" type="button" onClick={example.onOther} title="Say in the bar under the map which case to follow instead. It replaces this example.">
+            Follow a different case
           </button>
         )}
         {onPlain && (

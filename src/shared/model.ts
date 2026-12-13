@@ -336,6 +336,8 @@ export interface Trace {
   steps: TraceStep[];
   /** Set by the canvas when code the example passes through changed after it was made. */
   stale?: boolean;
+  /** Set by the canvas: when the example was written down, so that one made again counts as new even if it reads the same. */
+  made?: number;
 }
 /** The agent's report after trying the system and comparing the map with the code. */
 export interface Checks {

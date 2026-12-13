@@ -172,7 +172,7 @@ export class AgentRunner implements vscode.Disposable {
    * work that stands by itself, such as drawing the inside of one block of a large project, where
    * carrying every earlier reading along would only make each task slower and dearer.
    */
-  background(title: string, prompt: string, tier: Tier, reach: Reach, tryIt = false, fresh = false): boolean {
+  background(title: string, prompt: string, tier: Tier, reach: Reach, tryIt = false, fresh = false, leaveMap = false): boolean {
     const file = this.found.get('claude');
     if (!file || this.job) return false;
     const model = this.model(tier);
@@ -190,7 +190,9 @@ export class AgentRunner implements vscode.Disposable {
     this.jobTier = tier;
     // The prompt goes in on standard input, so nothing in it can be read as a command-line option.
     // Its own process group, so stopping it also stops anything it started.
-    const child = spawn(file, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    // A task that must leave the map alone says so to the reminder that runs when the agent finishes a turn.
+    const env = leaveMap ? { ...process.env, VIBECANVAS_LEAVE_MAP: '1' } : process.env;
+    const child = spawn(file, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env });
     this.job = child;
     child.stdin!.end(prompt);
 

@@ -503,6 +503,10 @@ test('the hook script blocks once when code is newer than the map', { skip: proc
   assert.match(blocked.stderr, /src\/app\.py/);
   assert.match(blocked.stderr, /graph\.json/);
   assert.equal(run({ stop_hook_active: true }).status, 0, 'does not ask twice in one turn');
+  // A task that was told to leave the map alone, such as showing a real example, is not sent back to it.
+  const quiet = spawnSync('sh', [script], { input: '{}', env: { ...process.env, CLAUDE_PROJECT_DIR: root, VIBECANVAS_LEAVE_MAP: '1' }, encoding: 'utf8' });
+  assert.equal(quiet.status, 0);
+  assert.equal(quiet.stderr, '');
 
   // A map kept in layers was last written when its newest layer was.
   mkdirSync(path.join(root, '.vibecanvas', 'inside'));
@@ -1628,6 +1632,19 @@ test('where an example goes somewhere the map shows no way to, the walk says so'
   assert.deepEqual(through(['c', 'a1']), [{ from: 'c', to: 'a1' }]);
   // Two blocks side by side in the same block are not joined by sharing it.
   assert.deepEqual(through(['b1', 'b2']), [{ from: 'b1', to: 'b2' }]);
+
+  // A block that serves one on the way (the rules a step uses, the settings it reads) is on the way too:
+  // the case goes to it and comes back. One that serves only an earlier block is not.
+  const helped = M.normalizeGraph({
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }, { id: 'rules', label: 'Rules' }, { id: 'early', label: 'Early' }],
+    edges: [{ from: 'a', to: 'b', label: 'x' }, { from: 'b', to: 'c', label: 'y' }, { from: 'rules', to: 'c', label: 'the rules' }, { from: 'early', to: 'a', label: 'z' }],
+  }).graph;
+  const along = (ids: string[]) => T.traceGaps(helped, T.normalizeTrace({ steps: ids.map((at) => ({ at, says: 'x' })) }, helped)!);
+  assert.deepEqual(along(['a', 'rules', 'c']), [], 'the rules serve C, which is ahead of A');
+  assert.deepEqual(along(['a', 'b', 'c', 'rules', 'c']), []);
+  assert.deepEqual(along(['early', 'a', 'b']), []);
+  assert.deepEqual(along(['b', 'early']), [{ from: 'b', to: 'early' }], 'what Early serves is behind B');
+  assert.deepEqual(along(['c', 'a']), [{ from: 'c', to: 'a' }], 'and going back more than one connection is still not a way');
 });
 
 test('an example says how far it can be trusted, and a copy for sharing does not carry it', () => {
@@ -1668,7 +1685,15 @@ test('a real example is offered once the map can carry one, and the helper is to
   assert.match(guide, /Read\s+`\.vibecanvas\/EXAMPLE_GUIDE\.md` and follow it/);
   // The instructions: real code, one case, nothing changed, nothing made up, and where the pictures go.
   assert.match(exampleGuide, /Do not change the project's code and do not change the map\./);
-  assert.match(exampleGuide, /Keep that script and\s+everything it writes in `\.vibecanvas\/example\/`/);
+  assert.match(exampleGuide, /Keep the script and everything it writes in `\.vibecanvas\/example\/`/);
+  // It is asked to be quick: start from the map, one script, no whole program, and no trying on and on.
+  assert.match(exampleGuide, /Aim to be done in about a minute/);
+  assert.match(exampleGuide, /Start from the map, not from the project/);
+  assert.match(exampleGuide, /Do not start the whole program, a server or a browser to get at\s+it\./);
+  assert.match(exampleGuide, /Try every block on the way like this, in that one script\./);
+  assert.match(exampleGuide, /do not keep trying: work out from reading the code what it\s+would give out, and\s+mark that step as not run\./);
+  // The reminder about the map must not replace what the user is waiting to read about the example.
+  assert.match(exampleGuide, /If a reminder sends you back at the end because the map is older than the code, leave the map\s+alone for this task\./);
   assert.match(exampleGuide, /Do not install anything and do not use the internet\./);
   assert.match(exampleGuide, /Never make up a value and mark it as run/);
   assert.match(exampleGuide, /Leave out passwords, keys and the personal details of real people\./);
@@ -1676,7 +1701,7 @@ test('a real example is offered once the map can carry one, and the helper is to
   assert.match(exampleGuide, /When it goes somewhere the map shows no way to, keep the step as it is\. The\s+canvas decides by its own rule which steps to point out/);
   assert.match(exampleGuide, /Do not say what the canvas will or will not mark\./);
   assert.match(exampleGuide, /If the case took a path the map does not show, or the code failed on\s+the way, say that first/);
-  assert.match(exampleGuide, /with a\s+stand-in around it[\s\S]*counts as run; say in your closing message what you stood in for\./);
+  assert.match(exampleGuide, /with a few lines of stand-in around it counts as run; say in your closing\s+message what you stood in for\./);
   // The example the instructions give is itself one the canvas reads whole.
   const shown = JSON.parse(exampleGuide.match(/```json\n([\s\S]*?)\n```/)![1]);
   const read = T.normalizeTrace(shown, M.normalizeGraph(shipped).graph)!;

@@ -334,6 +334,7 @@ export class CanvasController implements vscode.Disposable {
     if (!trace) return null;
     return {
       ...trace,
+      made: Math.round(this.traceTime),
       steps: trace.steps.map((step) => {
         const picture = step.shows?.image ? this.pictures.get(step.shows.image) : undefined;
         if (!step.shows || !picture || !webview) return step;
@@ -732,9 +733,10 @@ export class CanvasController implements vscode.Disposable {
     if (this.agent !== 'claude') return 'best';
     const choice = this.modelChoice;
     if (choice !== 'auto') return choice;
-    if (task === 'sync' || task === 'plain' || task === 'check') return 'balanced';
-    // Following one case through the running code takes understanding all of it, like drawing the first map.
-    if (task === 'map' || task === 'trace') return 'best';
+    // A real example is asked for with one press and waited for, so it goes to the quicker model:
+    // the map already says where each block's code is, and the example says which steps were run.
+    if (task === 'sync' || task === 'plain' || task === 'check' || task === 'trace') return 'balanced';
+    if (task === 'map') return 'best';
     const verdict = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'VibeCanvas: sizing up the task' },
       () => this.agents.classify(text)
@@ -1145,7 +1147,7 @@ export class CanvasController implements vscode.Disposable {
     }
     await this.setupAgent(true);
     const tier = await this.route(task, words);
-    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: 'Show a real example', build: words.split('\n')[0].slice(0, 90) }[task];
+    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: M.TRACE_STEP, build: words.split('\n')[0].slice(0, 90) }[task];
     // Setting up has just looked through the project, so its size and what is out of step are current.
     const prompt =
       task === 'build' ? agentGuide.prompts.build(words)
@@ -1154,7 +1156,8 @@ export class CanvasController implements vscode.Disposable {
       : task === 'trace' ? agentGuide.prompts.trace(words)
       : agentGuide.prompts[task];
     // Trying the system needs commands, like a build task; the restore point shows if it changed anything after all.
-    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' ? 'map' : 'build', task === 'build' ? words : undefined);
+    // A real example changes neither code nor map, so the reminder about the map is kept out of it.
+    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' ? 'map' : 'build', task === 'build' ? words : undefined, false, task === 'trace');
   }
 
   /**
@@ -1287,7 +1290,7 @@ export class CanvasController implements vscode.Disposable {
    * the canvas, unless the user prefers a terminal or already has one open for that model; then
    * the task goes there. Codex always runs in a terminal.
    */
-  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', followUp?: string, fresh = false): Promise<boolean> {
+  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', followUp?: string, fresh = false, leaveMap = false): Promise<boolean> {
     const id = this.agent;
     if (id && reach === 'build' && !this.agents.busy) await this.beginChange(title);
     if (id === 'claude' && this.settings.runAgentIn !== 'terminal' && !this.agents.has(id, tier)) {
@@ -1295,7 +1298,7 @@ export class CanvasController implements vscode.Disposable {
         vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
         return true;
       }
-      if (this.agents.background(title, prompt, tier, reach, this.settings.letAgentTry === 'yes', fresh)) return true;
+      if (this.agents.background(title, prompt, tier, reach, this.settings.letAgentTry === 'yes', fresh, leaveMap)) return true;
     }
     // An open terminal session has already read the guide, so it only needs the user's own words.
     const typed = id && followUp && this.agents.has(id, tier) ? followUp : prompt;

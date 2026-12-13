@@ -1794,7 +1794,7 @@ test('a real example is played on the map: what each block gave out travels on t
   await tour.getByRole('tab', { name: 'A real example' }).click();
   await tour.getByText('1 / 6').waitFor();
   assert.equal(await tour.getByRole('tab', { name: 'A real example' }).getAttribute('aria-selected'), 'true');
-  assert.match(await tour.innerText(), /A real example\s+A photo of a tabby cat at the door\s+Each step shows what really came out when the code was run\.\s+Try another example/);
+  assert.match(await tour.innerText(), /A real example\s+A photo of a tabby cat at the door\s+Each step shows what really came out when the code was run\.\s+Follow a different case/);
   assert.equal(await tour.getByRole('button', { name: /plain words/ }).count(), 0);
   assert.equal(await page.locator('.vc-node.playing').count(), 0, 'the opening card is about the example, not about one block');
   await tour.getByRole('button', { name: 'Pause' }).click();
@@ -1948,7 +1948,7 @@ test('an example says what was only worked out, where the code failed, and where
   assert.match(opening, /The code has changed since this example was made\./);
   assert.match(opening, /At one step it goes where the map shows no way\./);
   assert.equal(await tour.getByRole('button', { name: 'Make it again' }).count(), 1);
-  assert.equal(await tour.getByRole('button', { name: 'Try another example' }).count(), 0);
+  assert.equal(await tour.getByRole('button', { name: 'Follow a different case' }).count(), 0);
   await page.waitForTimeout(300);
   await shot('41-example-old');
 
@@ -1975,15 +1975,16 @@ test('an example says what was only worked out, where the code failed, and where
   await page.waitForTimeout(900);
   await shot('42-example-failed');
 
-  // "Make it again" opens the card that asks for one; nothing is sent before its button is pressed.
+  // "Make it again" starts the agent on a new one at once, and a card says where it will play.
   await tour.getByRole('button', { name: 'Back', exact: true }).click();
   await tour.getByRole('button', { name: 'Back', exact: true }).click();
   await tour.getByRole('button', { name: 'Back', exact: true }).click();
   await tour.getByRole('button', { name: 'Make it again' }).click();
   const ask = page.locator('#tour.ask');
   await ask.waitFor();
-  assert.match(await ask.innerText(), /Watch another example go through\s+Claude Code follows one real case through your code and shows here what each block makes of it\. Your code is not changed\. It replaces the example there is now\./);
-  assert.deepEqual(await sent('runAgent'), []);
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'trace' }]);
+  assert.match(await ask.innerText(), /Making a new example\s+Claude Code is following one typical case through your code\. It plays here when it is ready, usually within a minute\. Your code is not changed\. It replaces the example there is now\./);
+  assert.equal(await ask.getByRole('button', { name: 'Make the example' }).count(), 0, 'nothing more to press while it is being made');
 
   // A picture that is there but will not open is treated like one that is missing: no broken frame, and the card says so.
   await page.keyboard.press('Escape');
@@ -2027,55 +2028,32 @@ test('an example says what was only worked out, where the code failed, and where
   await page.close();
 });
 
-test('a real example is asked for on one card, starts only when its button is pressed, and plays when it arrives', async () => {
+test('a real example is made with one press, with nothing to type, and plays when it arrives', async () => {
   await open({ ...base, drift: {}, unmapped: [] });
   await page.waitForSelector('.vc-node');
-  // Offered among the next steps; pressing it explains what will happen instead of starting at once.
+  // Offered among the next steps. One press starts the agent on a typical case; a card says where it will play.
   await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
   const ask = page.locator('#tour.ask');
   await ask.waitFor();
-  assert.equal(await page.locator('#ask').count(), 0, 'the card takes the place of the ask bar');
-  assert.match(await ask.innerText(), /Watch one real example go through\s+Claude Code follows one real case through your code and shows here what each block makes of it\. Your code is not changed\.\s+Make the example/);
-  assert.doesNotMatch(await ask.innerText(), /read only|replaces/);
-  assert.deepEqual(await sent('runAgent'), [], 'nothing has been asked of the agent yet');
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'trace' }]);
+  assert.match(await ask.innerText(), /Making a real example\s+Claude Code is following one typical case through your code\. It plays here when it is ready, usually within a minute\. Your code is not changed\./);
+  assert.equal(await ask.locator('input, textarea').count(), 0, 'there is nothing to type');
+  assert.equal(await ask.getByRole('button', { name: 'Make the example' }).count(), 0);
   assert.equal(await ask.getByRole('tab', { name: 'A real example' }).getAttribute('aria-selected'), 'true');
   await page.waitForTimeout(300);
-  await shot('43-example-ask');
-  // Escape, or the cross, puts it away without asking for anything.
-  await page.keyboard.press('Escape');
-  await page.locator('#ask').waitFor();
-  assert.deepEqual(await sent('runAgent'), []);
-
-  // The same card is behind the second tab of Play, for as long as there is no example yet.
-  await page.getByRole('button', { name: '▶ Play' }).click();
-  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
-  await ask.waitFor();
-  assert.equal(await page.locator('.vc-node.playing').count(), 0, 'the story has stopped');
-  // From there the story is one press back.
-  await ask.getByRole('tab', { name: 'The story' }).click();
-  await page.locator('#tour').getByText('1 / 5').waitFor();
-  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
-  await ask.waitFor();
-
-  // Naming a case is optional: with none named the agent picks a typical one.
-  await ask.getByRole('button', { name: 'Make the example' }).click();
-  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'trace' }]);
-  await page.locator('#ask').waitFor();
-  await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
-  await ask.getByLabel('Which example to follow').fill('  a photo of the dog  ');
-  await page.keyboard.press('Enter');
-  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'trace', text: 'a photo of the dog' });
+  await shot('43-example-being-made');
 
   // While the agent is at it the map is left alone, even once the example's file is there.
   const pictures = await drawPictures();
-  const working = { title: 'Show a real example', model: 'opus', running: true, steps: ['Read src/camera.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 5000 };
+  const working = { title: 'Show a real example', model: 'sonnet', running: true, steps: ['Read src/camera.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 5000 };
   await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
   await page.locator('#activity').waitFor();
-  await page.evaluate((trace) => window.__push({ trace }), traced(pictures));
+  await page.evaluate((trace) => window.__push({ trace }), { ...traced(pictures), made: 1000 });
   await page.waitForTimeout(600);
-  assert.equal(await page.locator('#tour').count(), 0, 'not played while it is still being written');
+  assert.equal(await page.locator('#tour.trace').count(), 0, 'not played while it is still being written');
+  await ask.getByText('Making a real example').waitFor();
   // When the agent has finished, the example plays by itself, from the top.
-  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'I followed the photo of the dog through.', tookMs: 61000 } }), working);
+  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'I followed the photo of the cat through.', tookMs: 61000 } }), working);
   const tour = page.locator('#tour.trace');
   await tour.waitFor();
   assert.match(await tour.innerText(), /1 \/ 6[\s\S]*A photo of a tabby cat at the door/);
@@ -2083,27 +2061,166 @@ test('a real example is asked for on one card, starts only when its button is pr
   await shot('44-example-arrived');
   // The same example arriving again (the canvas re-reads its files often) does not start it over.
   await tour.getByRole('button', { name: 'Next', exact: true }).click();
-  await page.evaluate((trace) => window.__push({ trace }), traced(pictures));
+  await page.evaluate((trace) => window.__push({ trace }), { ...traced(pictures), made: 1000 });
   await page.waitForTimeout(500);
   assert.match(await tour.innerText(), /2 \/ 6/);
   await page.keyboard.press('Escape');
-  await page.evaluate((trace) => window.__push({ trace }), traced(pictures));
+  await page.evaluate((trace) => window.__push({ trace }), { ...traced(pictures), made: 1000 });
   await page.waitForTimeout(500);
   assert.equal(await page.locator('#tour').count(), 0, 'nor does it open again once closed');
 
-  // While the agent is busy another example cannot be started, and the card says why.
-  await page.evaluate(() => window.__push({ agentRunning: true, activity: null }));
+  // Another case than the typical one is asked for in the user's own words: the bar under the map has the start of the sentence ready.
+  await page.evaluate(() => window.__push({ activity: null }));
   await page.getByRole('button', { name: '▶ Play' }).click();
   await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
-  await tour.getByRole('button', { name: 'Try another example' }).click();
-  await ask.waitFor();
-  assert.equal(await ask.getByRole('button', { name: 'Make the example' }).isDisabled(), true);
-  assert.equal(await ask.getByRole('button', { name: 'Make the example' }).getAttribute('title'), 'Claude Code is still working on the last task');
-  await ask.getByRole('button', { name: 'Close' }).click();
+  await tour.getByRole('button', { name: 'Follow a different case' }).click();
+  const bar = page.locator('#ask textarea');
+  await bar.waitFor();
+  await page.waitForFunction(() => document.querySelector('#ask textarea').value !== '', null, { timeout: 5000 }).catch(() => {});
+  assert.equal(await bar.inputValue(), 'Show a real example with ');
+  assert.equal(await bar.evaluate((el) => el === document.activeElement), true, 'ready to be finished');
+  await page.keyboard.type('the dog photo');
+  await page.keyboard.press('Enter');
+  // The case named goes the same quick way as the button, not through the sizing-up of a build task.
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'trace', text: 'the dog photo' });
+  assert.equal(await page.locator('#tour').count(), 0, 'no card says "one typical case" about a case the user named');
+  // When it has been made it plays, also when it reads exactly as the one before.
+  await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
+  await page.locator('#activity').getByText('is working').waitFor();
+  await page.evaluate((trace) => window.__push({ trace }), { ...traced(pictures), made: 1500 });
+  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'Done.' } }), working);
+  await tour.waitFor();
+  assert.match(await tour.innerText(), /1 \/ 6[\s\S]*A photo of a tabby cat at the door/);
+  await page.keyboard.press('Escape');
+  // Anything else typed there is a request like any other.
+  await page.evaluate(() => window.__push({ activity: null }));
+  await bar.fill('Show the door on the map');
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'build', text: 'Show the door on the map' });
+  // Made again, it plays from the start even when it reads exactly as the one before.
+  await page.evaluate((trace) => window.__push({ agentRunning: false, activity: null, trace: { ...trace, stale: true } }), { ...traced(pictures), made: 1500 });
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
+  await tour.getByRole('button', { name: 'Make it again' }).click();
+  await ask.getByText('Making a new example').waitFor();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'trace' });
+  await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
+  await page.evaluate((trace) => window.__push({ trace }), { ...traced(pictures), made: 2000 });
+  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'Done.' } }), working);
+  await tour.waitFor();
+  assert.match(await tour.innerText(), /1 \/ 6[\s\S]*A photo of a tabby cat at the door/);
+  await page.keyboard.press('Escape');
+  await page.close();
+
+  // The same press from Play: with no example yet the second tab says what it does, and does it.
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  const play = page.locator('#tour');
+  const card = page.locator('#tour.ask');
+  await play.waitFor();
+  assert.deepEqual(await play.getByRole('tab').allInnerTexts(), ['The story', 'Make a real example']);
+  assert.deepEqual(await sent('runAgent'), [], 'nothing has been asked of the agent yet');
+  await play.getByRole('tab', { name: 'Make a real example' }).click();
+  await card.waitFor();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'trace' }]);
+  assert.equal(await page.locator('.vc-node.playing').count(), 0, 'the story has stopped');
+  assert.deepEqual(await card.getByRole('tab').allInnerTexts(), ['The story', 'A real example']);
+  // From there the story is one press back, and coming back does not ask a second time.
+  await card.getByRole('tab', { name: 'The story' }).click();
+  await play.getByText('1 / 5').waitFor();
+  await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
+  await play.getByRole('tab', { name: 'A real example' }).click();
+  await card.getByText('Making a real example').waitFor();
+  assert.equal((await sent('runAgent')).length, 1);
+  // The agent finished and wrote no example: the card says so and offers another try.
+  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'I could not run this project here.' } }), working);
+  await card.getByText("No example came out of it. Claude Code's message at the top says why.").waitFor();
+  await card.getByRole('button', { name: 'Try again' }).click();
+  assert.equal((await sent('runAgent')).length, 2);
+  await card.getByText('Making a real example').waitFor();
+  // Escape, or the cross, puts the card away; the agent carries on, and this time too it comes back with nothing.
+  await page.keyboard.press('Escape');
+  await page.locator('#ask').waitFor();
+  await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
+  await page.locator('#activity').getByText('is working').waitFor();
+  await page.evaluate((activity) => window.__push({ agentRunning: false, activity: { ...activity, running: false, reply: 'Still not.' } }), working);
+  await page.locator('#activity').getByText('Done').waitFor();
+
+  // While the agent is busy with something else, the press only says so: nothing is started behind its back.
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Update the map', model: 'sonnet', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  assert.deepEqual(await play.getByRole('tab').allInnerTexts(), ['The story', 'A real example']);
+  await play.getByRole('tab', { name: 'A real example' }).click();
+  await card.waitFor();
+  assert.match(await card.innerText(), /Claude Code is still working on another task\. An example can be made when it has finished\./);
+  assert.equal(await card.getByRole('button', { name: 'Make the example' }).isDisabled(), true);
+  assert.equal(await card.getByRole('button', { name: 'Make the example' }).getAttribute('title'), 'Claude Code is still working on the last task');
+  assert.equal((await sent('runAgent')).length, 2);
+  // Once that task is done the button is there to press.
+  await page.evaluate(() => window.__push({ agentRunning: false, activity: null }));
+  await card.getByRole('button', { name: 'Make the example' }).click();
+  assert.equal((await sent('runAgent')).length, 3);
+  await card.getByRole('button', { name: 'Close' }).click();
   // An agent that may only read is said to be so, since nothing will be run.
-  await page.evaluate((settings) => window.__push({ agentRunning: false, trace: null, settings: { ...settings, letAgentTry: 'no' } }), base.settings);
+  await page.evaluate((settings) => window.__push({ agentRunning: false, activity: null, settings: { ...settings, letAgentTry: 'no' } }), base.settings);
   await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
-  assert.match(await ask.innerText(), /Claude Code is set to read only, so it will work the example out without running anything\./);
+  assert.match(await card.innerText(), /Claude Code is set to read only, so it works the example out without running anything\./);
+  await page.close();
+
+  // An agent that works in a terminal of its own cannot be followed from here, and the card does not pretend to.
+  const inTerminal = { ...base, drift: {}, unmapped: [], settings: { ...base.settings, runAgentIn: 'terminal' } };
+  await open(inTerminal);
+  await page.waitForSelector('.vc-node');
+  await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
+  const told = page.locator('#tour.ask');
+  await told.waitFor();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'trace' }]);
+  assert.match(await told.innerText(), /Making a real example\s+Claude Code has been asked in its terminal to follow one typical case through your code\. It plays here when it is ready\./);
+  // Its terminal stays open, which the canvas counts as an agent at work: the card goes on saying what was asked.
+  await page.evaluate(() => window.__push({ agentRunning: true }));
+  await page.waitForTimeout(300);
+  assert.match(await told.innerText(), /Claude Code has been asked in its terminal/);
+  // The canvas cannot tell how it went there, so asking again stays possible.
+  await told.getByRole('button', { name: 'Ask again' }).click();
+  assert.equal((await sent('runAgent')).length, 2);
+  // Coming back to the card by its tab neither asks again nor forgets that it was asked.
+  await told.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
+  assert.match(await told.innerText(), /Claude Code has been asked in its terminal/);
+  assert.equal((await sent('runAgent')).length, 2);
+  // When the example is there it plays, terminal or not.
+  await page.evaluate((trace) => window.__push({ trace }), { ...traced(await drawPictures()), made: 5000 });
+  await page.locator('#tour.trace').waitFor();
+  await page.close();
+
+  // With a terminal already open and nothing asked, the card says what stands in the way, as the bar under the map does.
+  await open({ ...inTerminal, agentRunning: true });
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await page.locator('#tour').getByRole('tab', { name: 'A real example' }).click();
+  const shut = page.locator('#tour.ask');
+  await shut.waitFor();
+  assert.match(await shut.innerText(), /Claude Code has a terminal open and may still be working there\. An example can be made once that terminal is closed\./);
+  assert.equal(await shut.getByRole('button', { name: 'Make the example' }).isDisabled(), true);
+  assert.equal(await shut.getByRole('button', { name: 'Make the example' }).getAttribute('title'), 'Claude Code still has a terminal open');
+  assert.deepEqual(await sent('runAgent'), []);
+  await page.close();
+
+  // An agent that never shows itself at work: after a while the card stops saying that an example is being made.
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.clock.install();
+  await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
+  const quiet = page.locator('#tour.ask');
+  await quiet.getByText('Making a real example').waitFor();
+  await page.clock.fastForward(40000);
+  assert.equal(await quiet.getByRole('button', { name: 'Make the example' }).count(), 0, 'not yet');
+  await page.clock.fastForward(6000);
+  await quiet.getByRole('button', { name: 'Make the example' }).waitFor();
+  assert.match(await quiet.innerText(), /Claude Code follows one typical case through your code and plays it here\. Your code is not changed\./);
   await page.close();
 
   // With no agent to make one and no example to play, Play offers nothing but the story.

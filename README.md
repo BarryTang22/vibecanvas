@@ -11,7 +11,7 @@ the map and keeps it up to date as it works. You read it, and steer.
 
 - **Map.** One click draws a project that already has code. Open a block to see what is inside it.
 - **Play.** A walk-through of how the system works, one step at a time, in plain words.
-- **A real example.** Ask for one, and the agent runs one real case through your code. The canvas
+- **A real example.** One press, and the agent runs one typical case through your code. The canvas
   plays it on the map: what each block made of it, travelling on to the next.
 - **Ask.** Type what you want under the map. Pick a block first and your words are about that block.
 - **Sketch, plan, then build.** Draw a few boxes, let the agent turn them into a plan, and have it
@@ -95,8 +95,9 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   is in the code, and what it receives and produces. Click the background to close it.
 - **To see the code behind a block or a line:** click it, then click a sentence under **Code**.
   The file opens beside the map with that line picked out.
-- **To watch one real case go through:** click **Play**, then **A real example**. The first time,
-  the agent makes one: name a case, or leave the line empty and it picks a typical one.
+- **To watch one real case go through:** click **Play**, then **Make a real example**. The agent
+  picks a typical case, with nothing for you to type, and the example plays when it is ready,
+  usually within a minute. From then on the tab reads **A real example** and plays the one you have.
 - **To change the design:** select a block and write what should change, use **Add block**, or drag
   from the dot on a block's right edge to another block. Then click **Send to Claude Code**.
   Blocks you add by hand are a sketch: **Plan it** turns them into a plan before anything is built.
@@ -144,8 +145,7 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **What next?** While the ask bar is empty it offers up to three next steps drawn from the map:
   fix a part that failed, update a map that has fallen behind, link a map to the code when it
   never was, check what has not been tried, build a part that is only planned, show a real
-  example. One click starts it; a real example first says what will happen and lets you name
-  a case.
+  example. One click starts it.
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
@@ -161,10 +161,12 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   from where you left. It also works through blocks opened in place. It tells the story the map
   describes; it does not run your code.
 - **A real example.** Play tells what each part does. A real example shows it happening to one
-  case. Click **Play**, choose **A real example**, say which case if you care, and press **Make
-  the example**. The agent picks one typical thing your system is given (a sample photo, the first
+  case. Click **Play**, then **Make a real example**: that one press starts the agent, with
+  nothing to type. It picks one typical thing your system is given (a sample photo, the first
   row of your data), runs your own code on it, and writes down what each block gave out. It does
-  not change your code. When it has finished, the example plays by itself. Each block lights up in
+  not change your code. It is told to be quick: a block it cannot run in one short try (one that
+  needs a browser, a camera or a paid service) is worked out from reading the code and marked
+  that way. When it has finished, usually within a minute, the example plays by itself. Each block lights up in
   turn and the card shows what came out of it: a picture, a few bars, a small table or a few
   words. Press it to see it large. Where a block gave out a picture, that picture travels along
   the line into the next block. **Details** follows the example into a block.
@@ -173,7 +175,9 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   failed is lit in red with what went wrong, and a step that goes somewhere the map shows no way
   to says that too, which is often the quickest way to notice that the system does not do what
   you thought. When the code has changed since, the first card says so and offers **Make it
-  again**. One example is kept at a time; a new one replaces it.
+  again**. To see another case than the typical one, press **Follow a different case** on the
+  first card and finish the sentence it puts in the bar under the map. One example is kept at a
+  time; a new one replaces it.
 - **Everyday words.** The agent is told to write every name and explanation for someone who has
   never programmed, with an `about` line for the whole system and a `story` for each block that
   Play reads out. If a map still reads like engineering notes, **Hard to follow? Rewrite in plain
@@ -270,8 +274,8 @@ On **auto**, the default:
 
 | Task | Model |
 |---|---|
-| Update map, Check | balanced (`sonnet`) |
-| Map this project, Draw what is inside, A real example | best (`opus`) |
+| Update map, Check, A real example | balanced (`sonnet`) |
+| Map this project, Draw what is inside | best (`opus`) |
 | Plan it, Plan it first, a suggestion for Add block | the planning model: best (`opus`) unless you name another |
 | Build, or requests sent from the canvas | the fast model (`haiku`) reads the task and answers "simple" or "complex"; simple goes to balanced, complex to best |
 
@@ -281,6 +285,9 @@ Planning decides what gets built, so it goes to the strongest model you have. It
 own in the agent settings, **Planning model**. Left empty, plans are made by the best model. Name
 a stronger one there, for example `fable`, and only planning uses it; building, mapping and
 checking stay as they were.
+
+A real example is something you wait for, and the map already tells the agent where each block's
+code is, so it goes to the quicker model.
 
 Each model keeps its own conversation, and later tasks for that model carry it on. **Draw what is
 inside** is the exception: each block is drawn in a conversation of its own, so that what was read
@@ -302,7 +309,8 @@ location of each agent's program if it is not found automatically.
 Starting an agent from the canvas writes three things to your project: `.vibecanvas/AGENT_GUIDE.md`
 (with `EXAMPLE_GUIDE.md` beside it), a short section in `CLAUDE.md` and `AGENTS.md` that points the
 agent at it, and a Claude Code hook in `.claude/settings.json`. The hook runs `.vibecanvas/check-map.sh` when Claude finishes a turn and
-sends it back once if source files are newer than the map.
+sends it back once if source files are newer than the map. It keeps quiet while a real example is
+made in the background, because that task leaves the map alone.
 
 Everything else lives in `.vibecanvas/` in your project:
 
@@ -341,16 +349,17 @@ What has and has not been tried:
   the map pointed at. Every place the agent gave was found (38 on one map, 39 on the other), and
   after the change it had moved its pointer in the same turn. Larger projects, maps kept in
   layers, and Codex have not been tried with it.
-- A real example has been tried with the real agent on two small practice projects only: a photo
-  classifier of 14 code files and a website of 24. It made three examples, of seven and eight
-  steps. It marked every step as run, saved its pictures from what the project's own code gave
-  out, and changed no code; the classifier's figures are the ones the program itself prints.
-  One of the three was asked for in plain words rather than with the button, and came out the
-  same way. On the website the agent could not open a connection from inside
-  the sandbox, so it called the website's code directly and said so; it also reported two places
-  where the map and the code disagreed. Projects that need something installed or a paid
-  service, larger projects, maps kept in layers, examples worked out by reading alone, and Codex
-  have not been tried with it.
+- A real example has been tried with the real agent on three projects only: a photo classifier
+  of 14 code files, a website of 24, and VibeCanvas itself. On the quicker model it took between
+  9 and 36 seconds in six tries, and changed no code. On the classifier it ran all seven steps,
+  for the typical case and for a case that was named, and its figures are the ones the program
+  itself prints. On the other two it ran what it could reach by calling the code directly (three
+  of six steps on the website, two to four of six on VibeCanvas) and marked the rest as worked
+  out by reading: a form in a browser, an agent of its own. So for a project that lives in a
+  browser or on a screen, expect an example that is quick and only partly run. An earlier
+  version, on the strongest model and with no hurry, ran every step of the website but took more
+  than three minutes. Projects that need something installed or a paid service, larger projects,
+  maps kept in layers, examples worked out by reading alone, and Codex have not been tried with it.
 - VibeCanvas is built for projects made with a coding agent, including ones that have grown to a
   few hundred files. It can map a far larger codebase a layer at a time, but it is not tuned for
   that, and the bigger a part is, the less of it the agent can read before drawing it.
@@ -372,9 +381,10 @@ How it behaves:
   not run your code. What it does check: that every step is in a block of the map, whether the
   map shows a way from each step to the next, that each picture is an ordinary picture file
   (PNG, JPEG, GIF or WebP, up to 4 MB) inside `.vibecanvas/example/`, and whether code the example
-  passes through has changed since. An example may skip blocks that only pass the case on, so
-  only a step the map gives no way of reaching is called out, and an answer that comes straight
-  back along a connection is not. On Windows, and with **May it try what it builds** set to No,
+  passes through has changed since. An example may skip blocks that only pass the case on, and may
+  call at a block that serves one on its way (the rules a step uses), so only a step the map
+  gives no way of reaching is called out; an answer that comes straight back along a connection
+  is not. On Windows, and with **May it try what it builds** set to No,
   the agent runs nothing in the background: it is told to work the example out by reading the
   code and to mark every step as not run.
 - While a block is open in place, everything is laid out automatically and blocks cannot be

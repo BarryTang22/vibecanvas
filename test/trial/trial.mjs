@@ -68,7 +68,7 @@ const table = {
   feedback: () => [G.prompts.feedback, 'opus', 'build'],
   check: () => [G.prompts.check, 'sonnet', 'build'],
   // A real example followed through the code; the words name the case, when the user named one.
-  trace: () => [G.prompts.trace(text), 'opus', 'build'],
+  trace: () => [G.prompts.trace(text), 'sonnet', 'build'],
 };
 if (!table[task]) throw new Error(`unknown task "${task}"; one of: ${Object.keys(table).join(', ')}`);
 const [prompt, model0, reach, fresh = false] = table[task]();
@@ -90,7 +90,9 @@ if (!process.env.TRIAL_NOTRY) args.push('--settings', JSON.stringify({ sandbox: 
 // TRIAL_BUDGET: the run is stopped once it has used this much, in dollars at list prices. A limit for trials only.
 if (process.env.TRIAL_BUDGET) args.push('--max-budget-usd', process.env.TRIAL_BUDGET);
 const log = path.join(root, '..', `${path.basename(root)}.${task}.${Date.now()}.jsonl`);
-const child = spawn(process.env.CLAUDE_BIN || 'claude', args, { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+// As the extension does: a task that must leave the map alone says so to the reminder at the end of the turn.
+const env = task === 'trace' ? { ...process.env, VIBECANVAS_LEAVE_MAP: '1' } : process.env;
+const child = spawn(process.env.CLAUDE_BIN || 'claude', args, { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env });
 child.stdin.end(prompt);
 let pending = '', raw = '';
 const steps = [];

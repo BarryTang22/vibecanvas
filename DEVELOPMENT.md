@@ -60,7 +60,9 @@ The test suites use a stand-in for Claude Code. `test/trial/` holds small tools 
 canvas's tasks against the real one, outside VS Code, on any project folder. They start Claude
 Code exactly as the extension does, so they use your Claude usage. `inside` with a block id is
 **Draw what is inside**, `plan` is **Plan it**, read from the sketch saved in the project, and
-`trace` is **A real example**, with the case to follow as its words.
+`trace` is **A real example**, with the case to follow as its words. Like the extension, the tool
+starts that task with `VIBECANVAS_LEAVE_MAP=1`, which keeps the map reminder (`check-map.sh`) from
+sending the agent back to a map it was told to leave alone.
 `TRIAL_DRY=1` prints the task's words without running it, `TRIAL_NO_MCP=1` keeps your own connected
 services away from a project you downloaded, `TRIAL_FRESH=1` starts a conversation of its own
 instead of carrying on an earlier one, and `TRIAL_BUDGET=1.50` stops a run once it has used that

@@ -250,6 +250,9 @@ system does something other than the map says.
 Do not change the project's code and do not change the map. If the example shows that the map
 is wrong, say so in your closing message.
 
+The user pressed one button and is watching the clock. Aim to be done in about a minute: the
+short way below, not a study of the project.
+
 ## 1. Pick one case
 
 Take the case the user named. If they named none, take the most typical thing the system is
@@ -261,18 +264,29 @@ them, use a made-up stand-in and say so in the title.
 
 ## 2. Follow it through the real code
 
-If you can run commands, run the project's own code on that case and catch what each block
-gives out, in the order it happens. The usual way is a small script of your own that calls the
-project's functions one after another and saves what comes back. Keep that script and
-everything it writes in \`.vibecanvas/example/\`, and empty that folder of an older example
-first. Do not install anything and do not use the internet. Remove whatever your trying leaves
-behind elsewhere in the project.
+Start from the map, not from the project: \`.vibecanvas/graph.json\` names each block's
+files, and its \`proof\` points at the very lines. Read the blocks along the main flow that
+your case passes through, and nothing else.
 
-Where you could not run a block (it needs a camera, a paid service, a file that is not there),
-work out from reading the code what it would give out, and mark that step as not run. If you
-cannot run commands at all, every step is marked that way. A block's own code run with a
-stand-in around it (a made-up page in place of a browser, a direct call in place of a
-connection) counts as run; say in your closing message what you stood in for.
+If you can run commands, write one small script of your own that calls the project's
+functions one after another on that case and saves what each gives back. Run it once and go
+on to step 3. Keep the script and everything it writes in \`.vibecanvas/example/\`. When a
+script from an earlier example is there, change it for the new case, and clear out the
+pictures and results it left. Do not install anything and do not use the internet. Remove
+whatever your trying leaves behind elsewhere in the project.
+
+Call each block's code directly, handing it what it would normally be given: a direct call in
+place of a connection, the request itself in place of a running server, a made-up page in
+place of a browser. Do not start the whole program, a server or a browser to get at it. A
+block's own code with a few lines of stand-in around it counts as run; say in your closing
+message what you stood in for.
+
+Try every block on the way like this, in that one script. Where one cannot be run that way (it
+needs a camera, a paid service, a screen, a file that is not there), or your stand-in for it
+does not work at the first try, do not keep trying: work out from reading the code what it
+would give out, and mark that step as not run. An example with some steps worked out,
+delivered now, is worth more than a complete one the user gave up waiting for. If you cannot
+run commands at all, every step is marked that way.
 
 If the code fails on the way, that is a finding. Write the steps that did run, then one last
 step at the block where it failed, with what went wrong.
@@ -294,7 +308,7 @@ step at the block where it failed, with what went wrong.
 
 - \`title\`: what the case is, in a few everyday words.
 - \`steps\`: in the order things happen. One for where the case comes in, one for each block
-  that changes it, one for the final outcome: usually between four and twelve. A block that only
+  that changes it, one for the final outcome: usually between four and eight. A block that only
   passes the case on needs no step.
 - \`at\`: the id of the lowest-level block where the step happens. Follow the path the case
   really takes. When it goes somewhere the map shows no way to, keep the step as it is. The
@@ -327,6 +341,10 @@ A few everyday lines. If the case took a path the map does not show, or the code
 the way, say that first: the user sees the start of your message before the rest. Then what
 the example was, what came out at the end, and which steps you could not run and why. Say
 what you saw. Do not say what the canvas will or will not mark.
+
+If a reminder sends you back at the end because the map is older than the code, leave the map
+alone for this task. Give the same closing message about the example again, with one more
+line: the map is behind the code, and "Update map" brings it up to date.
 `;
 
 const START = '<!-- vibecanvas:start -->';
@@ -459,6 +477,8 @@ input=$(cat)
 case "$input" in
   *'"stop_hook_active":true'*|*'"stop_hook_active": true'*) exit 0 ;;  # already asked once this turn
 esac
+# A task that was told to leave the map alone, such as showing a real example, is not sent back to it.
+[ -n "$VIBECANVAS_LEAVE_MAP" ] && exit 0
 cd "\${CLAUDE_PROJECT_DIR:-.}" || exit 0
 map=.vibecanvas/graph.json
 [ -f "$map" ] || exit 0

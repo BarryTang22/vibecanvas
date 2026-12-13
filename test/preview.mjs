@@ -6,8 +6,10 @@
 // a plan) is shown in its place, as after "Plan it". PREVIEW_SKETCH=1 shows the sketch even when a plan exists.
 // The map itself may be missing: a project with nothing built yet has only the sketch or the plan.
 // A real example saved beside the map (example.json and its pictures) is there to be played:
-// PREVIEW_PLAY=example opens it, PREVIEW_PLAY=story the story; PREVIEW_STEP=4 stops at the fourth card.
+// PREVIEW_PLAY=example opens it (or, with none saved, the card that says one is being made), PREVIEW_PLAY=story
+// the story; PREVIEW_STEP=4 stops at the fourth card.
 // PREVIEW_STILL=1 holds everything that moves, so a picture on its way rests halfway along its line.
+// PREVIEW_STATE='{"agentRunning":true}' lays those fields over the state, to see a card in a state that is hard to reach.
 // PREVIEW_REPLY=<file> shows the card of a finished task with that file's text as the agent's closing message,
 // to see how a real one sits on the canvas; PREVIEW_TASK names the task ("Show a real example" when left out).
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -44,6 +46,11 @@ if (existsSync(checksFile)) state.checks = normalizeChecks(JSON.parse(readFileSy
 if (inProject) state.trace = traceOf(path.dirname(path.dirname(path.resolve(graphFile))), state.graph)?.trace ?? null;
 if (process.env.PREVIEW_REPLY) {
   state.activity = { title: process.env.PREVIEW_TASK || 'Show a real example', model: 'opus', running: false, steps: [], reply: readFileSync(process.env.PREVIEW_REPLY, 'utf8').trim(), error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 201000 };
+}
+// PREVIEW_STATE lays a few fields over the state, as JSON: {"agentRunning":true,"settings":{"runAgentIn":"terminal"}}.
+if (process.env.PREVIEW_STATE) {
+  const { settings, ...over } = JSON.parse(process.env.PREVIEW_STATE);
+  Object.assign(state, over, { settings: { ...state.settings, ...settings } });
 }
 const pendingFile = path.join(path.dirname(graphFile), 'pending.json');
 const proposalFile = path.join(path.dirname(graphFile), 'proposal.json');
@@ -90,10 +97,14 @@ if (click) {
 }
 if (process.env.PREVIEW_PLAY) {
   await page.getByRole('button', { name: '▶ Play' }).click();
-  if (process.env.PREVIEW_PLAY === 'example') await page.getByRole('tab', { name: 'A real example' }).click();
+  // With no example saved, the tab makes one: the picture then shows the card that says it is being made.
+  const making = process.env.PREVIEW_PLAY === 'example' && !state.trace;
+  if (process.env.PREVIEW_PLAY === 'example') await page.getByRole('tab', { name: making && !state.agentRunning ? 'Make a real example' : 'A real example' }).click();
   await page.waitForSelector('#tour');
-  for (let i = 1; i < (Number(process.env.PREVIEW_STEP) || 1); i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
-  if (Number(process.env.PREVIEW_STEP) <= 1) await page.getByRole('button', { name: 'Pause' }).click();
+  if (!making) {
+    for (let i = 1; i < (Number(process.env.PREVIEW_STEP) || 1); i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
+    if (Number(process.env.PREVIEW_STEP) <= 1) await page.getByRole('button', { name: 'Pause' }).click();
+  }
   // The view glides to the block of the step; the picture is taken once it has arrived.
   await page.waitForTimeout(1400);
 }

@@ -141,7 +141,9 @@ export function traceTrust(example: Trace): string {
  * between them in either direction, or a path along the arrows however many blocks it passes. A
  * case in a block is also in every block around it, and a case that reaches a block with blocks
  * inside can be in any of them. An example may leave out blocks that only pass the case on, so
- * a path counts; only somewhere the map gives no way of reaching is called a gap.
+ * a path counts. A block that serves one on the way (its connection leads into that block) counts
+ * too: the case goes to it and comes back. Only somewhere the map gives no way of reaching is
+ * called a gap.
  */
 function ways(graph: Graph): (a: string, b: string) => boolean {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -172,14 +174,17 @@ function ways(graph: Graph): (a: string, b: string) => boolean {
     if (arrived(a, b)) return true;
     // Straight back along a connection: what was asked for comes back to the block that asked.
     const from = leaves(b);
-    if (edges.some((e) => from.has(e.from) && arrived(e.to, a))) return true;
+    const served = edges.filter((e) => from.has(e.from)).map((e) => e.to);
+    /** True when a case at `at` is at the goal, or at a block the goal serves. */
+    const there = (at: string) => arrived(at, b) || served.some((to) => arrived(to, at));
+    if (served.some((to) => arrived(to, a))) return true;
     const seen = new Set<string>([a]);
     const todo = [a];
     while (todo.length) {
       const out = leaves(todo.pop()!);
       for (const e of edges) {
         if (!out.has(e.from) || seen.has(e.to)) continue;
-        if (arrived(e.to, b)) return true;
+        if (there(e.to)) return true;
         seen.add(e.to);
         todo.push(e.to);
       }

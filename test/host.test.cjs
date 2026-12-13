@@ -143,6 +143,7 @@ exports.run = async function run() {
 case "$*" in *--output-format*)
   prompt=$(cat)
   printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${log}'
+  printf 'LEAVE-MAP:%s\\n' "\${VIBECANVAS_LEAVE_MAP:-no}" >> '${log}'
   echo '{"type":"system","subtype":"init","session_id":"conv-1"}'
   echo 'not json'
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"'"$PWD"'/src/camera.py"}}]}}'
@@ -294,6 +295,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'runAgent', task: 'check' });
   await until('check finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Check that it works' && !c.snapshot().activity.running);
   assert.ok(logged().includes(`--model sonnet --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then check this system`), 'the check runs in the sandbox');
+  assert.ok(logged().includes('LEAVE-MAP:no') && !logged().includes('LEAVE-MAP:1'), 'tasks so far may be reminded to bring the map up to date');
   assert.deepStrictEqual(c.snapshot().activity.denied, [], 'a refusal inside the sandbox is not reported as unfinished work');
   assert.strictEqual(c.snapshot().checks, null);
   fs.writeFileSync(path.join(dir, 'checks.json'), JSON.stringify({
@@ -317,9 +319,11 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'runAgent', task: 'trace', text: 'a photo of the dog' });
   await until('example task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Show a real example' && !c.snapshot().activity.running);
   const traceLog = logged().slice(beforeTrace.length);
-  // Like drawing the first map it goes to the best model, and like a check it may run things, inside the sandbox.
-  assert.ok(traceLog.includes(`--model opus --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then show the user one real example passing through this system, following .vibecanvas/EXAMPLE_GUIDE.md from start to finish. Do not change any code and do not change the map.`), traceLog);
+  // The user waits for it, so it goes to the quicker model; like a check it may run things, inside the sandbox.
+  assert.ok(traceLog.includes(`--model sonnet --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then show the user one real example passing through this system, following .vibecanvas/EXAMPLE_GUIDE.md from start to finish. Do not change any code and do not change the map.`), traceLog);
   assert.ok(traceLog.includes('The example the user asked for:\na photo of the dog'), 'the case the user named is passed on');
+  // It must leave the map alone, so the reminder that runs when the agent finishes is told to keep quiet.
+  assert.ok(traceLog.includes('LEAVE-MAP:1') && !traceLog.includes('LEAVE-MAP:no'), 'the reminder about the map is kept out of an example');
   assert.ok(fs.readFileSync(path.join(dir, 'EXAMPLE_GUIDE.md'), 'utf8').startsWith('# VibeCanvas: showing a real example'), 'its instructions are written beside the guide');
   assert.ok(fs.readFileSync(path.join(dir, 'AGENT_GUIDE.md'), 'utf8').includes('.vibecanvas/EXAMPLE_GUIDE.md'), 'and the guide points to them');
   assert.strictEqual(c.snapshot().trace, null, 'no example until the agent has written one');
@@ -351,10 +355,12 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   // First an example that only passes through blocks with no code: nothing can have changed under it.
   fs.writeFileSync(path.join(dir, 'example.json'), JSON.stringify({ title: 'The door alone', steps: steps.slice(-1) }));
   await until('example shown', () => c.snapshot().trace && c.snapshot().trace.stale === false);
-  assert.deepStrictEqual(c.snapshot().trace, { title: 'The door alone', steps: [{ at: 'door', says: 'The door stays shut.', shows: { bars: [{ label: 'dog', value: 0.96, shown: '96%' }, { label: 'cat', value: 0.04, shown: '0.04' }] }, ran: true, problem: '' }], stale: false });
+  assert.deepStrictEqual(c.snapshot().trace, { title: 'The door alone', steps: [{ at: 'door', says: 'The door stays shut.', shows: { bars: [{ label: 'dog', value: 0.96, shown: '96%' }, { label: 'cat', value: 0.04, shown: '0.04' }] }, ran: true, problem: '' }], stale: false, made: Math.round(fs.statSync(path.join(dir, 'example.json')).mtimeMs) });
   fs.writeFileSync(path.join(dir, 'example.json'), JSON.stringify({ title: 'A photo of the dog', steps }));
   await until('the whole example shown', () => c.snapshot().trace && c.snapshot().trace.steps.length === 6);
   const followed = c.snapshot().trace;
+  // The canvas is told when it was written, so that one made again counts as new even if it reads the same.
+  assert.strictEqual(followed.made, Math.round(fs.statSync(path.join(dir, 'example.json')).mtimeMs));
   assert.deepStrictEqual(followed.steps.map((s) => [s.at, s.ran]), [['camera', true], ['crop', true], ['normalise', true], ['backbone', false], ['head', false], ['door', true]]);
   const pictureAt = followed.steps[0].shows.src;
   assert.ok(typeof pictureAt === 'string' && pictureAt.includes('vscode-resource') && /\/\.vibecanvas\/example\/1-photo\.png\?v(=|%3D)\d+$/.test(pictureAt), 'the picture has an address the canvas can load: ' + pictureAt);
