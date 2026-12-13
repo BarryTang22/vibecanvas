@@ -47,7 +47,10 @@ VibeCanvas is an independent project. It is not made or endorsed by Anthropic or
 
 ## Install
 
-Build it from this repository (needs Node.js 24 or later):
+In VS Code, open the **Extensions** view (the icon of four squares on the far left), search for
+**VibeCanvas** and click **Install**.
+
+Or build it from this repository (needs Node.js 24 or later):
 
 ```sh
 git clone https://github.com/BarryTang22/vibecanvas.git

@@ -3,7 +3,7 @@
   "displayName": "VibeCanvas",
   "description": "A live block diagram of the system your coding agent is building. Map an existing project, watch new blocks appear as the agent codes, and send changes back to Claude Code or Codex from the diagram.",
   "version": "0.1.0",
-  "publisher": "vibecanvas-dev",
+  "publisher": "BarryTang",
   "private": true,
   "license": "Apache-2.0",
   "repository": {
