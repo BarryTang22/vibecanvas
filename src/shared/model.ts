@@ -481,6 +481,31 @@ export const MODELS: readonly { id: string; label: string; hint: string }[] = [
 ];
 /** What a model name may look like. It becomes a command-line argument, so it must be a name and nothing else. */
 export const MODEL_NAME = /^[A-Za-z0-9][\w.:\[\]-]*$/;
+/** True when a word is one slip of the fingers away from another: two neighbouring letters changed over, one letter missing, or one too many. */
+function oneSlip(typed: string, meant: string): boolean {
+  if (typed.length === meant.length) {
+    const at = [...typed].findIndex((letter, i) => letter !== meant[i]);
+    return at >= 0 && typed[at] === meant[at + 1] && typed[at + 1] === meant[at] && typed.slice(at + 2) === meant.slice(at + 2);
+  }
+  const [short, long] = typed.length < meant.length ? [typed, meant] : [meant, typed];
+  if (long.length - short.length !== 1) return false;
+  const at = [...short].findIndex((letter, i) => letter !== long[i]);
+  return at < 0 || short.slice(at) === long.slice(at + 1);
+}
+/**
+ * A model's name as Claude Code should be given it. A family name typed with a slip in it, such
+ * as "fabel" or "Sonet", is read as that family: no model is called that, so what was meant is
+ * not in doubt, and Claude Code would only refuse it. Any other name is passed on as it is.
+ */
+export function modelName(name: string): string {
+  const typed = name.trim();
+  // Only a bare word can be a family name: a full model name has digits and dashes in it.
+  if (!/^[A-Za-z]+$/.test(typed)) return typed;
+  const word = typed.toLowerCase();
+  if (MODELS.some((m) => m.id === word)) return word;
+  const meant = MODELS.filter((m) => oneSlip(word, m.id));
+  return meant.length === 1 ? meant[0].id : typed;
+}
 /** A model's name as the canvas shows it: the family name for the ones it offers, otherwise as it was typed. */
 export function modelLabel(name: string): string {
   return MODELS.find((m) => m.id === name.toLowerCase())?.label ?? name;

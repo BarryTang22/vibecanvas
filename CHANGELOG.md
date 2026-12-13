@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- A model's family name typed with a slip in it, in the VS Code settings or in the boxes earlier
+  versions had (for example `fabel` for Fable), is now read as the family that was meant. It used
+  to be handed to Claude Code as typed, which stopped the task.
+- When Claude Code cannot use a model, the task's card says so in plain words and where to pick
+  another, in place of Claude Code's own advice to "run --model".
+
 ## 0.2.1
 
 - **Model and effort from two lists.** The Agent panel now has a **Model** list (Automatic, Fable,

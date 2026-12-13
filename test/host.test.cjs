@@ -142,6 +142,14 @@ exports.run = async function run() {
     `#!/bin/sh
 # Started with the highest effort it behaves like a Claude Code from before effort could be set.
 case "$*" in *"--effort max"*) echo "error: unknown option '--effort'" >&2; exit 1 ;; esac
+# Asked for a model that does not exist, it answers as Claude Code does: an error in place of a result, and no work.
+case "$*" in *"--model nosuchmodel"*)
+  cat > /dev/null
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"conv-x"}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"session_id":"conv-x","result":"There\\u0027s an issue with the selected model (nosuchmodel). It may not exist or you may not have access to it. Run --model to pick a different model."}'
+  echo '[claude-code:unrecognized_model] {"model":"nosuchmodel","query_source":"sdk"}' >&2
+  exit 1 ;;
+esac
 case "$*" in *--output-format*)
   prompt=$(cat)
   printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${log}'
@@ -322,6 +330,41 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'setSetting', key: 'effort', value: 'auto' });
   await until('effort left to Claude Code again', () => vscode.workspace.getConfiguration('vibecanvas').get('effort') === 'auto');
   assert.strictEqual(c.agents.effort, '');
+
+  // A family name typed with a slip in it (in the settings file, or in the boxes an earlier version
+  // had) is read as the family that was meant. A full model name is left exactly as it is.
+  const saved = vscode.workspace.getConfiguration('vibecanvas');
+  const everywhere = vscode.ConfigurationTarget.Global;
+  await saved.update('claude.bestModel', 'fabel', everywhere);
+  assert.strictEqual(c.agents.model('best'), 'fable');
+  assert.strictEqual(c.snapshot().settings.bestModel, 'fable', 'the Agent panel shows the model that will really be used');
+  await saved.update('claude.planModel', 'Sonet', everywhere);
+  assert.strictEqual(c.agents.model('plan'), 'sonnet');
+  await saved.update('claude.bestModel', 'claude-opus-5-5', everywhere);
+  assert.strictEqual(c.agents.model('best'), 'claude-opus-5-5');
+  await saved.update('claude.bestModel', undefined, everywhere);
+  await saved.update('claude.planModel', undefined, everywhere);
+  await saved.update('model', 'fabel', everywhere);
+  assert.strictEqual(c.snapshot().modelChoice, 'fable');
+  c.agents.dismiss();
+  const beforeSlip = logged();
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('map update on the model that was meant', () => c.snapshot().activity && c.snapshot().activity.title === 'Update the map' && !c.snapshot().activity.running);
+  assert.match(logged().slice(beforeSlip.length), /^BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model fable --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|/, 'Claude Code is given the name it knows');
+  assert.strictEqual(c.snapshot().activity.model, 'fable');
+  assert.strictEqual(c.snapshot().activity.error, '');
+
+  // A model Claude Code does not know, or the plan does not include: the card says so in plain words
+  // and where to change it, in place of Claude Code's own advice to "run --model".
+  await saved.update('model', 'nosuchmodel', everywhere);
+  assert.strictEqual(c.snapshot().modelChoice, 'nosuchmodel');
+  c.agents.dismiss();
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('refused model reported', () => c.snapshot().activity && c.snapshot().activity.error && !c.snapshot().activity.running);
+  assert.strictEqual(c.snapshot().activity.error, 'Claude Code cannot use the model "nosuchmodel": there may be no model of that name, or your plan may not include it. Pick another model in the Agent settings.');
+  await saved.update('model', undefined, everywhere);
+  assert.strictEqual(c.snapshot().modelChoice, 'auto');
+  c.agents.dismiss();
 
   // Check: the agent tries the system inside its sandbox, then says how each block did.
   c.agents.dismiss();

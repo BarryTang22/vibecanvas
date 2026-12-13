@@ -1720,6 +1720,15 @@ test('the model and the effort are picked from short lists, and what is set is s
   for (const name of ['opus', 'claude-opus-5-5', 'sonnet[1m]', 'us.anthropic.claude-sonnet-5-5-v1:0', 'default', 'auto']) assert.ok(M.MODEL_NAME.test(name), name);
   for (const name of ['', '--dangerously-skip-permissions', '-p', 'opus; rm -rf', 'opus sonnet', '$(id)', 'a/b', '`id`', "o'pus"]) assert.ok(!M.MODEL_NAME.test(name), name);
 
+  // A family name with a slip in it is read as that family: letters changed over, one missing, one too many, or capitals.
+  for (const [typed, meant] of [['fabel', 'fable'], ['fabl', 'fable'], ['fablee', 'fable'], ['Fable', 'fable'], ['FABEL', 'fable'], ['opsu', 'opus'], ['opu', 'opus'], ['opuss', 'opus'], ['sonet', 'sonnet'], ['sonent', 'sonnet'], ['Sonnett', 'sonnet'], ['hiaku', 'haiku'], ['haik', 'haiku'], [' opus ', 'opus']]) {
+    assert.equal(M.modelName(typed), meant, typed);
+  }
+  // Anything else is passed on as it was typed: other short names Claude Code knows, full names, and words that are not close.
+  for (const name of ['default', 'best', 'opusplan', 'sonnet[1m]', 'opus[1m]', 'claude-opus-5-5', 'claude-fable-5-2', 'fable5', 'us.anthropic.claude-sonnet-5-5-v1:0', 'auto', 'balanced', 'fast', 'gemini', 'table2', 'fab', 'sonic']) {
+    assert.equal(M.modelName(name), name, name);
+  }
+
   assert.equal(M.modelLabel('opus'), 'Opus');
   assert.equal(M.modelLabel('Haiku'), 'Haiku');
   assert.equal(M.modelLabel('claude-opus-5-5'), 'claude-opus-5-5', 'a full name is shown as it was typed');

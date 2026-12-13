@@ -70,7 +70,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.1.vsix
+code --install-extension vibecanvas-0.2.2.vsix
 ```
 
 ## Use
@@ -315,7 +315,9 @@ may try what it builds. Every choice is a list, and the button itself shows the 
 that are set. Changes are saved as your VS Code user settings, so they are your defaults in every
 project. The same settings are under **Settings → VibeCanvas**, along with the location of each
 agent's program if it is not found automatically. A model the lists do not offer can be named
-there, by its full name, for each kind of task.
+there, by its full name, for each kind of task. A family name typed there with a slip in it, such
+as `fabel`, is read as the family that was meant. If Claude Code cannot use a model, because it
+does not exist or your plan does not include it, the task's card says so and nothing is changed.
 
 ## Files
 

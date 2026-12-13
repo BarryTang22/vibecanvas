@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import { promises as fsp, constants as fsc, realpathSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { EFFORTS, MODEL_NAME } from '../shared/model.ts';
+import { EFFORTS, MODEL_NAME, modelName } from '../shared/model.ts';
 import type { Activity, AgentId, AgentInfo } from '../shared/model.ts';
 
 interface AgentSpec extends AgentInfo {
@@ -127,13 +127,21 @@ export type Reach = 'map' | 'build';
  */
 export const SANDBOX = JSON.stringify({ sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false } });
 
-/** Why Claude Code stopped, in words the user can act on where its own message would not help them. */
-function explain(stderr: string): string {
+/**
+ * Why Claude Code stopped, in words the user can act on, for the cases where its own message
+ * would not help them. Null when what it said is best shown as it is.
+ */
+function explain(said: string): string | null {
   // A Claude Code from before effort could be set refuses the option outright.
-  if (/unknown option '?--effort/.test(stderr)) {
+  if (/unknown option '?--effort/.test(said)) {
     return 'This version of Claude Code has no effort setting. Update Claude Code, or set Effort back to Default in the Agent settings.';
   }
-  return clip(stderr.trim(), 400);
+  // A model it does not know, or one the user's plan does not include. Its own advice is to "run --model".
+  const refused = /issue with the selected model \(([^)]{1,80})\)/.exec(said);
+  if (refused) {
+    return `Claude Code cannot use the model "${refused[1]}": there may be no model of that name, or your plan may not include it. Pick another model in the Agent settings.`;
+  }
+  return null;
 }
 
 export class AgentRunner implements vscode.Disposable {
@@ -230,7 +238,7 @@ export class AgentRunner implements vscode.Disposable {
         }
       } else if (e.type === 'result') {
         activity.reply = typeof e.result === 'string' ? e.result : '';
-        if (e.is_error) activity.error = activity.reply || 'The agent stopped with an error.';
+        if (e.is_error) activity.error = explain(activity.reply) ?? (activity.reply || 'The agent stopped with an error.');
         const denied = Array.isArray(e.permission_denials) ? e.permission_denials : [];
         // In the sandbox a refused command is routine: the agent tries its work another way, so it is not reported as unfinished.
         activity.denied = sandboxed ? [] : denied.map((d: Record<string, any>) =>
@@ -264,7 +272,7 @@ export class AgentRunner implements vscode.Disposable {
     child.on('error', (err) => finish(`Could not start Claude Code: ${err.message}`));
     // 'exit' rather than 'close': a helper process the agent left behind can hold the output open.
     child.on('exit', (code, signal) =>
-      setTimeout(() => finish(signal ? 'Stopped.' : code ? explain(stderr) || `Claude Code exited with code ${code}.` : ''), 50)
+      setTimeout(() => finish(signal ? 'Stopped.' : code ? explain(stderr) ?? (clip(stderr.trim(), 400) || `Claude Code exited with code ${code}.`) : ''), 50)
     );
     this.changed();
     return true;
@@ -328,13 +336,13 @@ export class AgentRunner implements vscode.Disposable {
     const fallback = { best: 'opus', balanced: 'sonnet', fast: 'haiku' }[tier];
     const value = vscode.workspace.getConfiguration('vibecanvas').get<string>(`claude.${tier}Model`, fallback).trim();
     // The value becomes a command-line argument, so it must look like a model name and nothing else.
-    return MODEL_NAME.test(value) ? value : '';
+    return MODEL_NAME.test(value) ? modelName(value) : '';
   }
 
   /** The model the user has named for planning, or empty when planning is left to the best model. */
   get planModel(): string {
     const value = vscode.workspace.getConfiguration('vibecanvas').get<string>('claude.planModel', '').trim();
-    return MODEL_NAME.test(value) ? value : '';
+    return MODEL_NAME.test(value) ? modelName(value) : '';
   }
 
   /**
@@ -346,7 +354,7 @@ export class AgentRunner implements vscode.Disposable {
     if (value === 'default') return '';
     // Before models could be picked by name, the choice was one of three levels; a setting saved then still holds.
     if (value === 'best' || value === 'balanced' || value === 'fast') return this.model(value);
-    return value && value !== 'auto' && MODEL_NAME.test(value) ? value : null;
+    return value && value !== 'auto' && MODEL_NAME.test(value) ? modelName(value) : null;
   }
 
   /** The effort to start a Claude Code session with; empty leaves it as Claude Code itself is set. */
