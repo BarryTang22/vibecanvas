@@ -1,8 +1,8 @@
 # VibeCanvas
 
-See the system your coding agent is building as a picture you can read: blocks and arrows in
-everyday words, with the main path in one straight row. Check the design without opening every
-file, and ask for changes by pointing at the picture.
+**For people who do not program.** See the system your coding agent is building as a picture you
+can read: blocks and arrows in everyday words, with the main path in one straight row. Check the
+design without opening every file, and ask for changes by pointing at the picture.
 
 ![The map of a small website: the main path in one row, the helpers below it](docs/pictures/map.png)
 
@@ -57,7 +57,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.1.0.vsix
+code --install-extension vibecanvas-0.1.1.vsix
 ```
 
 ## Use

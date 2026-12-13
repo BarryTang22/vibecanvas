@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- The description now says first who VibeCanvas is for: people who do not program. Nothing about
+  how it works has changed.
+
 ## 0.1.0
 
 First public version.
