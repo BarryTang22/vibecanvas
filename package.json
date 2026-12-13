@@ -1,0 +1,271 @@
+{
+  "name": "vibecanvas",
+  "displayName": "VibeCanvas",
+  "description": "A live block diagram of the system your coding agent is building. Map an existing project, watch new blocks appear as the agent codes, and send changes back to Claude Code or Codex from the diagram.",
+  "version": "0.1.0",
+  "publisher": "vibecanvas-dev",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BarryTang22/vibecanvas.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BarryTang22/vibecanvas/issues"
+  },
+  "homepage": "https://github.com/BarryTang22/vibecanvas#readme",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "vibe coding",
+    "architecture",
+    "diagram",
+    "block diagram",
+    "code map",
+    "claude code",
+    "codex",
+    "ai agent"
+  ],
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#17202e",
+    "theme": "dark"
+  },
+  "preview": true,
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "VibeCanvas starts a coding agent in the project folder, so it only works in folders you trust."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "VibeCanvas works on a project folder on this computer."
+    }
+  },
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:vibecanvas.canvas"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "vibecanvas.open",
+        "title": "Open Canvas",
+        "category": "VibeCanvas",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
+        "command": "vibecanvas.setupAgent",
+        "title": "Set Up Agent Instructions",
+        "category": "VibeCanvas"
+      },
+      {
+        "command": "vibecanvas.createExample",
+        "title": "Create Example Map",
+        "category": "VibeCanvas"
+      },
+      {
+        "command": "vibecanvas.mapProject",
+        "title": "Map This Project with an Agent",
+        "category": "VibeCanvas"
+      },
+      {
+        "command": "vibecanvas.share",
+        "title": "Share the Map as a Web Page",
+        "category": "VibeCanvas"
+      },
+      {
+        "command": "vibecanvas.agentSettings",
+        "title": "Agent Settings",
+        "category": "VibeCanvas"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "vibecanvas.open",
+          "group": "navigation",
+          "when": "vibecanvas.hasGraph && activeWebviewPanelId != 'vibecanvas.canvas'"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vibecanvas",
+          "title": "VibeCanvas",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "vibecanvas": [
+        {
+          "id": "vibecanvas.home",
+          "name": "Canvas"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "vibecanvas.home",
+        "contents": "Open a project folder to see it as a block diagram.\n[Open Folder](command:vscode.openFolder)",
+        "when": "workspaceFolderCount == 0"
+      },
+      {
+        "view": "vibecanvas.home",
+        "contents": "The canvas shows this project as blocks you can open, check against the code and change.\n[Open Canvas](command:vibecanvas.open)\n[Map This Project](command:vibecanvas.mapProject)\nMapping has Claude Code or Codex read the code and draw the map without changing your code.\n[Agent Settings](command:vibecanvas.agentSettings)\nUsing the canvas:\n• Type what you want in the bar at the bottom of the canvas. Select a block first to make it about that block.\n• Add block: say what the new part should do. The agent shows where it would fit, and builds it only when you agree.\n• After the agent changes code, the changed blocks are marked, and Undo puts everything back.\n• Press Play to watch how the system works, one step at a time.\n• Point at a block to see what it does and bring out its connections.\n• Click a block for its details. The file list shows where its code is. A block that looks like a stack opens in place to show the blocks inside it.\n• Click a file in the file list: its code opens beside the map, and the map goes to the block it belongs to.\n• In a large project the main parts are drawn first. A block with a dashed edge has more inside: click it, then Draw what is inside.\n• The two buttons on an opened block close it, or fill the canvas with it.\n• Drag from the dot on a block's right edge to another block to ask for a connection.\n• Drag a block to move it. Tidy puts everything back in order.\n• Scroll to move around. Hold Ctrl or pinch to zoom.",
+        "when": "workspaceFolderCount > 0"
+      }
+    ],
+    "configuration": {
+      "title": "VibeCanvas",
+      "properties": {
+        "vibecanvas.agent": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "claude",
+            "codex"
+          ],
+          "default": "auto",
+          "order": 0,
+          "enumDescriptions": [
+            "Use Claude Code if it is installed, otherwise Codex.",
+            "Claude Code",
+            "Codex"
+          ],
+          "description": "Which coding agent the canvas gives tasks to."
+        },
+        "vibecanvas.runAgentIn": {
+          "type": "string",
+          "enum": [
+            "background",
+            "terminal"
+          ],
+          "default": "background",
+          "enumDescriptions": [
+            "Claude Code works in the background and the canvas shows its progress. It can edit files in the project, and try what it builds if that is allowed below.",
+            "Claude Code runs in a VS Code terminal and asks for each permission there."
+          ],
+          "description": "Where Claude Code runs when the canvas gives it a task. Codex always runs in a terminal.",
+          "order": 1
+        },
+        "vibecanvas.letAgentTry": {
+          "type": "string",
+          "enum": [
+            "yes",
+            "no"
+          ],
+          "default": "yes",
+          "enumDescriptions": [
+            "Claude Code may run the project's own programs to try what it builds and to check that it works. They run inside Claude Code's sandbox: shut inside the project folder, with no internet. Not available on Windows.",
+            "Claude Code only reads and writes files in the background. What it builds stays untried until you continue in a terminal."
+          ],
+          "description": "Whether Claude Code may try what it builds when it works in the background.",
+          "order": 2
+        },
+        "vibecanvas.model": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "best",
+            "balanced",
+            "fast"
+          ],
+          "default": "auto",
+          "order": 2,
+          "enumDescriptions": [
+            "Simple tasks and map updates go to the balanced model, complex tasks to the best one, and planning to the planning model.",
+            "Every task goes to the best model.",
+            "Every task goes to the balanced model.",
+            "Every task goes to the fast model."
+          ],
+          "description": "How Claude Code tasks are matched to models."
+        },
+        "vibecanvas.claude.bestModel": {
+          "type": "string",
+          "default": "opus",
+          "description": "Claude Code model for complex tasks, for the first map of a project and for drawing the inside of a block. Clear it to use your own Claude Code default.",
+          "order": 3
+        },
+        "vibecanvas.claude.planModel": {
+          "type": "string",
+          "default": "",
+          "description": "Claude Code model for planning: turning a sketch or a wish into a plan you can see before anything is built. Leave empty to use the best model. Name a stronger one here, for example fable, and only planning uses it.",
+          "order": 4
+        },
+        "vibecanvas.claude.balancedModel": {
+          "type": "string",
+          "default": "sonnet",
+          "description": "Claude Code model for simple tasks and for keeping the map up to date.",
+          "order": 5
+        },
+        "vibecanvas.claude.fastModel": {
+          "type": "string",
+          "default": "haiku",
+          "description": "Claude Code model that sizes up each task before it is assigned. Also used for every task when the canvas is set to Fast.",
+          "order": 6
+        },
+        "vibecanvas.claudePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Full path to the Claude Code program (claude). Leave empty to find it automatically.",
+          "order": 7
+        },
+        "vibecanvas.codexPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Full path to the Codex program (codex). Leave empty to find it automatically.",
+          "order": 8
+        },
+        "vibecanvas.showInFileList": {
+          "type": "boolean",
+          "default": true,
+          "description": "When you click or open a block on the canvas, show the folder that holds its code in VS Code's file list.",
+          "order": 9
+        },
+        "vibecanvas.followOpenedFile": {
+          "type": "boolean",
+          "default": true,
+          "description": "When you open a file, take the canvas to the block that file belongs to, and open the code beside the canvas instead of on top of it.",
+          "order": 10
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && node --test test/model.test.ts",
+    "test:ui": "npm run build && node --test test/ui.test.mjs",
+    "test:host": "npm run build && test/run-host.sh",
+    "notices": "node scripts/notices.mjs",
+    "check:release": "node scripts/release-check.mjs",
+    "package": "npm run build && npm run notices && npm run check:release && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/vscode": "1.85",
+    "@vscode/vsce": "^4.1.1",
+    "@xyflow/react": "^13.1.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2"
+  },
+  "type": "module"
+}

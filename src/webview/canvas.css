@@ -1,0 +1,803 @@
+:root {
+  --bg: var(--vscode-editor-background, #1e1e1e);
+  --fg: var(--vscode-editor-foreground, #d4d4d4);
+  --muted: var(--vscode-descriptionForeground, #9d9d9d);
+  --card: var(--vscode-editorWidget-background, #252526);
+  --line: var(--vscode-editorWidget-border, #454545);
+  --panel: var(--vscode-sideBar-background, #212121);
+  --accent: var(--vscode-focusBorder, #3794ff);
+  --link: var(--vscode-textLink-foreground, #3794ff);
+  --built: var(--vscode-testing-iconPassed, #73c991);
+  --warn: var(--vscode-editorWarning-foreground, #cca700);
+  --danger: var(--vscode-editorError-foreground, #f14c4c);
+  --btn-bg: var(--vscode-button-background, #0e639c);
+  --btn-fg: var(--vscode-button-foreground, #ffffff);
+  --btn2-bg: var(--vscode-button-secondaryBackground, #3a3d41);
+  --btn2-fg: var(--vscode-button-secondaryForeground, #ffffff);
+  --input-bg: var(--vscode-input-background, #313131);
+  --input-fg: var(--vscode-input-foreground, #cccccc);
+  --input-line: var(--vscode-input-border, #3c3c3c);
+  --wire: var(--vscode-editorLineNumber-foreground, #858585);
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--vscode-font-family, -apple-system, "Segoe UI", sans-serif);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#app {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100vh;
+}
+#app.no-side { grid-template-columns: minmax(0, 1fr); }
+
+/* The panel's own buttons. React Flow's controls keep their own look. */
+:where(#bar, #side, #empty, #popover, #activity, #ask, #tour, #proposal, #sketch) :is(button, select) {
+  font: inherit;
+  color: var(--btn2-fg);
+  background: var(--btn2-bg);
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+:where(#bar, #side, #empty, #popover, #activity, #ask, #tour, #proposal, #sketch) button:hover:not(:disabled) { filter: brightness(1.15); }
+#app button:disabled { opacity: 0.5; cursor: default; }
+#app button.primary { background: var(--btn-bg); color: var(--btn-fg); }
+#app button.link { background: none; color: var(--link); padding: 0; border: 0; text-align: left; }
+#app button.link:hover { text-decoration: underline; filter: none; }
+button:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ---- top bar ---- */
+
+/* When the pane is too narrow for everything on one line, the name of the place keeps a line of
+   its own and the buttons go below it, instead of the name being squeezed away. */
+#bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  min-height: 36px;
+}
+#crumbs { display: flex; align-items: center; gap: 6px; flex: 1 1 240px; min-width: min(240px, 100%); flex-wrap: wrap; }
+#crumbs .crumb { display: flex; gap: 6px; }
+#crumbs .sep { color: var(--muted); }
+#crumbs .here { font-weight: 600; }
+#flags, #tools { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.flag {
+  background: none;
+  border: 1px solid var(--warn);
+  color: var(--fg);
+  border-radius: 10px;
+  padding: 1px 9px;
+  font-size: 12px;
+}
+
+#banner {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+}
+
+#popover {
+  position: absolute;
+  top: 40px;
+  right: 310px;
+  z-index: 20;
+  width: 340px;
+  max-height: 50vh;
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 10px 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+#popover h3 { margin: 0 0 4px; font-size: 13px; }
+#popover p { margin: 0 0 8px; color: var(--muted); }
+#popover ul { margin: 0; padding-left: 16px; }
+#popover li { margin: 2px 0; overflow-wrap: anywhere; }
+
+/* ---- canvas ---- */
+
+#stage { grid-column: 1; grid-row: 3; position: relative; overflow: hidden; }
+.vc-defs { position: absolute; width: 0; height: 0; }
+
+.react-flow {
+  --xy-background-color: var(--bg);
+  --xy-background-pattern-color: color-mix(in srgb, var(--fg) 22%, transparent);
+  --xy-controls-button-background-color: var(--btn2-bg);
+  --xy-controls-button-background-color-hover: var(--btn2-bg);
+  --xy-controls-button-color: var(--btn2-fg);
+  --xy-controls-button-color-hover: var(--btn2-fg);
+  --xy-controls-button-border-color: var(--line);
+  --xy-attribution-background-color: transparent;
+  --xy-connectionline-stroke: var(--accent);
+  --xy-node-boxshadow-selected: none;
+}
+.react-flow__attribution { left: auto; right: 44px; opacity: 0.6; }
+.react-flow__attribution a { color: var(--muted); }
+/* The node's look comes from .vc-node; React Flow's own wrapper stays invisible. */
+.react-flow__node { padding: 0; border: 0; background: none; border-radius: 12px; font-size: inherit; color: inherit; }
+.react-flow__node:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.react-flow__connection-path { stroke-dasharray: 6 4; stroke-width: 1.5; }
+
+/* Each kind of block has its own hue, used for its icon. */
+.vc-node, .vc-frame { --hue: #8a94a6; }
+.vc-node.kind-input, .vc-frame.kind-input { --hue: #2bb3a3; }
+.vc-node.kind-output, .vc-frame.kind-output { --hue: #e08a3c; }
+.vc-node.kind-process, .vc-frame.kind-process { --hue: #5b9bf0; }
+.vc-node.kind-model, .vc-frame.kind-model { --hue: #a78bfa; }
+.vc-node.kind-store, .vc-frame.kind-store { --hue: #d4a72c; }
+.vc-node.kind-service, .vc-frame.kind-service { --hue: #6f8cf5; }
+.vc-node.kind-ui, .vc-frame.kind-ui { --hue: #e879b0; }
+
+/* A block says what it is with an icon and a name. The words behind it appear when it is pointed at. */
+.vc-node {
+  position: relative;
+  width: 208px;
+  height: 72px;
+  padding: 0 14px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition: opacity 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+.vc-node:hover { border-color: color-mix(in srgb, var(--fg) 45%, var(--line)); }
+/* A block with blocks inside looks like a stack. */
+.vc-node.has-inside { box-shadow: 5px 5px 0 -1px var(--card), 5px 5px 0 0 var(--line), 0 1px 3px rgba(0, 0, 0, 0.22); }
+.vc-node.status-building { border-color: color-mix(in srgb, var(--accent) 75%, var(--line)); }
+.vc-node.status-planned { border-style: dashed; background: color-mix(in srgb, var(--card) 45%, var(--bg)); box-shadow: none; }
+.vc-node.status-planned .node-icon, .vc-node.status-planned .node-label { opacity: 0.7; }
+.vc-node.requested { border-style: dashed; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); box-shadow: none; }
+.vc-node.removing { border-color: var(--danger); border-style: dotted; opacity: 0.6; }
+.vc-node.removing .node-label { text-decoration: line-through; }
+.vc-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.vc-node.dim, .vc-stub.dim { opacity: 0.4; }
+.vc-node.fresh { animation: fresh 1.2s ease-in-out 4; }
+@keyframes fresh {
+  0%, 100% { outline: 0 solid transparent; }
+  50% { outline: 5px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vc-node, .react-flow__edge-path.vc-wire, .vc-wire-label { transition: none; }
+  .vc-node.fresh { animation: none; outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+  .vc-node.status-building .node-status { animation: none; }
+}
+
+.node-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  padding: 9px;
+  border-radius: 10px;
+  fill: none;
+  stroke: var(--hue);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  background: color-mix(in srgb, var(--hue) 17%, transparent);
+}
+.node-label {
+  flex: 1;
+  min-width: 0;
+  padding-right: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+/* Status is a dot in the corner: green built, blue and pulsing while building, hollow when planned. */
+.node-status, #legend .dot { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--muted); flex: none; }
+.node-status { position: absolute; top: 9px; right: 10px; }
+.status-built .node-status, #legend .dot.built { background: var(--built); border-color: var(--built); }
+.status-building .node-status, #legend .dot.building { background: var(--accent); border-color: var(--accent); }
+.status-building .node-status { animation: vc-pulse 1.2s ease-in-out infinite; }
+.requested .node-status { display: none; }
+.node-badges { position: absolute; right: 8px; bottom: 6px; display: flex; gap: 4px; font-size: 10.5px; line-height: 15px; font-weight: 600; }
+.node-badges span { display: flex; align-items: center; gap: 3px; min-width: 16px; justify-content: center; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, currentColor 15%, transparent); }
+.node-badges svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; }
+.node-badges .inside, .vc-tip .inside { color: var(--link); }
+.node-badges .alert, .vc-tip .alert { color: var(--warn); }
+.node-badges .asks, .vc-tip .asks { color: var(--accent); }
+
+/* The card that appears under a block when it is pointed at. */
+.vc-tip {
+  width: 260px;
+  padding: 8px 10px;
+  background: var(--vscode-editorHoverWidget-background, var(--card));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--line));
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+  animation: vc-tip-in 0.12s ease-out 0.3s both;
+}
+@keyframes vc-tip-in { from { opacity: 0; } to { opacity: 1; } }
+.vc-tip .tip-meta { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.vc-tip .tip-summary { margin-top: 3px; }
+.vc-tip .tip-notes { margin: 6px 0 0; padding: 0; list-style: none; font-size: 11.5px; }
+
+/* A block opened in place: a frame around the blocks inside it, with its name on top. */
+.vc-frame {
+  width: 100%;
+  height: 100%;
+  border: 1.5px solid color-mix(in srgb, var(--hue) 55%, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--hue) 6%, transparent);
+}
+.vc-frame.status-planned { border-style: dashed; }
+.vc-frame.selected { border-color: var(--accent); box-shadow: 0 0 0 1.5px var(--accent); }
+.frame-head {
+  height: 40px;
+  padding: 0 8px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: all;
+  cursor: pointer;
+}
+.frame-head .node-icon { width: 24px; height: 24px; padding: 5px; border-radius: 7px; }
+.frame-label { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-head .node-status { position: static; margin-right: auto; }
+.frame-head button {
+  width: 22px;
+  height: 22px;
+  padding: 5px;
+  display: flex;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.frame-head button:hover { background: color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); }
+.frame-head button svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The dot a connection is dragged from. */
+.react-flow__handle.vc-port {
+  width: 14px;
+  height: 14px;
+  right: -8px;
+  border-radius: 50%;
+  background: var(--card);
+  border: 2px solid var(--wire);
+  cursor: crosshair;
+  opacity: 0;
+}
+.vc-node:hover .vc-port, .vc-node.selected .vc-port, .vc-node.sketched .vc-port { opacity: 1; }
+.react-flow__handle.vc-port:hover { border-color: var(--accent); }
+/* The drop target covers the whole block, but only while a connection is being dragged. */
+.react-flow__handle.vc-drop {
+  inset: 0;
+  width: auto;
+  height: auto;
+  transform: none;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  pointer-events: none;
+  opacity: 0;
+}
+/* Above the block's own icon and name: on a block that is not built yet those are faded, which would otherwise put them on top. */
+.react-flow__handle.vc-drop.active { pointer-events: all; opacity: 1; z-index: 3; }
+.react-flow__handle.vc-drop.active:hover { box-shadow: 0 0 0 2px var(--accent); }
+.react-flow__handle.vc-hidden-handle { opacity: 0; pointer-events: none; }
+
+/* Something outside the level being shown. */
+.vc-stub {
+  width: 150px;
+  height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px dashed color-mix(in srgb, var(--wire) 80%, transparent);
+  border-radius: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--bg);
+  transition: opacity 0.12s;
+}
+.vc-stub::before { content: '↗'; opacity: 0.7; }
+.vc-stub span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-stub.selected { border-style: solid; border-color: var(--accent); color: var(--fg); }
+
+/* The main flow is drawn bold and in colour; supporting connections are thin and quiet. */
+.react-flow { --flow: #4f9cf5; }
+.react-flow__edge-path.vc-wire {
+  stroke-linecap: round;
+  transition: opacity 0.12s, stroke 0.12s, stroke-width 0.12s;
+}
+.react-flow__edge-path.vc-wire.main { stroke: var(--flow); stroke-width: 2.4; }
+.react-flow__edge-path.vc-wire.support { stroke: color-mix(in srgb, var(--wire) 70%, transparent); stroke-width: 1.2; stroke-dasharray: 1 5; }
+.react-flow__edge-path.vc-wire.requested { stroke: var(--accent); stroke-width: 1.6; stroke-dasharray: 6 4; }
+.react-flow__edge-path.vc-wire.removing { stroke: var(--danger); stroke-width: 1.6; stroke-dasharray: 2 4; }
+.react-flow__edge-path.vc-wire.hot { stroke: var(--fg); stroke-dasharray: none; }
+.react-flow__edge-path.vc-wire.main.hot { stroke-width: 3; }
+.react-flow__edge-path.vc-wire.support.hot { stroke-width: 1.8; }
+.react-flow__edge-path.vc-wire.dim { opacity: 0.16; }
+/* Side links to things outside the level stay out of the picture until a block they belong to is pointed at. */
+.react-flow__edge-path.vc-wire.aside { opacity: 0; }
+.vc-stub.aside { opacity: 0; pointer-events: none; }
+.react-flow__edge-path.vc-wire.selected { stroke: var(--fg); stroke-width: 3; stroke-dasharray: none; opacity: 1; }
+.vc-wire-label {
+  position: absolute;
+  pointer-events: all;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 1px 8px 2px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 9px;
+  white-space: nowrap;
+  font-family: inherit;
+  cursor: pointer;
+  transition: opacity 0.12s, border-color 0.12s;
+}
+.vc-wire-label:hover, .vc-wire-label.hot { border-color: var(--fg); z-index: 2; }
+.vc-wire-label.dim { opacity: 0.2; }
+/* A label that appeared because its line is pointed at must not take the pointer away from the line. */
+.vc-wire-label.passive { pointer-events: none; }
+.vc-wire-label.selected { border-color: var(--fg); opacity: 1; z-index: 3; }
+
+#legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 5;
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+#legend span { display: flex; align-items: center; gap: 5px; }
+#legend .dot { display: inline-block; }
+#legend .line { display: inline-block; width: 22px; height: 0; border-top: 2.4px solid var(--flow, #4f9cf5); }
+#legend .line.support { border-top: 1.4px dotted var(--wire); }
+#app button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 35%, var(--btn2-bg)); }
+.swatch { display: inline-block; width: 18px; height: 11px; border: 1.5px solid var(--line); border-left-width: 4px; border-radius: 2px; }
+.swatch.requested { border-style: dashed; border-color: var(--accent); border-left-width: 1.5px; }
+
+#empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+#empty h2 { margin: 0; font-size: 18px; font-weight: 600; }
+#empty p { margin: 0; max-width: 440px; color: var(--muted); }
+#empty .row { display: flex; gap: 8px; margin-top: 6px; }
+#app #empty button { padding: 5px 14px; }
+
+/* ---- side panel ---- */
+
+#side {
+  grid-column: 2;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+#details { flex: 1; overflow: auto; padding: 12px; min-height: 0; }
+#changes { border-top: 1px solid var(--line); padding: 12px; max-height: 55%; overflow: auto; }
+
+#side h2 { margin: 0 0 2px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+#side h3 {
+  margin: 14px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+#changes h3:first-child { margin-top: 0; }
+#side p { margin: 4px 0; }
+#side .meta, #side .hint { color: var(--muted); font-size: 12px; }
+#side ul { list-style: none; margin: 0; padding: 0; }
+#side li { margin: 3px 0; overflow-wrap: anywhere; }
+#side .file-note { color: var(--warn); font-size: 11px; margin-left: 6px; }
+#side p.file-note { margin-left: 0; }
+#side .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+#app #side button.danger { color: var(--danger); background: none; border-color: var(--line); }
+
+textarea, input[type="text"] {
+  width: 100%;
+  font: inherit;
+  color: var(--input-fg);
+  background: var(--input-bg);
+  border: 1px solid var(--input-line);
+  border-radius: 3px;
+  padding: 5px 7px;
+}
+textarea { min-height: 62px; resize: vertical; display: block; }
+label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted); }
+
+.request {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 5px 7px;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+}
+.request .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.request .quote { color: var(--muted); display: block; white-space: pre-wrap; }
+.request.sent { opacity: 0.75; border-style: dashed; }
+#app .request button { padding: 0 6px; background: none; color: var(--muted); }
+
+/* Agent actions on the empty canvas */
+#empty .build { width: min(440px, 100%); display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+#empty .build .row { margin-top: 0; justify-content: center; }
+#empty p.small { font-size: 11.5px; max-width: 460px; margin-top: 8px; }
+#app #empty button.link { padding: 0; }
+#bar select { max-width: 150px; }
+
+/* ---- agent activity ---- */
+#activity {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--vscode-editorWidget-background, #252526);
+  border: 1px solid var(--vscode-editorWidget-border, #454545);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+#activity .head { display: flex; align-items: center; gap: 8px; }
+#activity .title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#activity .task { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#activity .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--built); }
+#activity.running .dot { background: var(--accent); animation: vc-pulse 1.2s ease-in-out infinite; }
+#activity.failed .dot { background: var(--vscode-errorForeground, #f48771); }
+@keyframes vc-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { #activity.running .dot { animation: none; } }
+#activity p { margin: 0; }
+#activity .now { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#activity .problem { color: var(--vscode-errorForeground, #f48771); white-space: pre-wrap; }
+#activity .reply { white-space: pre-wrap; overflow-wrap: anywhere; }
+#activity .reply.clipped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+#activity .denied ul, #activity .steps { margin: 4px 0 0; padding-left: 20px; color: var(--muted); }
+#activity code { font-family: var(--vscode-editor-font-family, monospace); font-size: 0.92em; overflow-wrap: anywhere; }
+#activity .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#activity .foot:empty { display: none; }
+
+/* ---- agent settings ---- */
+#popover.settings { right: 12px; width: 330px; max-height: calc(100vh - 60px); }
+#popover.settings select, #popover.settings input { width: 100%; box-sizing: border-box; }
+#popover.settings select { padding: 4px 6px; }
+#popover.settings .note { margin: 10px 0 0; }
+#popover.settings .actions { margin-top: 12px; }
+
+/* ---- ask bar: the one place to say what you want ---- */
+
+#ask {
+  position: absolute;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(560px, calc(100% - 120px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+#ask:focus-within { border-color: var(--accent); }
+#ask textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  line-height: 20px;
+  min-height: 20px;
+  max-height: 100px;
+  padding: 0;
+  field-sizing: content;
+}
+#ask .about, #ask .waiting {
+  flex: none;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 8px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+#ask .waiting { color: var(--muted); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+#proposal .waiting { flex: none; padding: 2px 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; color: var(--muted); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+#ask button { flex: none; width: 28px; height: 28px; padding: 7px; border-radius: 8px; display: flex; }
+#ask button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- what the last task changed ---- */
+
+.vc-node.touched { box-shadow: 0 0 0 2px color-mix(in srgb, var(--built) 70%, transparent), 0 2px 8px rgba(0, 0, 0, 0.25); }
+.node-badges .touched { color: var(--built); }
+#legend .swatch.touched { border: 2px solid color-mix(in srgb, var(--built) 70%, transparent); border-radius: 3px; }
+#activity .changed { display: flex; align-items: center; gap: 10px; margin: 8px 0 0; }
+#activity .changed button { margin-left: auto; flex: none; }
+
+/* ---- find a block ---- */
+
+#find { position: relative; }
+#find input { width: 124px; padding: 2px 8px; }
+#find ul {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  width: 230px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+#app #find li button { width: 100%; text-align: left; background: none; color: var(--fg); border: 0; padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font: inherit; border-radius: 4px; }
+#app #find li button:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); }
+#find li.none { padding: 4px 8px; color: var(--muted); }
+
+/* ---- walk-through ---- */
+
+.vc-node.playing, .vc-stub.playing { box-shadow: 0 0 0 3px var(--accent), 0 0 34px 4px color-mix(in srgb, var(--accent) 60%, transparent); }
+.vc-node.dim, .vc-stub.dim { transition: opacity 0.4s; }
+.react-flow__edge-path.vc-wire.flowing { stroke: var(--accent); stroke-width: 3px; stroke-dasharray: none; opacity: 1; }
+.vc-dot { fill: #fff; stroke: var(--accent); stroke-width: 3px; offset-rotate: 0deg; animation: vc-travel 1.1s ease-in-out both; filter: drop-shadow(0 0 6px var(--accent)); }
+@keyframes vc-travel {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vc-dot { animation: none; offset-distance: 100%; }
+}
+#tour {
+  position: absolute;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(720px, calc(100% - 120px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+#tour .count { flex: none; font-size: 11.5px; color: var(--accent); font-variant-numeric: tabular-nums; }
+#tour .words { flex: 1; min-width: 0; }
+#tour .words strong { display: block; font-size: 14px; }
+#tour .words span { display: block; color: var(--muted); font-size: 12px; }
+#tour .words p { margin: 3px 0 4px; line-height: 1.45; }
+#app #tour .words button.link { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+#side .story { color: var(--muted); }
+#tour .words .arrives { color: var(--accent); }
+#tour .buttons { flex: none; display: flex; gap: 4px; }
+
+/* ---- the agent's suggestion for something new ---- */
+
+#proposal, #sketch {
+  position: absolute;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(720px, calc(100% - 120px));
+  padding: 12px 14px;
+  border: 1px dashed var(--accent);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+#proposal .words strong, #sketch .words strong { display: block; font-size: 14px; }
+#proposal .words p { margin: 3px 0 4px; line-height: 1.45; }
+/* Three lines of the agent's account at most, until "More" is pressed: the bar must not cover the map. */
+#proposal .words p.brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+#app #proposal .words button.link { display: block; margin: -2px 0 4px; font-size: 12px; }
+#proposal .words span, #sketch .words span { color: var(--muted); font-size: 12px; }
+#proposal .row, #sketch .row { display: flex; gap: 6px; margin-top: 10px; align-items: center; }
+#proposal .row input, #sketch .row input { flex: 1; min-width: 0; }
+/* The plan's main path stands out from its other lines, as it will once it is built. */
+.react-flow__edge-path.vc-wire.requested.main { stroke-width: 2.4; }
+#popover.add { width: 360px; }
+#popover.add h3 { margin: 0 0 4px; }
+#popover.add p { margin: 0 0 8px; color: var(--muted); }
+#popover.add .row { display: flex; gap: 12px; align-items: center; margin-top: 8px; }
+
+/* What the agent found when it last tried the system: a tick or a cross on each block. */
+.node-badges .check.works, .vc-tip .check.works, #side .tried.works { color: var(--built); }
+.node-badges .check.broken, .vc-tip .check.broken, #side .tried.broken { color: var(--danger); }
+.node-badges .check svg { stroke-width: 1.8; stroke-linecap: round; }
+.vc-node.check-broken { border-color: var(--danger); }
+#side .tried { margin: 0 0 4px; font-weight: 600; }
+#side .tried.untried { color: var(--muted); font-weight: normal; }
+#side .tried-note { margin: 0 0 6px; }
+#legend .tick { font-style: normal; font-weight: 700; font-size: 11px; }
+#legend .tick.works { color: var(--built); }
+#legend .tick.broken { color: var(--danger); }
+
+/* A copy saved with Share: for looking, so the handles for drawing connections are gone. */
+#app.shared .vc-port { display: none; }
+#bar .copy-note { align-self: center; color: var(--muted); font-size: 12px; margin-right: 4px; }
+
+/* What to do next, offered just above the ask bar while nothing is typed. */
+#next { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
+#ask #next button {
+  width: auto; height: auto; padding: 3px 11px; border-radius: 12px; display: block; max-width: 230px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+  color: var(--fg); background: var(--panel); border: 1px solid var(--line); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+#ask #next button:hover { border-color: var(--accent); filter: none; }
+#activity .time { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* One mark per block: once a block has been tried, a tick or a cross takes the place of its status dot. */
+.node-status.check { width: 14px; height: 14px; top: 6px; right: 8px; border: 0; border-radius: 0; background: none !important; animation: none !important; }
+.node-status.check svg { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.node-status.check.works { color: var(--built); }
+.node-status.check.broken { color: var(--danger); }
+
+/* The block the agent is reading or writing right now. */
+.vc-node.working { border-color: var(--accent); animation: vc-working 1.4s ease-in-out infinite; }
+@keyframes vc-working {
+  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 22px 6px color-mix(in srgb, var(--accent) 45%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) { .vc-node.working { animation: none; box-shadow: 0 0 0 3px var(--accent); } }
+#legend .swatch.working { border: 2px solid var(--accent); border-radius: 3px; }
+
+/* The line that sums up the last check, and what it opens. */
+.flag.tried { border-color: var(--line); color: var(--muted); }
+.flag.tried.bad { border-color: var(--danger); color: var(--fg); }
+#popover.tried { max-height: 70vh; overflow: auto; }
+#popover.tried h4 { margin: 10px 0 2px; font-size: 12px; font-weight: 600; }
+#popover.tried h4.broken { color: var(--danger); }
+#popover.tried li div { color: var(--muted); }
+#popover.tried .works { margin: 10px 0 0; color: var(--muted); }
+
+/* ---- a large project, drawn in layers ---- */
+
+/* A big part with nothing drawn inside it yet: a stack in outline only, waiting to be opened. */
+.vc-node.deeper::after {
+  content: '';
+  position: absolute;
+  inset: 7px -7px -7px 7px;
+  border: 1.5px dashed color-mix(in srgb, var(--fg) 42%, var(--line));
+  border-top: 0;
+  border-left: 0;
+  border-radius: 0 0 12px 0;
+  pointer-events: none;
+}
+.node-badges .more, .vc-tip .more { color: var(--muted); }
+#legend .swatch.deeper { border: 1.5px dashed color-mix(in srgb, var(--fg) 45%, var(--line)); border-radius: 3px; }
+.vc-node.kind-many, .vc-frame.kind-many { --hue: #7fb3a8; }
+
+/* Where the block being looked into lives in the project: its folder, and how much code it holds. */
+#crumbs .where {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  padding: 1px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 340px;
+  white-space: nowrap;
+}
+#app #crumbs button.where:hover { color: var(--fg); border-color: var(--accent); filter: none; }
+#crumbs .where svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: round; }
+#crumbs .where .path { overflow: hidden; text-overflow: ellipsis; }
+#crumbs .where .n::before { content: '·'; margin-right: 5px; }
+#popover .rest { margin: 8px 0 0; }
+/* Where the file just opened in VS Code sits on the map: a short line that goes away by itself. */
+#opened {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 5;
+  margin: 0;
+  max-width: min(460px, calc(100% - 24px));
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+  pointer-events: none;
+  animation: vc-tip-in 0.15s ease-out;
+}
+#opened .file { color: var(--fg); font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; }
+#opened b { color: var(--fg); font-weight: 600; }
+/* How much a part holds is a plain fact, not a warning. */
+#side .file-count { color: var(--muted); font-size: 11px; margin-left: 6px; }
+.flag.note { border-color: var(--line); color: var(--muted); }
+
+/* ---- a narrow pane: the canvas with code open beside it ---- */
+
+@media (max-width: 860px) {
+  /* The details go below the map, so that the map keeps the whole width. */
+  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  #side { grid-column: 1; grid-row: 4; max-height: 42vh; border-left: 0; border-top: 1px solid var(--line); }
+  #popover { top: 76px; right: 10px; max-width: calc(100% - 20px); }
+  #find input { width: 96px; }
+  .react-flow__minimap { transform: scale(0.72); transform-origin: top right; }
+}
+@media (max-width: 560px) {
+  #legend { display: none; }
+  #ask { width: calc(100% - 96px); }
+}

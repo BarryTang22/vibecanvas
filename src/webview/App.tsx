@@ -1,0 +1,1424 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useReactFlow } from '@xyflow/react';
+import * as M from '../shared/model.ts';
+import type { Activity, CanvasState, FileOpened, Item, LastChange, Layout, SettingKey } from '../shared/model.ts';
+import * as R from '../shared/requests.ts';
+import { post, ReadOnly, shared, vscode } from './vscode.ts';
+import { Canvas, inSight } from './Canvas.tsx';
+import { Details, FileLink, Requests } from './Side.tsx';
+
+export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
+
+const NOTHING: Item[] = [];
+const NO_DRIFT: M.Drift = {};
+const NO_PLACES: Record<string, M.Place> = {};
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`;
+
+/** Has the file list show where this block's code lives, so the map and the folders move together. */
+const follow = (id: string | null | undefined) => {
+  if (id && !shared) post({ type: 'follow', node: id });
+};
+
+export function App() {
+  const [remote, setRemote] = useState<CanvasState | null>(null);
+  const [layout, setLayout] = useState<Layout | null>(null);
+  const [level, setLevel] = useState<string | null>(vscode.getState()?.level ?? null);
+  const [sel, setSel] = useState<Selection>(null);
+  const [popover, setPopover] = useState<'problems' | 'unmapped' | 'tried' | 'agent' | 'add' | null>(null);
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+  const [fitKey, setFitKey] = useState(0);
+  const [sideOpen, setSideOpen] = useState(false);
+  /** Blocks opened in place on the current level. */
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [fitTo, setFitTo] = useState<string | null>(null);
+  /** The walk-through of the flow, while it is showing: which step, and whether it moves on by itself. */
+  const [tour, setTour] = useState<{ i: number; playing: boolean; proposal?: boolean; intro?: boolean } | null>(null);
+  /** Walk-throughs left waiting while the inside of one of their blocks is told: where each one was. */
+  const [tourStack, setTourStack] = useState<{ level: string | null; i: number }[]>([]);
+  const seen = useRef<Map<string, string> | null>(null);
+  const flow = useReactFlow();
+  /** The file last opened in VS Code and the block it belongs to; `n` tells one opening from the next. */
+  const [opened, setOpened] = useState<{ file: string; node: string | null; n: number } | null>(null);
+  /** The short line that says where the opened file sits on the map. */
+  const [openedNote, setOpenedNote] = useState<{ file: string; block: string | null } | null>(null);
+
+  /** Lights a block up for a few seconds, to draw the eye to it. */
+  const flash = useCallback((ids: string[]) => {
+    setFresh((old) => new Set([...old, ...ids]));
+    setTimeout(() => setFresh((old) => new Set([...old].filter((id) => !ids.includes(id)))), 5000);
+  }, []);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data as CanvasState | FileOpened;
+      if (msg?.type === 'opened') return setOpened((old) => ({ file: msg.file, node: msg.node, n: (old?.n ?? 0) + 1 }));
+      if (!msg || msg.type !== 'state') return;
+
+      // Blocks that appeared or changed status since the last update get a short highlight.
+      const now = new Map(msg.graph.nodes.map((n) => [n.id, n.status]));
+      if (seen.current) {
+        const arrived = [...now.keys()].filter((id) => seen.current!.get(id) !== now.get(id));
+        if (arrived.length) flash(arrived);
+      }
+      seen.current = now;
+      setRemote(msg);
+      setLayout((old) => old ?? msg.layout ?? {});
+    };
+    window.addEventListener('message', onMessage);
+    post({ type: 'ready' });
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  // A shared copy is for looking at: nothing in it can be changed or asked for.
+  const frozen = shared;
+  const graph = remote?.graph;
+  const items = remote?.items ?? NOTHING;
+  const drift = remote?.drift ?? NO_DRIFT;
+  // The agent's suggestion is drawn the same way as blocks and connections the user asks for.
+  const proposal = remote?.proposal ?? null;
+  // While the agent's plan is on show it stands in for the sketch it was made from.
+  const shown = useMemo(() => M.shownItems(items, proposal), [items, proposal]);
+  // Blocks the user drew by hand and has not had built: a sketch, to be turned into a plan first.
+  const sketch = useMemo(() => (proposal ? null : M.sketchOf(items)), [items, proposal]);
+  const index = useMemo(() => (graph ? M.indexGraph(M.withRequests(graph, shown)) : null), [graph, shown]);
+  const view = useMemo(
+    () => (graph ? M.levelView(graph, level, shown, drift, expanded) : null),
+    [graph, level, shown, drift, expanded]
+  );
+  const marks = useMemo(() => (graph ? M.checkMarks(graph, remote?.checks ?? null) : {}), [graph, remote?.checks]);
+  const places = remote?.places ?? NO_PLACES;
+  // Connection names show when a block or a line is pointed at, never all at once.
+  const labels = false;
+  // While a suggestion is on show everything is laid out afresh, so the new parts sit in the flow where they belong.
+  const arranged = useMemo(() => (view && layout ? (proposal ? M.autoLayout(view) : M.arrange(view, layout)) : ({ pos: {}, frames: {}, routes: {}, row: [] } as M.Arrangement)), [view, layout, proposal]);
+  const pos = arranged.pos;
+
+  // With a plan on show, Play tells the plan wherever blocks of it are in view.
+  const planHere = !!proposal && !!view && view.nodes.some((n) => M.fromPlan(n.requestId));
+  const showingProposal = !!proposal && (tour ? !!tour.proposal : planHere);
+  const steps = useMemo(() => {
+    if (!view || !graph) return [];
+    if (showingProposal) {
+      // Inside a block of the plan, the story opens with that block rather than with the whole plan.
+      const planned = view.level ? proposal!.nodes.find((n) => n.id === view.level) : undefined;
+      return M.proposalTour(view, proposal!, planned ? { label: `Inside “${planned.label}”`, text: planned.story || planned.summary } : undefined, (id) => graph.nodes.find((n) => n.id === id)?.label ?? id);
+    }
+    // The story opens with what the whole thing, or the block being looked into, is for.
+    const here = view.level ? graph.nodes.find((n) => n.id === view.level) : null;
+    const intro = here ? { label: `Inside “${here.label}”`, text: here.story || here.summary } : { label: graph.title, text: graph.about };
+    const told = M.tour(view, intro);
+    // The first walk-through of a project ends by saying what can be done from here.
+    return tour?.intro && told.length ? [...told, M.INTRO_STEP] : told;
+  }, [view, graph, showingProposal, proposal, tour?.intro]);
+
+  // A suggestion that has just arrived is shown at once: the canvas goes to where it sits and walks through it.
+  const proposalKey = proposal ? JSON.stringify(proposal) : '';
+  const shownProposal = useRef('');
+  const showProposal = () => {
+    if (!proposal) return;
+    setTourStack([]);
+    // The telling starts on the level where most of the plan can be seen.
+    goTo(proposal.nodes.length && graph ? M.proposalLevel(graph, proposal) : level, null, { i: 0, playing: true, proposal: true });
+  };
+  useEffect(() => {
+    if (proposalKey === shownProposal.current) return;
+    shownProposal.current = proposalKey;
+    if (proposalKey) showProposal();
+    else setTour((t) => (t?.proposal ? null : t));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proposalKey]);
+  // The first time a project's map is seen, it explains itself: the walk-through starts without being asked.
+  const introduced = useRef(false);
+  useEffect(() => {
+    if (introduced.current || !remote?.introduce || shared || proposal || remote.agentRunning || !view || M.tour(view).length < 2) return;
+    introduced.current = true;
+    post({ type: 'introduced' });
+    setSel(null);
+    setTour({ i: 0, playing: true, intro: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remote?.introduce, remote?.agentRunning, view, proposal]);
+  const tourStep = tour && steps[tour.i] ? tour : null;
+  useEffect(() => {
+    if (!tourStep?.playing) return;
+    const timer = setTimeout(
+      () => setTour((t) => (t ? (t.i + 1 < steps.length ? { ...t, i: t.i + 1 } : { ...t, playing: false }) : t)),
+      2600
+    );
+    return () => clearTimeout(timer);
+  }, [tourStep, steps.length]);
+  // The block being told has a story of its own when its inside has a flow to walk.
+  const current = tourStep ? steps[tourStep.i] : null;
+  const hasDetails = useMemo(() => {
+    if (!graph || !current || !index?.children.get(current.node)?.length) return false;
+    // A block of the plan can be looked into when the plan says what is inside it.
+    if (showingProposal) return proposal!.nodes.some((n) => n.parent === current.node);
+    return M.tour(M.levelView(graph, current.node, items, drift)).length > 1;
+  }, [graph, current, index, items, drift, showingProposal, proposal]);
+  const waiting = tourStack[tourStack.length - 1];
+  const tourDetails = () => {
+    if (!tourStep || !current) return;
+    setTourStack([...tourStack, { level, i: tourStep.i }]);
+    goTo(current.node, null, { i: 0, playing: true, proposal: showingProposal || undefined });
+  };
+  const tourUp = () => {
+    if (!waiting) return;
+    setTourStack(tourStack.slice(0, -1));
+    goTo(waiting.level, null, { i: waiting.i, playing: true, proposal: showingProposal || undefined });
+  };
+  const closeTour = () => {
+    setTour(null);
+    setTourStack([]);
+  };
+  const play = useMemo(
+    () =>
+      tourStep && steps[tourStep.i].node
+        ? {
+            node: steps[tourStep.i].node,
+            edge: steps[tourStep.i].edge,
+            seen: new Set([...steps.slice(0, tourStep.i).map((s) => s.node), steps[tourStep.i].fromId ?? '']),
+            seenEdges: new Set(steps.slice(0, tourStep.i).flatMap((s) => (s.edge ? [s.edge] : []))),
+            step: tourStep.i,
+          }
+        : null,
+    [tourStep, steps]
+  );
+  const change = remote?.lastChange ?? null;
+  // A block highlights when it, or anything inside it, is new; it stays marked when the agent's last task changed it.
+  const lift = (ids: Iterable<string>) => {
+    const out = new Set<string>();
+    if (!index || !view) return out;
+    const visible = new Set(view.nodes.map((n) => n.id));
+    for (const id of ids) {
+      let cur = index.byId.get(id);
+      while (cur) {
+        if (visible.has(cur.id)) out.add(cur.id);
+        cur = cur.parent ? index.byId.get(cur.parent) : undefined;
+      }
+    }
+    return out;
+  };
+  const freshHere = useMemo(() => lift(fresh), [fresh, index, view]);
+  const touchedHere = useMemo(() => lift(change && !change.undone ? change.blocks : []), [change, index, view]);
+  const workingHere = useMemo(() => lift(remote?.workingOn ? [remote.workingOn] : []), [remote?.workingOn, index, view]);
+
+  const setItems = useCallback((next: Item[]) => {
+    setRemote((old) => (old ? { ...old, items: next } : old));
+    post({ type: 'setItems', items: next });
+  }, []);
+
+  const expand = useCallback((id: string, open: boolean) => {
+    setExpanded((old) => {
+      if (old.has(id) === open) return old;
+      const next = new Set(old);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    setFitTo(open ? id : null);
+    setFitKey((k) => k + 1);
+    if (open) follow(id);
+  }, []);
+
+  // A block whose inside the agent was asked to draw opens by itself when the inner blocks arrive,
+  // if it is still on screen: the user asked to look inside it.
+  const awaited = useRef<string | null>(null);
+  if (remote?.drawing) awaited.current = remote.drawing;
+  useEffect(() => {
+    const id = awaited.current;
+    if (!id || !index || !view) return;
+    if ((index.children.get(id) || []).length) {
+      awaited.current = null;
+      if (view.nodes.some((n) => n.id === id && !n.expanded)) expand(id, true);
+    } else if (!remote?.drawing && !remote?.agentRunning) {
+      awaited.current = null;
+    }
+  }, [index, view, remote?.drawing, remote?.agentRunning, expand]);
+
+  // What the ask bar's words are about: the selected block, when it is one that exists.
+  const askAbout = sel?.type === 'node' ? (view?.nodes.find((n) => n.id === sel.id && !n.requested) ?? null) : null;
+  const sketched = useMemo(() => new Set(sketch ? [...sketch.blocks, ...sketch.links].map((i) => i.id) : []), [sketch]);
+  const drafts = items.filter((i) => i.state === 'draft' && !sketched.has(i.id)).length;
+  const ask = (text: string) => {
+    // Words about a block, or alongside changes made on the canvas, travel with those requests.
+    if (askAbout || drafts) {
+      if (text) setItems(askAbout ? R.addPrompt(items, askAbout.id, text) : R.addNote(items, text));
+      post({ type: 'send', via: 'agent' });
+    } else if (text) {
+      post({ type: 'runAgent', task: 'build', text });
+    }
+  };
+
+  const saveLayout = useCallback((next: Layout) => {
+    setLayout(next);
+    post({ type: 'saveLayout', layout: next });
+  }, []);
+
+  const goTo = useCallback((next: string | null, select: Selection = null, tourAt: { i: number; playing: boolean; proposal?: boolean } | null = null, lead = true) => {
+    setLevel(next);
+    setExpanded(new Set());
+    setFitTo(null);
+    // Going somewhere by hand ends the walk-through; only its own Details and Up keep it going.
+    setTour(tourAt);
+    if (!tourAt) setTourStack([]);
+    setSel(select);
+    setPopover(null);
+    setFitKey((k) => k + 1);
+    vscode.setState({ level: next });
+    // Going somewhere by hand takes the file list along; the walk-through leaves it alone, and so does
+    // arriving because a file was opened: the file list is where that came from.
+    if (!tourAt && lead) follow(select?.type === 'node' ? select.id : next);
+  }, []);
+
+  // A file opened in VS Code takes the map to the block it belongs to: the map follows the code,
+  // as the file list follows the map. A walk-through that is showing is left alone.
+  useEffect(() => {
+    if (!opened || !index || !view || tourStep) return;
+    const node = opened.node ? index.byId.get(opened.node) : undefined;
+    setOpenedNote({ file: opened.file, block: node?.label ?? null });
+    const timer = setTimeout(() => setOpenedNote(null), 6000);
+    if (node) {
+      if (!view.nodes.some((n) => n.id === node.id)) {
+        goTo(node.parent ?? null, { type: 'node', id: node.id }, null, false);
+        // On a level too big to read whole, the view goes to the block itself.
+        setFitTo(node.id);
+      } else {
+        // Already on this level: the view only moves when the block is out of sight.
+        setSel({ type: 'node', id: node.id });
+        setPopover(null);
+        if (!inSight(flow, node.id)) {
+          setFitTo(node.id);
+          setFitKey((k) => k + 1);
+        }
+      }
+      flash([node.id]);
+    }
+    return () => clearTimeout(timer);
+    // Only a new opening moves the map; whatever else changes meanwhile does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened]);
+
+  // The level or selection can disappear when the agent rewrites the map.
+  useEffect(() => {
+    if (!view) return;
+    if (view.level !== level) goTo(view.level);
+    else if (
+      sel &&
+      !(sel.type === 'node'
+        ? view.nodes.some((n) => n.id === sel.id)
+        : sel.type === 'stub'
+          ? view.stubs.some((s) => s.id === sel.id)
+          : view.edges.some((e) => e.id === sel.id))
+    ) {
+      setSel(null);
+    }
+  }, [view, level, sel, goTo]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement;
+      if (target.closest?.('textarea, input')) return target.blur();
+      if (popover) return setPopover(null);
+      // While a walk-through is showing, Escape only closes it; the canvas stays where it is.
+      if (tourStep) return;
+      if (sel) return setSel(null);
+      const here = view?.crumbs[view.crumbs.length - 1];
+      if (here) goTo(here.parent, { type: 'node', id: here.id });
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [popover, sel, view, goTo, tourStep]);
+
+  if (!remote || !graph || !view || !index || !layout) return null;
+
+  const labelOf = (id: string) => index.byId.get(id)?.label ?? id;
+
+  const addBlock = () => {
+    // A sketch grows to the right: the next block goes beside the one drawn last. The first one goes
+    // in the middle of what is in view.
+    const mine = view.nodes.filter((n) => n.requested && !M.fromPlan(n.requestId) && pos[n.id]);
+    const last = mine.length ? pos[mine[mine.length - 1].id] : null;
+    const pane = document.querySelector('.react-flow')?.getBoundingClientRect();
+    const centre = pane ? flow.screenToFlowPosition({ x: pane.left + pane.width / 2, y: pane.top + pane.height / 2 }) : { x: M.NODE_W / 2, y: M.NODE_H / 2 };
+    const spot = last
+      ? { x: last.x + M.NODE_W + 70, y: last.y }
+      : { x: Math.round(centre.x - M.NODE_W / 2), y: Math.round(centre.y - M.NODE_H / 2) };
+    // Step down until the new block does not sit on top of another one.
+    const taken = view.nodes.map((n) => pos[n.id]).filter(Boolean);
+    while (taken.some((p) => Math.abs(p.x - spot.x) < M.NODE_W + 20 && Math.abs(p.y - spot.y) < M.NODE_H + 20)) {
+      spot.y += M.NODE_H + 30;
+    }
+    const { items: next, tempId } = R.requestBlock(items, view.level);
+    saveLayout({ ...layout, [tempId]: spot });
+    setItems(next);
+    setSel({ type: 'node', id: tempId });
+    setPopover(null);
+    // The new block may lie outside what is in view: bring the whole sketch back into it.
+    if (last) setFitKey((k) => k + 1);
+  };
+
+  const tidy = () => {
+    const next = { ...layout };
+    for (const n of view.nodes) delete next[n.id];
+    saveLayout(next);
+    setFitKey((k) => k + 1);
+  };
+
+  const connect = (from: string, to: string) => {
+    if (frozen) return;
+    setItems(R.requestEdge(graph, items, from, to));
+    setSel({ type: 'edge', id: M.edgeKey(from, to) });
+  };
+
+  // Nothing to draw: no map, no sketch and no plan. A sketch or a plan is drawn even before there is a map.
+  const empty = graph.nodes.length + view.nodes.length === 0;
+  const rootLabel = graph.nodes.length ? graph.title : proposal?.title || (sketch ? 'Your sketch' : graph.title);
+  const chain = [{ id: null as string | null, label: rootLabel }, ...view.crumbs];
+  const toggle = (name: 'problems' | 'unmapped' | 'tried' | 'agent' | 'add') => () => setPopover(popover === name ? null : name);
+  const agentName = remote.agents.find((a) => a.id === remote.agent)?.label ?? null;
+  // The side panel stays out of the way until there is something to show in it.
+  // With an agent connected a sketch is not a list of requests: it is on the canvas, and its bar is below it.
+  const unlisted = new Set(agentName ? items.filter((i) => sketched.has(i.id) || i.state === 'planned').map((i) => i.id) : []);
+  const showSide = !empty && (!!sel || items.length > unlisted.size || remote.awaitingAgent || (sideOpen && !agentName && !frozen));
+  const stale = remote.unmapped.length > 0 || Object.keys(remote.drift).length > 0;
+  const unmappedCount = remote.unmappedCount ?? remote.unmapped.length;
+  // The block being looked into, and where it lives in the project.
+  const here = view.crumbs[view.crumbs.length - 1];
+  const herePlace = here ? places[here.id] : undefined;
+  const doubts = remote.checks?.doubts ?? [];
+  // After a check, one line says where every part stands, including the ones nobody has seen work.
+  const tried = M.checkSummary(graph, remote.checks);
+  const triedText = tried
+    ? [
+        tried.works.length ? `${tried.works.length} ${tried.works.length === 1 ? 'works' : 'work'}` : '',
+        tried.broken.length ? `${tried.broken.length} failed` : '',
+        tried.unconfirmed.length ? `${tried.unconfirmed.length} not confirmed` : '',
+        doubts.length ? `${plural(doubts.length, 'connection')} in doubt` : '',
+      ].filter(Boolean).join(' · ')
+    : '';
+  const goToBlock = (id: string) => {
+    const node = index.byId.get(id);
+    goTo(node?.parent ?? null, node ? { type: 'node', id: node.id } : null);
+  };
+
+  return (
+    <ReadOnly.Provider value={frozen}>
+    <div id="app" className={[showSide ? '' : 'no-side', frozen ? 'shared' : ''].join(' ').trim() || undefined}>
+      <header id="bar">
+        <nav id="crumbs" aria-label="Where you are in the system">
+          {chain.map((c, i) => (
+            <span key={c.id ?? ''} className="crumb">
+              {i > 0 && <span className="sep">›</span>}
+              {i === chain.length - 1 ? (
+                <span className="here">{c.label}</span>
+              ) : (
+                <button className="link" type="button" onClick={() => goTo(c.id)}>
+                  {c.label}
+                </button>
+              )}
+            </span>
+          ))}
+          {here && herePlace?.path && <Where place={herePlace} onShow={frozen ? null : () => follow(here.id)} />}
+        </nav>
+        <div id="flags">
+          {remote.problems.length > 0 && (
+            <button className="flag" type="button" onClick={toggle('problems')}>
+              {plural(remote.problems.length, 'map problem')}
+            </button>
+          )}
+          {remote.unmapped.length > 0 && (
+            <button className="flag" type="button" onClick={toggle('unmapped')}>
+              {M.count(unmappedCount)} {unmappedCount === 1 ? 'file' : 'files'} not on the map
+            </button>
+          )}
+          {!!remote.watchLimit && (
+            <span className="flag note" title="This project has more files than the canvas keeps track of, so its counts stop there.">
+              Only the first {M.count(remote.watchLimit)} files are counted
+            </span>
+          )}
+          {tried && (
+            <button className={'flag tried' + (tried.broken.length || doubts.length ? ' bad' : '')} type="button" aria-expanded={popover === 'tried'} onClick={toggle('tried')} title="How each part did when the system was last tried">
+              {triedText}
+            </button>
+          )}
+        </div>
+        <div id="tools">
+          {shared && <span className="copy-note">A copy to look at, saved {remote.shared}</span>}
+          {!frozen && <button
+            type="button"
+            aria-expanded={popover === 'agent'}
+            onClick={toggle('agent')}
+            title="Choose the coding agent, where it runs and which model does which task"
+          >
+            {agentName ? `Agent: ${agentName}${remote.modelChoice ? ` · ${remote.modelChoice}` : ''}` : 'Agent: none found'}
+          </button>}
+          {remote.hasGraph && agentName && (
+            <button
+              type="button"
+              className={stale ? 'primary' : undefined}
+              onClick={() => post({ type: 'runAgent', task: 'sync' })}
+              title={`Ask ${agentName} to bring the map back in step with the code. It does not change your code.`}
+            >
+              Update map
+            </button>
+          )}
+          {remote.hasGraph && graph.nodes.length > 0 && (
+            <Find nodes={graph.nodes} onPick={(n) => goTo(n.parent ?? null, { type: 'node', id: n.id })} />
+          )}
+          {change && (change.files > 0 || change.undone) && !remote.agentRunning && (
+            <button
+              type="button"
+              onClick={() => post({ type: 'undoChange' })}
+              title={change.undone ? `Put “${change.title}” back` : `Put the project back to how it was before “${change.title}”`}
+            >
+              {change.undone ? 'Redo' : 'Undo'}
+            </button>
+          )}
+          {remote.hasGraph && !agentName && !frozen && (
+            <button
+              type="button"
+              aria-pressed={showSide}
+              disabled={!!sel || items.length > 0 || remote.awaitingAgent}
+              onClick={() => setSideOpen(!sideOpen)}
+              title="Show or hide the panel for writing requests to the agent"
+            >
+              Requests{items.length ? ` (${items.length})` : ''}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={steps.length < 2}
+            aria-pressed={!!tourStep}
+            onClick={() => {
+              if (tourStep) return closeTour();
+              setSel(null);
+              setPopover(null);
+              setTour({ i: 0, playing: true, proposal: planHere || undefined });
+            }}
+            title="Watch how this works, one step at a time, along the main flow"
+          >
+            ▶ Play
+          </button>
+          {!frozen && <button
+            type="button"
+            disabled={empty || !!proposal}
+            aria-expanded={popover === 'add'}
+            // While a sketch is being drawn, the button adds the next block to it.
+            onClick={agentName && !sketch && graph.nodes.length ? toggle('add') : addBlock}
+            title={sketch ? 'Add another block to your sketch' : 'Add a new part: say what it should do, or draw it, and see the plan before anything is built'}
+          >
+            Add block
+          </button>}
+          {!frozen && <button
+            type="button"
+            disabled={!remote.hasGraph || graph.nodes.length === 0}
+            onClick={() => post({ type: 'share' })}
+            title="Save this map as one file that anyone can open in a web browser, with Play working. It shows the map, not your code."
+          >
+            Share
+          </button>}
+          <button type="button" disabled={!view.nodes.length} onClick={tidy} title="Arrange the blocks at this level automatically">
+            Tidy
+          </button>
+        </div>
+      </header>
+
+      {remote.error && (
+        <div id="banner" role="alert">
+          {remote.error}
+        </div>
+      )}
+
+      {popover === 'agent' && <AgentSettingsPanel state={remote} />}
+      {popover === 'add' && (
+        <AddPanel
+          agentName={agentName!}
+          busy={remote.agentRunning}
+          onSuggest={(text) => {
+            setPopover(null);
+            post({ type: 'propose', text, inside: level });
+          }}
+          onManual={() => {
+            setPopover(null);
+            addBlock();
+          }}
+        />
+      )}
+      {popover === 'problems' && remote.problems.length > 0 && (
+        <div id="popover">
+          <h3>Problems in the map</h3>
+          <p>The agent wrote something the canvas could not use. Ask it to fix these.</p>
+          <ul>
+            {remote.problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {popover === 'tried' && tried && (
+        <div id="popover" className="tried" role="dialog" aria-label="How it did when tried">
+          <h3>When the system was last tried</h3>
+          {remote.checks?.summary && <p>{remote.checks.summary}</p>}
+          {tried.broken.length > 0 && (
+            <>
+              <h4 className="broken">Did not work</h4>
+              <ul>
+                {tried.broken.map((id) => (
+                  <li key={id}>
+                    <button className="link" type="button" onClick={() => goToBlock(id)}>{labelOf(id)}</button>
+                    <div>{marks[id]?.note}</div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {tried.unconfirmed.length > 0 && (
+            <>
+              <h4>Not confirmed: nobody has seen these work</h4>
+              <ul>
+                {tried.unconfirmed.map((u) => (
+                  <li key={u.id}>
+                    <button className="link" type="button" onClick={() => goToBlock(u.id)}>{labelOf(u.id)}</button>
+                    <div>{u.why}</div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {doubts.length > 0 && (
+            <>
+              <h4>Connections in doubt: on the map, but not found in the code</h4>
+              <ul>
+                {doubts.map((d) => (
+                  <li key={d.from + '>' + d.to}>
+                    <button className="link" type="button" onClick={() => goToBlock(d.from)}>{labelOf(d.from)} → {labelOf(d.to)}</button>
+                    {d.note && <div>{d.note}</div>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {tried.works.length > 0 && <p className="works">Works: {tried.works.map(labelOf).join(', ')}.</p>}
+        </div>
+      )}
+      {popover === 'unmapped' && remote.unmapped.length > 0 && (
+        <div id="popover">
+          <h3>Source files not on the map</h3>
+          <p>No block lists these files, so the diagram does not account for them.</p>
+          <ul>
+            {remote.unmapped.map((f) => (
+              <li key={f}>
+                <FileLink path={f} />
+              </li>
+            ))}
+          </ul>
+          {unmappedCount > remote.unmapped.length && <p className="rest">…and {M.count(unmappedCount - remote.unmapped.length)} more.</p>}
+        </div>
+      )}
+
+      <main id="stage">
+        {remote.activity && (
+          <ActivityCard
+            activity={remote.activity}
+            agentName={agentName ?? 'The agent'}
+            change={remote.lastChange}
+            names={(remote.lastChange?.blocks ?? []).map(labelOf)}
+          />
+        )}
+        {!empty && openedNote && !tourStep && !remote.activity && (
+          <p id="opened" role="status">
+            <span className="file" title={openedNote.file}>{openedNote.file.split('/').pop()}</span>
+            {openedNote.block ? (
+              <>
+                {' is part of '}
+                <b>{openedNote.block}</b>
+              </>
+            ) : (
+              ' is not part of any block on the map'
+            )}
+          </p>
+        )}
+        {empty ? (
+          <Empty state={remote} agentName={agentName} onSketch={addBlock} />
+        ) : (
+          <Canvas
+            view={view}
+            pos={pos}
+            routes={arranged.routes}
+            frames={arranged.frames}
+            row={arranged.row}
+            fitTo={fitTo}
+            onExpand={expand}
+            sel={sel}
+            fresh={freshHere}
+            touched={touchedHere}
+            marks={marks}
+            places={places}
+            working={workingHere}
+            play={play}
+            locked={!!proposal}
+            drawnAs={proposal ? 'Suggested, not built yet' : sketch ? 'Your sketch, not built yet' : 'Requested by you'}
+            fitKey={fitKey}
+            // The bars under the map differ in height, so the map is fitted again when one takes another's place.
+            softFitKey={(showSide ? 1 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0)}
+            labels={labels}
+            onSelect={(next) => {
+              setSel(next);
+              setPopover(null);
+              if (next?.type === 'node') follow(next.id);
+            }}
+            onOpen={(id) => goTo(id)}
+            onMove={(id, p) => saveLayout({ ...layout, [id]: p })}
+            onConnect={connect}
+          />
+        )}
+        {!empty && tourStep && (
+          <TourBar
+            step={steps[tourStep.i]}
+            at={tourStep.i}
+            of={steps.length}
+            playing={tourStep.playing}
+            onGo={(i, playing) => setTour((t) => ({ ...t, i, playing }))}
+            onClose={closeTour}
+            onDetails={hasDetails ? tourDetails : null}
+            onPlain={
+              agentName && !remote.agentRunning && !showingProposal && !frozen
+                ? () => {
+                    closeTour();
+                    post({ type: 'runAgent', task: 'plain' });
+                  }
+                : null
+            }
+            up={waiting ? { label: waiting.level ? labelOf(waiting.level) : graph.title || 'the top level', go: tourUp } : null}
+          />
+        )}
+        {!empty && !tourStep && proposal && (
+          <ProposalBar proposal={proposal} whole={graph.nodes.length === 0} busy={remote.agentRunning} canBuild={!!agentName} waiting={drafts} onShow={showProposal} />
+        )}
+        {!empty && !tourStep && !proposal && agentName && sketch && (
+          <SketchBar
+            agentName={agentName}
+            busy={remote.agentRunning}
+            blocks={sketch.blocks.length}
+            links={sketch.links.length}
+            onPlan={(text) => post({ type: 'plan', text, inside: level })}
+            onDiscard={() => {
+              setSel(null);
+              setItems(R.dropSketch(items));
+            }}
+          />
+        )}
+        {!empty && !tourStep && !proposal && agentName && !sketch && (
+          <AskBar
+            agentName={agentName}
+            busy={remote.agentRunning}
+            about={askAbout ? askAbout.label : null}
+            waiting={drafts}
+            onSend={ask}
+            next={askAbout || drafts || remote.agentRunning || remote.activity ? [] : M.nextSteps(graph, remote.checks, marks, stale, places, view.level)}
+          />
+        )}
+      </main>
+
+      {showSide && (
+        <aside id="side">
+          <section id="details">
+            <Details
+              key={sel ? sel.type + ':' + sel.id : 'level:' + (view.level ?? '')}
+              graph={graph}
+              view={view}
+              sel={sel}
+              items={items}
+              drift={drift}
+              labelOf={labelOf}
+              targetOf={(id) => index.byId.get(id)}
+              setItems={setItems}
+              agentName={agentName}
+              goTo={goTo}
+              checks={remote.checks}
+              marks={marks}
+              busy={remote.agentRunning}
+              onFix={(text) => post({ type: 'runAgent', task: 'build', text })}
+              places={places}
+              drawing={remote.drawing ?? null}
+              onInside={(id) => post({ type: 'mapInside', node: id })}
+              onDone={() => setSel(null)}
+            />
+          </section>
+          <section id="changes" hidden={frozen}>
+            <Requests items={items} unlisted={unlisted} withPlan={!!sketch || !!proposal} awaitingAgent={remote.awaitingAgent} agentName={agentName} labelOf={labelOf} setItems={setItems} />
+          </section>
+        </aside>
+      )}
+    </div>
+    </ReadOnly.Provider>
+  );
+}
+
+function AgentSettingsPanel({ state }: { state: CanvasState }) {
+  const s = state.settings;
+  const installed = (id: string) => state.agents.some((a) => a.id === id);
+  const first = state.agents[0]?.label;
+  const set = (key: SettingKey) => (e: { target: { value: string } }) => post({ type: 'setSetting', key, value: e.target.value });
+  return (
+    <div id="popover" className="settings" role="dialog" aria-label="Agent settings">
+      <h3>Agent settings</h3>
+      <p>Saved as your defaults for every project.</p>
+
+      <label htmlFor="vc-set-agent">Coding agent</label>
+      <select id="vc-set-agent" value={s.agent} onChange={set('agent')}>
+        <option value="auto">Automatic{first ? ` (${first})` : ''}</option>
+        <option value="claude" disabled={!installed('claude')}>
+          Claude Code{installed('claude') ? '' : ' (not installed)'}
+        </option>
+        <option value="codex" disabled={!installed('codex')}>
+          Codex{installed('codex') ? '' : ' (not installed)'}
+        </option>
+      </select>
+
+      {state.agent === 'claude' && (
+        <>
+          <label htmlFor="vc-set-run">Where Claude Code works</label>
+          <select id="vc-set-run" value={s.runAgentIn} onChange={set('runAgentIn')}>
+            <option value="background">In the background, progress on the canvas</option>
+            <option value="terminal">In a terminal, asking each permission</option>
+          </select>
+
+          <label htmlFor="vc-set-try">May it try what it builds</label>
+          <select id="vc-set-try" value={s.letAgentTry} onChange={set('letAgentTry')}>
+            <option value="yes">Yes: it runs the project's own programs, only inside this folder, with no internet</option>
+            <option value="no">No: it only reads and writes files</option>
+          </select>
+
+          <label htmlFor="vc-set-model">Which model does a task</label>
+          <select id="vc-set-model" value={s.model} onChange={set('model')}>
+            <option value="auto">Automatic, by how hard the task is</option>
+            <option value="best">Always the best model</option>
+            <option value="balanced">Always the balanced model</option>
+            <option value="fast">Always the fast model</option>
+          </select>
+
+          <ModelName id="vc-set-best" label="Best model: complex tasks, first map" value={s.bestModel} placeholder="empty: your Claude Code default" onSave={set('bestModel')} />
+          <ModelName id="vc-set-plan" label="Planning model: the plan before anything is built" value={s.planModel ?? ''} placeholder="empty: the best model" onSave={set('planModel')} />
+          <ModelName id="vc-set-balanced" label="Balanced model: simple tasks, map updates" value={s.balancedModel} onSave={set('balancedModel')} />
+          <ModelName id="vc-set-fast" label="Fast model: sizes up each task" value={s.fastModel} onSave={set('fastModel')} />
+        </>
+      )}
+      {state.agent === 'codex' && <p className="note">Codex runs in a VS Code terminal with its own default model.</p>}
+      {!state.agent && <p className="note">Neither Claude Code nor Codex was found. Install one, or set its location in the VS Code settings.</p>}
+
+      <div className="actions">
+        <button className="link" type="button" onClick={() => post({ type: 'openSettings' })}>
+          Open in VS Code settings
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ModelName(props: { id: string; label: string; value: string; placeholder?: string; onSave(e: { target: { value: string } }): void }) {
+  const [text, setText] = useState(props.value);
+  useEffect(() => setText(props.value), [props.value]);
+  const save = () => {
+    if (text.trim() !== props.value) props.onSave({ target: { value: text.trim() } });
+  };
+  return (
+    <>
+      <label htmlFor={props.id}>{props.label}</label>
+      <input
+        id={props.id}
+        type="text"
+        spellCheck={false}
+        value={text}
+        placeholder={props.placeholder}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+      />
+    </>
+  );
+}
+
+/** The one place to say what you want: about the selected block, or about the whole project. */
+function AskBar(props: { agentName: string; busy: boolean; about: string | null; waiting: number; onSend(text: string): void; next: M.NextStep[] }) {
+  const { agentName, busy, about, waiting } = props;
+  const [text, setText] = useState('');
+  const ready = !busy && (text.trim() !== '' || waiting > 0);
+  const send = () => {
+    if (!ready) return;
+    props.onSend(text.trim());
+    setText('');
+  };
+  return (
+    <form
+      id="ask"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+    >
+      {/* With nothing typed, the bar offers what would move the project on. */}
+      {!text && props.next.length > 0 && (
+        <div id="next" aria-label="Suggested next steps">
+          {props.next.map((step) => (
+            <button
+              key={step.label}
+              type="button"
+              onClick={() =>
+                post(
+                  step.inside ? { type: 'mapInside', node: step.inside }
+                  : step.text ? { type: 'runAgent', task: step.task, text: step.text }
+                  : { type: 'runAgent', task: step.task }
+                )
+              }
+            >
+              {step.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {about && <span className="about">{about}</span>}
+      <textarea
+        rows={1}
+        value={text}
+        disabled={busy}
+        aria-label={about ? `Ask ${agentName} to change ${about}` : `Ask ${agentName} to build or change something`}
+        placeholder={busy ? `${agentName} is working…` : about ? 'What should change here?' : `Ask ${agentName} to build or change something`}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            send();
+          }
+        }}
+      />
+      {waiting > 0 && <span className="waiting">+ {plural(waiting, 'canvas change')}</span>}
+      <button className="primary" type="submit" disabled={!ready} aria-label="Send">
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" />
+        </svg>
+      </button>
+    </form>
+  );
+}
+
+function ActivityCard({ activity: a, agentName, change, names }: { activity: Activity; agentName: string; change: LastChange | null; names: string[] }) {
+  const [open, setOpen] = useState(false);
+  const who = agentName + (a.model ? ` (${a.model})` : '');
+  const last = a.steps[a.steps.length - 1];
+  const state = a.running ? 'running' : a.error ? 'failed' : 'done';
+  // While it works, the card counts the time so a long task does not look stuck.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!a.running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [a.running]);
+  const time = a.running ? (a.startedAt ? M.duration(Math.max(0, now - a.startedAt)) : '') : a.tookMs !== undefined ? `took ${M.duration(a.tookMs)}` : '';
+  const where = names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(names.length === 2 ? ' and ' : ', ');
+  return (
+    <section id="activity" className={state} aria-live="polite" aria-label="Agent activity">
+      <div className="head">
+        <span className="dot" aria-hidden="true" />
+        <span className="title">
+          <strong>{a.running ? `${who} is working` : a.error ? 'Stopped' : 'Done'}</strong>
+          <span className="task">{a.title}</span>
+        </span>
+        {time && <span className="time">{time}</span>}
+        {a.running ? (
+          <button type="button" onClick={() => post({ type: 'stopAgent' })}>
+            Stop
+          </button>
+        ) : (
+          <button type="button" title="Hide this" aria-label="Hide agent activity" onClick={() => post({ type: 'dismissActivity' })}>
+            ×
+          </button>
+        )}
+      </div>
+      {a.running && <p className="now">{last ?? 'Starting…'}</p>}
+      {a.error && <p className="problem">{a.error}</p>}
+      {!a.running && !a.error && a.reply && <p className={open ? 'reply' : 'reply clipped'}>{a.reply}</p>}
+      {!a.running && change && (change.files > 0 || change.undone) && (
+        <p className="changed">
+          {change.undone
+            ? 'Undone. The project is back to how it was before.'
+            : `Changed ${plural(change.files, 'file')}${where ? ` in ${where}` : ''}. The blocks are marked on the map.`}
+          <button type="button" onClick={() => post({ type: 'undoChange' })}>
+            {change.undone ? 'Redo' : 'Undo'}
+          </button>
+        </p>
+      )}
+      {a.denied.length > 0 && (
+        <div className="denied">
+          <p>
+            It could not run {plural(a.denied.length, 'command')} from here, so this may be unfinished or untested. In a terminal it can ask
+            your permission and carry on.
+          </p>
+          {open && (
+            <ul>
+              {a.denied.map((d, i) => (
+                <li key={i}>
+                  <code>{d}</code>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {open && a.steps.length > 0 && (
+        <ol className="steps">
+          {a.steps.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      )}
+      <div className="foot">
+        {(a.steps.length > 0 || a.reply.length > 160) && (
+          <button className="link" type="button" onClick={() => setOpen(!open)}>
+            {open ? 'Show less' : `Show details (${plural(a.steps.length, 'step')})`}
+          </button>
+        )}
+        {!a.running && a.canContinue && (a.denied.length > 0 || open) && (
+          <button
+            className={a.denied.length ? 'primary' : undefined}
+            type="button"
+            onClick={() => post({ type: 'continueInTerminal' })}
+            title="Opens this conversation in a VS Code terminal, where the agent can ask your permission to run commands"
+          >
+            Continue in terminal
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Adding something new starts with saying what it should do; the agent works out where it fits. */
+function AddPanel(props: { agentName: string; busy: boolean; onSuggest(text: string): void; onManual(): void }) {
+  const [text, setText] = useState('');
+  return (
+    <div id="popover" className="add" role="dialog" aria-label="Add something new">
+      <h3>Add something new</h3>
+      <p>
+        Say what the new part should do. {props.agentName} will suggest where it fits and what it connects to, and show you on the map.
+        Nothing is built until you agree.
+      </p>
+      <textarea
+        rows={3}
+        autoFocus
+        value={text}
+        aria-label="What should the new part do"
+        placeholder="For example: keep a diary of every time the door opened, so I can look back at it."
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="row">
+        <button className="primary" type="button" disabled={!text.trim() || props.busy} onClick={() => props.onSuggest(text.trim())}>
+          Suggest where it fits
+        </button>
+        <button className="link" type="button" onClick={props.onManual} title="Draw the new part as blocks and connections; the plan still comes before anything is built">
+          Or sketch it myself
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What stands under a sketch: say a few words about it and have it turned into a plan, or throw it
+ * away. A sketch is never built as drawn: the agent first shows how it understood it. Blocks are
+ * added with the toolbar's Add block, the one place for that.
+ */
+function SketchBar(props: { agentName: string; busy: boolean; blocks: number; links: number; onPlan(text: string): void; onDiscard(): void }) {
+  const { agentName, busy } = props;
+  const [text, setText] = useState('');
+  // Discarding throws away what the user drew, so it asks once more.
+  const [sure, setSure] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const timer = setTimeout(() => setSure(false), 4000);
+    return () => clearTimeout(timer);
+  }, [sure]);
+  const plan = () => {
+    if (busy) return;
+    props.onPlan(text.trim());
+    setText('');
+  };
+  const parts = [plural(props.blocks, 'block'), props.links ? plural(props.links, 'connection') : ''].filter(Boolean);
+  return (
+    <section id="sketch" aria-label="Your sketch">
+      <div className="words">
+        <strong>Your sketch: {parts.join(' and ')}</strong>
+        <span>Add more with Add block; a name on each is enough. To connect two, drag from the dot on a block’s right edge to the other.</span>
+      </div>
+      <div className="row">
+        <input
+          type="text"
+          value={text}
+          disabled={busy}
+          aria-label="Anything to add about your sketch"
+          placeholder={busy ? `${agentName} is working…` : 'Anything to add? A few words help (optional)'}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && plan()}
+        />
+        <button
+          className="primary"
+          type="button"
+          disabled={busy}
+          onClick={plan}
+          title={`${agentName} turns your sketch into a plan and shows it here. Nothing is built until you agree.`}
+        >
+          Plan it
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => (sure ? props.onDiscard() : setSure(true))}
+          title="Throw away the blocks and connections you drew"
+        >
+          {sure ? 'Really discard?' : 'Discard'}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** The agent's suggestion, waiting for the user's answer: build it, change it or drop it. */
+function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolean; canBuild: boolean; waiting: number; onShow(): void }) {
+  const { proposal: p, busy, whole } = props;
+  const [text, setText] = useState('');
+  // The agent's account of the plan keeps to three lines, however much it wrote, so the bar never
+  // covers the map. "More" opens the rest; it is offered only when something is cut off.
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const words = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const el = words.current;
+    if (!el) return;
+    const measure = () => !open && setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [p.summary, open]);
+  useEffect(() => setOpen(false), [p.summary]);
+  const revise = () => {
+    if (!text.trim() || busy) return;
+    post({ type: 'proposalRevise', text: text.trim() });
+    setText('');
+  };
+  // On a project with nothing built everything in the plan is new, so the word is left out.
+  const parts = [p.nodes.length ? plural(p.nodes.length, whole ? 'block' : 'new block') : '', p.edges.length ? plural(p.edges.length, whole ? 'connection' : 'new connection') : ''].filter(Boolean);
+  return (
+    <section id="proposal" aria-label={whole ? 'The plan' : 'Suggestion'}>
+      <div className="words">
+        <strong>
+          {whole ? 'The plan' : 'Suggested'}: {parts.join(' and ') || 'no new blocks'}
+        </strong>
+        {p.summary && (
+          <p ref={words} className={open ? undefined : 'brief'}>
+            {p.summary}
+          </p>
+        )}
+        {p.summary && (cut || open) && (
+          <button className="link" type="button" onClick={() => setOpen(!open)}>
+            {open ? 'Less' : 'More'}
+          </button>
+        )}
+        <span>Shown dashed on the map. Nothing is built yet.</span>
+      </div>
+      <div className="row">
+        <button type="button" onClick={props.onShow}>
+          ▶ Show me
+        </button>
+        {props.canBuild && (
+          <button className="primary" type="button" disabled={busy} onClick={() => post({ type: 'proposalAccept' })}>
+            Build it
+          </button>
+        )}
+        {props.canBuild && props.waiting > 0 && (
+          <span className="waiting" title="The other changes you marked on the canvas are made together with it">
+            + {plural(props.waiting, 'canvas change')}
+          </span>
+        )}
+        <input
+          type="text"
+          value={text}
+          disabled={busy || !props.canBuild}
+          aria-label="What should be different about the suggestion"
+          placeholder={busy ? 'Working…' : 'Want it different? Say how, then press Enter'}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && revise()}
+        />
+        <button type="button" disabled={busy} onClick={() => post({ type: 'proposalDiscard' })}>
+          Discard
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** The caption and controls of the walk-through. */
+function TourBar(props: {
+  step: M.TourStep;
+  at: number;
+  of: number;
+  playing: boolean;
+  onGo(i: number, playing: boolean): void;
+  onClose(): void;
+  /** Tells the inside of the current block, when it has a flow of its own. */
+  onDetails: (() => void) | null;
+  /** The walk-through this one was opened from, to go back to. */
+  up: { label: string; go(): void } | null;
+  /** Asks the agent to reword the map in everyday language. */
+  onPlain: (() => void) | null;
+}) {
+  const { step, at, of, playing, onGo, onClose, onDetails, up, onPlain } = props;
+  const last = at === of - 1;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <section id="tour" aria-label="Walk-through" aria-live="polite">
+      <span className="count">
+        {at + 1} / {of}
+      </span>
+      <div className="words">
+        <strong>{step.label}</strong>
+        {step.summary && <p>{step.summary}</p>}
+        {step.from && (
+          <span className="arrives">
+            {step.carries ? `It gets ${step.carries} from “${step.from}”.` : `This comes after “${step.from}”.`}
+          </span>
+        )}
+        {onPlain && (
+          <button className="link" type="button" onClick={onPlain} title="Asks the agent to reword every name and explanation on this map for someone who has never programmed. The code is not changed.">
+            Hard to follow? Rewrite in plain words
+          </button>
+        )}
+      </div>
+      <div className="buttons">
+        <button type="button" disabled={at === 0} onClick={() => onGo(at - 1, false)}>
+          Back
+        </button>
+        {last && !playing && !up ? (
+          <button className="primary" type="button" onClick={() => onGo(0, true)}>
+            Replay
+          </button>
+        ) : last && !playing ? (
+          <button type="button" onClick={() => onGo(0, true)}>
+            Replay
+          </button>
+        ) : (
+          <button type="button" onClick={() => onGo(at, !playing)}>
+            {playing ? 'Pause' : 'Resume'}
+          </button>
+        )}
+        <button type="button" disabled={last} onClick={() => onGo(at + 1, false)}>
+          Next
+        </button>
+        {onDetails && (
+          <button className="primary" type="button" onClick={onDetails} title="Pause here and walk through what happens inside this block">
+            Details
+          </button>
+        )}
+        {up && (
+          <button
+            className={last && !playing ? 'primary' : undefined}
+            type="button"
+            onClick={up.go}
+            title={`Go back to ${up.label} and carry on from where you left it`}
+          >
+            ↑ Back up
+          </button>
+        )}
+        <button type="button" aria-label="Close the walk-through" title="Close (Esc)" onClick={onClose}>
+          ×
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** Where the block being looked into lives in the project: its folder, and how much code it holds. */
+function Where({ place, onShow }: { place: M.Place; onShow: (() => void) | null }) {
+  const parts = place.path.split('/');
+  const short = parts.length > 3 ? '…/' + parts.slice(-2).join('/') : place.path;
+  const words = (
+    <>
+      <svg viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M1.5 3.5A1 1 0 0 1 2.5 2.5H5l1 1.2h3.5a1 1 0 0 1 1 1v4.8a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1z" />
+      </svg>
+      <span className="path">{short}</span>
+      {place.files > 0 && (
+        <span className="n">
+          {M.count(place.files)} code {place.files === 1 ? 'file' : 'files'}
+        </span>
+      )}
+    </>
+  );
+  return onShow ? (
+    <button className="where" type="button" title={`${place.path}: show it in the file list`} onClick={onShow}>
+      {words}
+    </button>
+  ) : (
+    <span className="where" title={place.path}>
+      {words}
+    </span>
+  );
+}
+
+/** Finds a block by name anywhere in the map. */
+function Find({ nodes, onPick }: { nodes: M.GraphNode[]; onPick(node: M.GraphNode): void }) {
+  const [text, setText] = useState('');
+  const words = text.trim().toLowerCase();
+  const hits = words ? nodes.filter((n) => n.label.toLowerCase().includes(words)).slice(0, 8) : [];
+  const pick = (n: M.GraphNode) => {
+    setText('');
+    onPick(n);
+  };
+  return (
+    <div id="find">
+      <input
+        type="text"
+        value={text}
+        placeholder="Find a block"
+        aria-label="Find a block"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && hits[0]) pick(hits[0]);
+          if (e.key === 'Escape') setText('');
+        }}
+      />
+      {words && (
+        <ul role="listbox" aria-label="Blocks found">
+          {hits.map((n) => (
+            <li key={n.id}>
+              <button type="button" role="option" aria-selected="false" onClick={() => pick(n)}>
+                {n.label}
+              </button>
+            </li>
+          ))}
+          {!hits.length && <li className="none">No block with that name</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Empty({ state, agentName, onSketch }: { state: CanvasState; agentName: string | null; onSketch(): void }) {
+  const [task, setTask] = useState('');
+  const hasCode = state.sourceCount > 0;
+  const build = () => {
+    if (!task.trim()) return;
+    post({ type: 'runAgent', task: 'build', text: task.trim() });
+    setTask('');
+  };
+  // A project that starts here can be seen as a plan before any of it is built.
+  const plan = () => {
+    if (!task.trim()) return;
+    post({ type: 'plan', text: task.trim(), inside: null });
+    setTask('');
+  };
+
+  if (state.hasGraph) {
+    return (
+      <div id="empty">
+        <h2>The map is empty</h2>
+        <p>Ask your coding agent to plan or build something. Blocks appear here as it works.</p>
+      </div>
+    );
+  }
+
+  if (!agentName) {
+    return (
+      <div id="empty">
+        <h2>No map yet</h2>
+        <p>
+          The canvas works with Claude Code or Codex, and neither was found on this machine. Install one and reopen
+          the canvas. To use another agent, set up the instructions and ask it to map the project yourself.
+        </p>
+        <div className="row">
+          <button className="primary" type="button" onClick={() => post({ type: 'getAgent' })}>
+            Get Claude Code
+          </button>
+          <button type="button" onClick={() => post({ type: 'setupAgent' })}>
+            Set up agent instructions
+          </button>
+          <button type="button" onClick={() => post({ type: 'createExample' })}>
+            Try the example map
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const waiting = state.agentRunning;
+  return (
+    <div id="empty">
+      <h2>{waiting ? `${agentName} is working` : 'No map yet'}</h2>
+      {waiting ? (
+        <p>
+          Blocks appear here as soon as {agentName} writes the map.
+          {state.activity?.running
+            ? ' Its progress is shown above.'
+            : ' It is running in the terminal below and may be waiting there for your permission.'}
+        </p>
+      ) : (
+        <p>
+          {state.sourceCount > M.BIG_PROJECT
+            ? `This project has ${M.count(state.sourceCount)} source files, too many to draw in one go. ${agentName} draws the main parts first. Then you open any part to have its inside drawn. It will not change your code.`
+            : hasCode
+            ? `This project has ${plural(state.sourceCount, 'source file')}. ${agentName} can read them and draw the map. It will not change your code.`
+            : `This project has no code yet. Describe what you want, or sketch it as blocks. With “Plan it first”, ${agentName} shows its plan here and builds nothing until you agree.`}
+        </p>
+      )}
+      {hasCode && !waiting && (
+        <div className="row">
+          <button className="primary" type="button" onClick={() => post({ type: 'runAgent', task: 'map' })}>
+            Map this project
+          </button>
+        </div>
+      )}
+      <div className="build">
+        <textarea
+          rows={3}
+          value={task}
+          onChange={(e) => setTask(e.target.value)}
+          aria-label="What should the agent build"
+          placeholder={
+            hasCode
+              ? 'Or describe something to build or change.'
+              : 'For example: a model that tells cats from dogs in camera frames and opens the right pet door.'
+          }
+        />
+        <div className="row">
+          {!hasCode && (
+            <button className="primary" type="button" disabled={!task.trim() || waiting} onClick={plan}>
+              Plan it first
+            </button>
+          )}
+          <button className={hasCode && waiting ? 'primary' : undefined} type="button" disabled={!task.trim()} onClick={build}>
+            Build with {agentName}
+          </button>
+          {!hasCode && (
+            <button type="button" disabled={waiting} onClick={onSketch} title="Start from a blank canvas: draw the parts you have in mind and connect them">
+              Sketch it myself
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="small">
+        {agentName === 'Claude Code'
+          ? 'Claude Code works in the background: it can read and edit files in this project, but not run commands.'
+          : `${agentName} runs in a VS Code terminal and asks before it acts, as usual.`}{' '}
+        Starting it adds a VibeCanvas section to CLAUDE.md and AGENTS.md and a map check to .claude/settings.json.{' '}
+        <button className="link" type="button" onClick={() => post({ type: 'createExample' })}>
+          Try the example map
+        </button>{' '}
+        instead.
+      </p>
+    </div>
+  );
+}

@@ -1,0 +1,1234 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as M from '../src/shared/model.ts';
+import * as R from '../src/shared/requests.ts';
+import { graph as example } from './fixture.ts';
+import { graph as shipped } from '../src/extension/example.ts';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { HOOK_FILE, guide, hookScript, prompts, upsertPointer, withHook } from '../src/extension/agentGuide.ts';
+
+const { graph, problems } = M.normalizeGraph(example);
+
+test('example is clean', () => {
+  assert.deepEqual(problems, []);
+  assert.equal(graph.nodes.length, 10);
+  assert.equal(graph.edges.length, 8);
+});
+
+test('bad input is repaired and reported', () => {
+  const r = M.normalizeGraph({
+    nodes: [
+      { id: 'a', status: 'done' },
+      { id: 'a' },
+      { label: 'no id' },
+      { id: 'b', parent: 'ghost' },
+      { id: 'c', parent: 'd' },
+      { id: 'd', parent: 'c' },
+    ],
+    edges: [{ from: 'a', to: 'zzz' }, { from: 'a', to: 'b' }, { from: 'a', to: 'b' }, { from: 'a' }, { from: 'a', to: 'a' }],
+  });
+  assert.deepEqual(r.graph.nodes.map((n) => n.id), ['a', 'b', 'c', 'd']);
+  assert.equal(r.graph.nodes[0].status, 'planned');
+  assert.equal(r.graph.nodes[1].parent, null);
+  assert.ok(r.graph.nodes.filter((n) => n.id === 'c' || n.id === 'd').some((n) => n.parent === null));
+  assert.equal(r.graph.edges.length, 1);
+  assert.equal(r.problems.length, 7);
+  assert.equal(M.normalizeGraph(null).problems.length, 1);
+  assert.equal(M.normalizeGraph([]).problems.length, 1);
+});
+
+test('top level lifts connections to parent blocks', () => {
+  const v = M.levelView(graph, null);
+  assert.deepEqual(v.nodes.map((n) => n.id), ['camera', 'preprocess', 'model', 'decide', 'door', 'notify']);
+  assert.equal(v.stubs.length, 0);
+  assert.deepEqual(
+    v.edges.map((e) => `${e.from}>${e.to}`).sort(),
+    ['camera>notify', 'camera>preprocess', 'decide>door', 'decide>notify', 'model>decide', 'preprocess>model']
+  );
+  assert.equal(v.nodes.find((n) => n.id === 'model')!.childCount, 2);
+});
+
+test('inside a block, outside ends become stubs', () => {
+  const v = M.levelView(graph, 'model');
+  assert.deepEqual(v.nodes.map((n) => n.id), ['backbone', 'head']);
+  assert.deepEqual(v.stubs.map((s) => `${s.side}:${s.label}`).sort(), ['in:Preprocessing', 'out:Decision rules']);
+  assert.equal(v.edges.length, 3);
+  assert.deepEqual(v.crumbs.map((c) => c.id), ['model']);
+  const pos = M.positions(v, {});
+  assert.ok(pos['in:preprocess'].x < pos.backbone.x && pos['out:decide'].x > pos.head.x);
+});
+
+test('inside a block, the row keeps to the block\'s own parts where it can', () => {
+  // The way in and the way out both lead to the same outside block. Two rows are equally long: in → a → out
+  // and in → a → b. The second shows more of what the level is about.
+  const g = M.normalizeGraph({
+    nodes: [{ id: 'outside' }, { id: 'p' }, { id: 'a', parent: 'p' }, { id: 'b', parent: 'p' }],
+    edges: [
+      { from: 'outside', to: 'a', main: true },
+      { from: 'a', to: 'outside', main: true },
+      { from: 'a', to: 'b', main: true },
+    ],
+  }).graph;
+  const view = M.levelView(g, 'p');
+  const laid = M.autoLayout(view);
+  assert.deepEqual(laid.row, ['in:outside', 'a', 'b']);
+  assert.ok(laid.pos['in:outside'].y + 18 === laid.pos.a.y + M.NODE_H / 2 && laid.pos.a.y === laid.pos.b.y, 'the way in and both parts share one line');
+  assert.notEqual(laid.pos['out:outside'].y, laid.pos['in:outside'].y, 'the way back out hangs off the row');
+  assertTidy(view, laid, 'own parts first');
+});
+
+test('blocks dragged under an older arrangement go back to their automatic places', () => {
+  const dragged = { camera: { x: 1, y: 2 } };
+  assert.deepEqual(M.layoutToSave(dragged), { arrangement: M.ARRANGEMENT, positions: dragged });
+  assert.deepEqual(M.savedLayout(M.layoutToSave(dragged)), dragged);
+  // Saved before arrangements were numbered, or under another one: let go.
+  assert.deepEqual(M.savedLayout(dragged), {});
+  assert.deepEqual(M.savedLayout({ arrangement: M.ARRANGEMENT - 1, positions: dragged }), {});
+  // A damaged file loses only what is damaged.
+  assert.deepEqual(M.savedLayout({ arrangement: M.ARRANGEMENT, positions: { a: { x: 'left', y: 2 }, b: null, c: { x: 3, y: 4 } } }), { c: { x: 3, y: 4 } });
+  for (const junk of [null, undefined, 3, 'x', [], { arrangement: M.ARRANGEMENT }, { arrangement: M.ARRANGEMENT, positions: 7 }]) assert.deepEqual(M.savedLayout(junk), {});
+});
+
+test('unknown level falls back to the top', () => {
+  assert.equal(M.levelView(graph, 'nope').level, null);
+});
+
+test('requests overlay the map and become feedback', () => {
+  let items: M.Item[] = [];
+  items = R.addPrompt(items, 'head', 'use three classes');
+  items = R.requestRemoveNode(items, 'notify');
+  items = R.requestRemoveNode(items, 'notify');
+  const added = R.requestBlock(items, null);
+  items = R.updateItem(added.items, added.items.at(-1)!.id, { label: 'Logger' });
+  items = R.requestEdge(graph, items, 'decide', added.tempId);
+  items = R.requestEdge(graph, items, 'decide', added.tempId);
+  items = R.requestEdge(graph, items, 'decide', 'door'); // already on the map
+  items = R.requestRemoveEdge(items, 'camera', 'notify');
+  items = R.addNote(items, 'keep it small');
+  assert.equal(items.length, 6);
+  assert.deepEqual(M.normalizeItems({ items: [...items, { id: 'x', type: 'bogus' }] }), items);
+
+  const v = M.levelView(graph, null, items);
+  assert.equal(v.nodes.find((n) => n.id === 'model')!.prompts, 1);
+  assert.equal(v.nodes.find((n) => n.id === 'notify')!.removing, true);
+  assert.equal(v.nodes.find((n) => n.id === added.tempId)!.requested, true);
+  assert.equal(v.edges.find((e) => e.id === M.edgeKey('decide', added.tempId))!.requested, true);
+  assert.equal(v.edges.find((e) => e.id === M.edgeKey('camera', 'notify'))!.removing, true);
+  assert.equal(v.edges.find((e) => e.id === M.edgeKey('decide', 'notify'))!.removing, false);
+
+  // A requested block does not move the blocks that already exist.
+  const before = M.positions(M.levelView(graph, null), {});
+  const after = M.positions(v, {});
+  for (const id of Object.keys(before)) assert.deepEqual(after[id], before[id]);
+  assert.ok(after[added.tempId].y > Math.max(...Object.values(before).map((p) => p.y)));
+
+  const md = M.feedbackMarkdown(graph, items);
+  for (const s of ['`head` (Cat/dog head)', 'use three classes', 'Remove block `notify`', 'Add a block "Logger"', added.tempId, 'Connect', 'Disconnect', 'keep it small', 'src/model/head.py', 'delete this file']) {
+    assert.ok(md.includes(s), 'feedback should mention: ' + s);
+  }
+  assert.ok(!M.feedbackMarkdown(graph, items.map((i) => ({ ...i, state: 'sent' as const }))).includes('## Changes'));
+
+  // Discarding the requested block takes its connection with it.
+  const fewer = R.dropItem(items, items.find((i) => i.type === 'addNode')!.id);
+  assert.ok(!fewer.some((i) => i.type === 'addNode' || i.type === 'addEdge'));
+  assert.deepEqual(R.describeItem(items[0], (id) => id.toUpperCase()), ['Change HEAD', 'use three classes']);
+});
+
+test('drift rolls up to parents', () => {
+  const v = M.levelView(graph, null, [], {
+    head: { changed: ['src/model/head.py'], missing: [] },
+    crop: { changed: [], missing: ['x'] },
+  });
+  assert.deepEqual(v.nodes.find((n) => n.id === 'model')!.changed, ['src/model/head.py']);
+  assert.deepEqual(v.nodes.find((n) => n.id === 'preprocess')!.missing, ['x']);
+});
+
+/** Points along a drawn line, for checking what it passes through. */
+function along(path: string): M.Point[] {
+  const nums = path.replace(/[MLCQ,]/g, ' ').trim().split(/\s+/).map(Number);
+  const cmds = [...path.matchAll(/[MLCQ]/g)].map((m) => m[0]);
+  const out: M.Point[] = [];
+  let at = { x: 0, y: 0 };
+  let i = 0;
+  const take = () => ({ x: nums[i++], y: nums[i++] });
+  for (const c of cmds) {
+    const ctrl = c === 'C' ? [take(), take()] : c === 'Q' ? [take()] : [];
+    const to = take();
+    for (let k = 1; c !== 'M' && k <= 24; k++) {
+      const t = k / 24;
+      const u = 1 - t;
+      const mix = (a: number, b: number, cc: number, d: number) => u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * cc + t * t * t * d;
+      // A straight piece and a piece with one bend are the same curve with its handles moved.
+      const [p1, p2] = c === 'C' ? ctrl : c === 'Q' ? [{ x: at.x + (2 / 3) * (ctrl[0].x - at.x), y: at.y + (2 / 3) * (ctrl[0].y - at.y) }, { x: to.x + (2 / 3) * (ctrl[0].x - to.x), y: to.y + (2 / 3) * (ctrl[0].y - to.y) }] : [at, to];
+      out.push({ x: mix(at.x, p1.x, p2.x, to.x), y: mix(at.y, p1.y, p2.y, to.y) });
+    }
+    at = to;
+  }
+  assert.equal(i, nums.length, 'every number of the path is used: ' + path);
+  return out;
+}
+
+/** Every block, link pill and frame of an arrangement, as boxes. */
+function boxesOf(view: M.LevelView, laid: M.Arrangement): (M.Box & { id: string })[] {
+  return [
+    ...view.nodes.filter((n) => laid.pos[n.id]).map((n) => ({ id: n.id, ...laid.pos[n.id], w: M.NODE_W, h: M.NODE_H })),
+    ...view.stubs.map((st) => ({ id: st.id, ...laid.pos[st.id], w: M.STUB_W, h: M.STUB_H })),
+  ];
+}
+
+/** Checks that nothing overlaps and that no line runs through a block it does not belong to. */
+function assertTidy(view: M.LevelView, laid: M.Arrangement, what: string) {
+  const boxes = boxesOf(view, laid);
+  assert.equal(boxes.every((b) => Number.isInteger(b.x) && Number.isInteger(b.y)), true, `${what}: everything is placed on whole pixels`);
+  for (const a of boxes) for (const b of boxes) {
+    if (a.id < b.id) assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${what}: ${a.id} overlaps ${b.id}`);
+  }
+  const visible = new Set(view.edges.filter((e) => e.main).flatMap((e) => [e.from, e.to]));
+  const inside = (id: string): string[] => {
+    const n = view.nodes.find((m) => m.id === id);
+    return n?.inside ? [n.inside, ...inside(n.inside)] : [];
+  };
+  for (const e of view.edges) {
+    const route = laid.routes[e.id];
+    assert.ok(route, `${what}: ${e.id} has a route`);
+    assert.match(route.path, /^M [\d.-]+ [\d.-]+ /);
+    const own = new Set([e.from, e.to, ...inside(e.from), ...inside(e.to)]);
+    for (const b of boxes) {
+      // Links to the outside that stay out of sight are not walked around.
+      if (own.has(b.id) || (view.stubs.some((st) => st.id === b.id) && !visible.has(b.id))) continue;
+      const hit = along(route.path).find((p) => p.x > b.x + 1 && p.x < b.x + b.w - 1 && p.y > b.y + 1 && p.y < b.y + b.h - 1);
+      assert.equal(hit, undefined, `${what}: the line ${e.id} runs through ${b.id}`);
+    }
+    const label = route.label;
+    for (const b of boxes) {
+      if (view.stubs.some((st) => st.id === b.id) && !visible.has(b.id)) continue;
+      assert.ok(label.x <= b.x || label.x >= b.x + b.w || label.y <= b.y || label.y >= b.y + b.h, `${what}: the label of ${e.id} sits on ${b.id}`);
+    }
+  }
+}
+
+test('the main flow is one straight row, read left to right, and the rest hangs off it', () => {
+  const view = M.levelView(graph, null);
+  const laid = M.autoLayout(view);
+  const { pos } = laid;
+  assert.deepEqual(laid.row, ['camera', 'preprocess', 'model', 'decide', 'door']);
+  for (const id of laid.row) assert.equal(pos[id].y, pos.camera.y, `${id} is on the row`);
+  assert.ok(pos.camera.x === 0 && pos.camera.x < pos.preprocess.x && pos.preprocess.x < pos.model.x && pos.model.x < pos.decide.x && pos.decide.x < pos.door.x);
+  // The phone alert is off the main flow: it hangs under the row, between the two blocks that feed it.
+  assert.ok(pos.notify.y >= pos.camera.y + M.NODE_H + 40, 'a helper hangs below the row');
+  assert.ok(pos.notify.x > pos.camera.x && pos.notify.x < pos.decide.x);
+  assertTidy(view, laid, 'top');
+  // The lines of the row are straight, and each line of a block starts from a point of its own.
+  for (const e of view.edges.filter((x) => x.main)) {
+    const [a, b] = laid.routes[e.id].points;
+    assert.deepEqual([a.x, a.y, b.x, b.y], [pos[e.from].x + M.NODE_W, pos[e.from].y + M.NODE_H / 2, pos[e.to].x, pos[e.to].y + M.NODE_H / 2], `${e.id} runs straight along the row`);
+    assert.match(laid.routes[e.id].path, /^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/);
+  }
+  const starts = view.edges.filter((e) => e.from === 'camera').map((e) => JSON.stringify(laid.routes[e.id].points[0]));
+  assert.equal(new Set(starts).size, starts.length);
+  // A helper is joined from above or below, never through the row.
+  const toNotify = laid.routes['decide→notify'].points;
+  assert.equal(toNotify[0].y, pos.decide.y + M.NODE_H, 'leaves the bottom of the block on the row');
+  assert.equal(toNotify[1].y, pos.notify.y, 'arrives at the top of the helper');
+
+  const loop = M.normalizeGraph({
+    nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'a' }],
+  }).graph;
+  const round = M.levelView(loop, null);
+  assert.deepEqual(M.autoLayout(round).row, ['a', 'b', 'c']);
+  assertTidy(round, M.autoLayout(round), 'loop');
+  assert.deepEqual(M.autoLayout({ nodes: [], edges: [] }), { pos: {}, frames: {}, routes: {}, row: [] });
+});
+
+test('the row starts where the story starts, and helpers stay close to what they belong to', () => {
+  const make = (nodes: object[], edges: object[]) => M.levelView(M.normalizeGraph({ nodes, edges }).graph, null);
+  // Two-way connections all along: the order they were written in says where the story starts.
+  const site = make(
+    [{ id: 'records', kind: 'store' }, { id: 'server', kind: 'service' }, { id: 'website', kind: 'ui' }, { id: 'emails' }, { id: 'checks' }, { id: 'tools' }, { id: 'post', kind: 'external' }],
+    [
+      { from: 'website', to: 'server', main: true }, { from: 'server', to: 'records', main: true }, { from: 'records', to: 'server' }, { from: 'server', to: 'website', main: true },
+      { from: 'emails', to: 'server' }, { from: 'server', to: 'post' }, { from: 'post', to: 'website' }, { from: 'server', to: 'tools' }, { from: 'tools', to: 'website' },
+      { from: 'checks', to: 'website' }, { from: 'checks', to: 'server' }, { from: 'post', to: 'checks' },
+    ]
+  );
+  const laid = M.autoLayout(site);
+  assert.deepEqual(laid.row, ['website', 'server', 'records']);
+  assertTidy(site, laid, 'website');
+  const rowY = laid.pos.website.y;
+  const helpers = ['emails', 'checks', 'tools', 'post'];
+  // Four helpers around two blocks do not all fit on one side: they are shared out above and below.
+  assert.deepEqual(helpers.map((id) => Math.sign(laid.pos[id].y - rowY)).sort(), [-1, -1, 1, 1]);
+  for (const id of helpers) {
+    assert.ok(laid.pos[id].x >= 0, `${id} does not stick out before the start of the row`);
+    assert.ok(laid.pos[id].x + M.NODE_W <= laid.pos.records.x, `${id} stays by the two blocks it belongs to`);
+  }
+  // Helpers that work together stay on the same side, so their line does not cut through the row.
+  assert.equal(Math.sign(laid.pos.post.y - rowY), Math.sign(laid.pos.checks.y - rowY));
+
+  // A loop with no clear start begins where a person meets the system, as the walk-through does.
+  const ring = make(
+    [{ id: 'keeper', kind: 'service' }, { id: 'screen', kind: 'ui' }, { id: 'helper', kind: 'external' }, { id: 'notes', kind: 'store' }],
+    [{ from: 'keeper', to: 'screen', main: true }, { from: 'screen', to: 'keeper', main: true }, { from: 'keeper', to: 'helper', main: true }, { from: 'helper', to: 'notes', main: true }, { from: 'notes', to: 'keeper', main: true }]
+  );
+  const turned = M.autoLayout(ring);
+  assert.deepEqual(turned.row, ['screen', 'keeper', 'helper', 'notes']);
+  assert.deepEqual(M.tour(ring).map((st) => st.node), turned.row, 'the walk-through moves along the row');
+  // The connection that closes the loop goes over the top of the row, not through the block in between.
+  assertTidy(ring, turned, 'ring');
+  assert.ok(turned.routes['notes→keeper'].label.y < turned.pos.keeper.y);
+
+  // One or two helpers sit under the row, so the story is the first thing read.
+  const small = make([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'log' }, { id: 'settings' }], [{ from: 'a', to: 'b', main: true }, { from: 'b', to: 'c', main: true }, { from: 'b', to: 'log' }, { from: 'settings', to: 'b' }]);
+  const few = M.autoLayout(small);
+  for (const id of ['log', 'settings']) assert.ok(few.pos[id].y > few.pos.b.y + M.NODE_H, `${id} hangs below`);
+  assertTidy(small, few, 'small');
+  // A helper of a helper sits right beside it.
+  const chain = make([{ id: 'a' }, { id: 'b' }, { id: 'checks' }, { id: 'packing' }], [{ from: 'a', to: 'b', main: true }, { from: 'b', to: 'checks' }, { from: 'packing', to: 'checks' }]);
+  const beside = M.autoLayout(chain);
+  assert.equal(beside.pos.packing.y, beside.pos.checks.y);
+  assert.equal(Math.abs(beside.pos.packing.x - beside.pos.checks.x), M.NODE_W + 40);
+  assertTidy(chain, beside, 'chain');
+
+  // Blocks with no connections, and groups that have nothing to do with the main flow, go underneath.
+  const loose = make([{ id: 'a' }, { id: 'b' }, { id: 'x' }, { id: 'y' }, { id: 'alone' }], [{ from: 'a', to: 'b', main: true }, { from: 'x', to: 'y' }]);
+  const apart = M.autoLayout(loose);
+  assert.deepEqual(apart.row, ['a', 'b']);
+  assert.ok(apart.pos.x.y > apart.pos.a.y + M.NODE_H && apart.pos.alone.y > apart.pos.x.y + M.NODE_H);
+  assertTidy(loose, apart, 'loose');
+  // A level of parts with nothing between them, such as a handful of pages, is set out in even rows.
+  const tiles = (count: number) => {
+    const view = make(Array.from({ length: count }, (_, i) => ({ id: 't' + i })), []);
+    const laid = M.autoLayout(view);
+    assertTidy(view, laid, `${count} tiles`);
+    assert.deepEqual(laid.row, []);
+    const perRow = new Map<number, number>();
+    for (const id of Object.keys(laid.pos)) perRow.set(laid.pos[id].y, (perRow.get(laid.pos[id].y) ?? 0) + 1);
+    return [...perRow.entries()].sort((a, b) => a[0] - b[0]).map(([, n]) => n);
+  };
+  assert.deepEqual(tiles(4), [4]);
+  assert.deepEqual(tiles(5), [3, 2]);
+  assert.deepEqual(tiles(7), [4, 3]);
+  assert.deepEqual(tiles(8), [4, 4]);
+  assert.deepEqual(tiles(10), [4, 3, 3]);
+  // Nothing connected at all: still set out without overlap.
+  const scattered = make(['p', 'q', 'r', 's', 't'].map((id) => ({ id })), []);
+  assertTidy(scattered, M.autoLayout(scattered), 'scattered');
+
+  // A level far busier than a map should be still comes out tidy, and in good time.
+  const many = make(
+    Array.from({ length: 30 }, (_, i) => ({ id: 'n' + i })),
+    Array.from({ length: 29 }, (_, i) => ({ from: 'n' + (i < 6 ? i : i % 6), to: 'n' + (i + 1), main: i < 6 }))
+  );
+  const started = Date.now();
+  const crowd = M.autoLayout(many);
+  assert.ok(Date.now() - started < 2000, 'a busy level is laid out quickly');
+  assert.deepEqual(crowd.row, ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6']);
+  const all = boxesOf(many, crowd);
+  for (const a of all) for (const b of all) if (a.id < b.id) assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.id} overlaps ${b.id}`);
+});
+
+test('every level of the example is laid out with its lines clear of the blocks', () => {
+  for (const level of [null, 'model', 'preprocess']) {
+    const view = M.levelView(graph, level);
+    assertTidy(view, M.arrange(view, {}), String(level));
+  }
+  // Inside a block the row runs from the link that comes in to the link that goes out.
+  const inside = M.levelView(graph, 'model');
+  assert.deepEqual(M.arrange(inside, {}).row, ['in:preprocess', 'backbone', 'head', 'out:decide']);
+});
+
+test('maps nobody planned for still come out tidy', () => {
+  // Three hundred made-up maps: blocks inside blocks, connections anywhere, any of them opened in place.
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const pick = (n: number) => Math.floor(rnd() * n);
+  let views = 0;
+  for (let run = 0; run < 300; run++) {
+    const n = 2 + pick(13);
+    const nodes: { id: string; kind: string; parent: string | null }[] = Array.from({ length: n }, (_, i) => ({ id: 'n' + i, kind: ['ui', 'process', 'store', 'input', 'service'][pick(5)], parent: null }));
+    for (let i = 1; i < n; i++) {
+      if (rnd() >= 0.35) continue;
+      const p = nodes[pick(i)];
+      if (!p.parent || !nodes.find((x) => x.id === p.parent)!.parent) nodes[i].parent = p.id;
+    }
+    const edges: { from: string; to: string; main: boolean }[] = [];
+    for (let k = pick(n * 2 + 1); k > 0; k--) {
+      const a = pick(n);
+      const b = pick(n);
+      if (a !== b) edges.push({ from: 'n' + a, to: 'n' + b, main: rnd() < 0.35 });
+    }
+    const made = M.normalizeGraph({ nodes, edges }).graph;
+    const parents = made.nodes.filter((x) => made.nodes.some((y) => y.parent === x.id)).map((x) => x.id);
+    for (const level of [null, ...parents]) {
+      const open = new Set(parents.filter(() => rnd() < 0.5));
+      const view = M.levelView(made, level, [], {}, open);
+      const started = Date.now();
+      const laid = M.arrange(view, {});
+      const what = `made-up map ${run}, level ${level}, opened ${[...open].join(' ')}`;
+      assert.ok(Date.now() - started < 2000, `${what}: laid out in good time`);
+      assertTidy(view, laid, what);
+      // A frame holds its own blocks and no others.
+      const within = (id: string): string[] => {
+        const inside = view.nodes.find((m) => m.id === id)?.inside;
+        return inside ? [inside, ...within(inside)] : [];
+      };
+      for (const [id, f] of Object.entries(laid.frames)) {
+        for (const b of boxesOf(view, laid)) {
+          const clear = b.x + b.w <= f.x || b.x >= f.x + f.w || b.y + b.h <= f.y || b.y >= f.y + f.h;
+          const held = b.x >= f.x && b.x + b.w <= f.x + f.w && b.y >= f.y && b.y + b.h <= f.y + f.h;
+          assert.ok(within(b.id).includes(id) ? held : clear, `${what}: the frame of ${id} and ${b.id}`);
+        }
+      }
+      for (const id of laid.row) assert.ok(laid.pos[id] || laid.frames[id], `${what}: ${id} on the row is in the picture`);
+      views++;
+    }
+  }
+  assert.ok(views > 600, 'enough views were tried');
+});
+
+test('a dragged block gives up the laid-out routes of its connections only', () => {
+  const view = M.levelView(graph, null);
+  const auto = M.arrange(view, {});
+  const moved = M.arrange(view, { model: { x: auto.pos.model.x + 40, y: auto.pos.model.y + 200 } });
+  const touching = view.edges.filter((e) => e.from === 'model' || e.to === 'model');
+  assert.ok(touching.length > 0);
+  for (const e of view.edges) assert.equal(e.id in moved.routes, !touching.includes(e), e.id);
+  assert.deepEqual(moved.pos.camera, auto.pos.camera, 'other blocks stay put');
+  // A saved position equal to the automatic one does not count as moved.
+  assert.equal(Object.keys(M.arrange(view, { model: auto.pos.model }).routes).length, view.edges.length);
+});
+
+test('connections running both ways between two blocks are drawn as one two-way line', () => {
+  const g = M.normalizeGraph({
+    nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+    edges: [
+      { from: 'a', to: 'b', label: 'question' },
+      { from: 'b', to: 'a', label: 'answer' },
+      { from: 'b', to: 'c', label: 'log' },
+    ],
+  }).graph;
+  const view = M.levelView(g, null);
+  assert.equal(view.edges.length, 2);
+  const pair = view.edges[0];
+  assert.deepEqual([pair.from, pair.to, pair.both, pair.label, pair.backLabel, pair.members.length], ['a', 'b', true, 'question', 'answer', 2]);
+  assert.deepEqual(M.edgeLabelLines(pair, true), ['→ question', '← answer']);
+  assert.deepEqual(M.edgeLabelLines(pair, false), ['← question', '→ answer']);
+  assert.deepEqual(M.edgeLabelLines(view.edges[1], true), ['log']);
+  assert.equal(M.edgeLabelLines({ label: 'x'.repeat(50), both: false, backLabel: '' }, true)[0].length, 30);
+
+  // A direction the user asked to remove, or to add, stays its own line so it can be shown as such.
+  const items = [{ id: 'r', type: 'removeEdge' as const, from: 'b', to: 'a', label: '', state: 'draft' as const }];
+  const withRemoval = M.levelView(g, null, items);
+  assert.equal(withRemoval.edges.length, 3);
+  assert.equal(withRemoval.edges.some((e) => e.both), false);
+});
+
+test('a dragged block is joined by a line that avoids what is in its way', () => {
+  const box = (x: number, y: number): M.Box => ({ x, y, w: M.NODE_W, h: M.NODE_H });
+  const direct = M.routeEdge(box(0, 0), box(330, 0), []);
+  assert.equal(direct.path, `M ${M.NODE_W} ${M.NODE_H / 2} L 330 ${M.NODE_H / 2}`);
+  assert.equal(direct.label.y, M.NODE_H / 2);
+  const around = M.routeEdge(box(0, 0), box(660, 0), [box(330, 0)]);
+  assert.ok(around.label.y < 0, 'the line goes over the block in between');
+  assert.equal(along(around.path).some((p) => p.x > 330 && p.x < 330 + M.NODE_W && p.y > 0 && p.y < M.NODE_H), false);
+  const stacked = M.routeEdge(box(0, 0), box(0, 300), []);
+  assert.equal(stacked.path, `M ${M.NODE_W / 2} ${M.NODE_H} L ${M.NODE_W / 2} 300`, 'straight down from the bottom edge');
+  // Something standing between two blocks, one above the other, is stepped around.
+  const past = M.routeEdge(box(0, 0), box(0, 400), [box(0, 160)]);
+  assert.equal(along(past.path).some((p) => p.x > 0 && p.x < M.NODE_W && p.y > 160 && p.y < 160 + M.NODE_H), false);
+  // To the left, and lower down: the line leaves the facing side, it does not loop round the back.
+  const back = M.routeEdge(box(600, 0), box(0, 20), []);
+  assert.ok(back.path.startsWith(`M 600 ${M.NODE_H / 2} `) && back.points[1].x === M.NODE_W);
+});
+
+test('agent pointer is added once and refreshed in place', () => {
+  const once = upsertPointer('# My project\n\nNotes.\n');
+  assert.ok(once.startsWith('# My project\n\nNotes.\n\n<!-- vibecanvas:start -->'));
+  assert.equal(upsertPointer(once), once);
+  assert.ok(upsertPointer('').startsWith('<!-- vibecanvas:start -->'));
+  const fresh = upsertPointer('# A\n\n<!-- vibecanvas:start -->\nold\n<!-- vibecanvas:end -->\n\n## After\n');
+  assert.ok(!fresh.includes('\nold\n') && fresh.endsWith('## After\n'));
+});
+
+test('the Claude Code hook is added once and keeps existing settings', () => {
+  const first = withHook('');
+  assert.ok(first);
+  assert.equal(JSON.parse(first).hooks.Stop[0].hooks[0].command.includes(HOOK_FILE), true);
+  assert.equal(withHook(first), first, 'a second setup changes nothing');
+
+  const existing = JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }], PreToolUse: [] } });
+  const merged = JSON.parse(withHook(existing)!);
+  assert.deepEqual(merged.permissions, { allow: ['Bash(ls)'] });
+  assert.equal(merged.hooks.Stop.length, 2);
+  assert.equal(merged.hooks.Stop[0].hooks[0].command, 'say done');
+  assert.deepEqual(merged.hooks.PreToolUse, []);
+
+  assert.equal(withHook('{ not json'), null);
+  assert.equal(withHook('[]'), null);
+});
+
+test('the hook script blocks once when code is newer than the map', { skip: process.platform === 'win32' }, () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'vibecanvas-hook-'));
+  mkdirSync(path.join(root, '.vibecanvas'));
+  mkdirSync(path.join(root, 'src'));
+  mkdirSync(path.join(root, 'node_modules', 'dep'), { recursive: true });
+  const script = path.join(root, '.vibecanvas', HOOK_FILE);
+  writeFileSync(script, hookScript);
+  execFileSync('sh', ['-n', script]);
+  const run = (input: object) =>
+    spawnSync('sh', [script], { input: JSON.stringify(input), env: { ...process.env, CLAUDE_PROJECT_DIR: root }, encoding: 'utf8' });
+
+  writeFileSync(path.join(root, 'src', 'app.py'), 'pass\n');
+  assert.equal(run({ stop_hook_active: false }).status, 0, 'no map yet: nothing to enforce');
+
+  const map = path.join(root, '.vibecanvas', 'graph.json');
+  writeFileSync(map, '{}');
+  const at = (file: string, seconds: number) => utimesSync(file, new Date(seconds * 1000), new Date(seconds * 1000));
+  at(map, 2000);
+  at(path.join(root, 'src', 'app.py'), 1000);
+  writeFileSync(path.join(root, 'node_modules', 'dep', 'index.js'), '');
+  writeFileSync(path.join(root, 'notes.md'), '');
+  assert.equal(run({ stop_hook_active: false }).status, 0, 'map is newer than the code; dependencies and notes do not count');
+
+  at(path.join(root, 'src', 'app.py'), 3000);
+  const blocked = run({ stop_hook_active: false });
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /src\/app\.py/);
+  assert.match(blocked.stderr, /graph\.json/);
+  assert.equal(run({ stop_hook_active: true }).status, 0, 'does not ask twice in one turn');
+
+  // A map kept in layers was last written when its newest layer was.
+  mkdirSync(path.join(root, '.vibecanvas', 'inside'));
+  const layer = path.join(root, '.vibecanvas', 'inside', 'part.json');
+  writeFileSync(layer, '{}');
+  at(layer, 4000);
+  assert.equal(run({ stop_hook_active: false }).status, 0, 'a layer written after the code means the map is up to date');
+  at(path.join(root, 'src', 'app.py'), 5000);
+  assert.equal(run({ stop_hook_active: false }).status, 2, 'and code written after every layer means it is not');
+});
+
+test('agent prompts are safe to pass as a single argument', () => {
+  const big = prompts.map({ files: 5000, overview: '-x/  5000' });
+  const inside = prompts.inside({ id: '-x', label: '-x', file: 'graph.json', layer: 'inside/-x.json', files: ['-x'], count: 0, overview: '' });
+  for (const p of [prompts.map(), big, inside, prompts.sync(), prompts.sync('-x'), prompts.feedback, prompts.build('-x --help')]) {
+    assert.ok(!p.startsWith('-'), 'cannot be mistaken for a command-line flag');
+    assert.match(p, /\.vibecanvas\//);
+  }
+});
+
+test('a suggestion is asked to sit as deep as it belongs, starting from the block the user had open', () => {
+  const plain = prompts.propose('Keep a diary');
+  assert.match(plain, /most specific level/);
+  assert.match(plain, /any depth/);
+  assert.doesNotMatch(plain, /was looking inside/);
+  assert.match(plain, /What the user wants to add:\nKeep a diary$/);
+  const hinted = prompts.propose('Keep a diary', { id: 'model', label: 'Classifier' });
+  assert.match(hinted, /was looking inside the block "Classifier" \(id "model"\)[\s\S]*What the user wants to add:\nKeep a diary$/);
+
+  // A suggestion two layers down, inside a block that is itself inside another, is kept where it was put.
+  const deep = M.normalizeProposal(
+    { summary: 'It fits inside.', nodes: [{ id: 'checks', label: 'Checks', parent: 'head' }, { id: 'blur', label: 'Blur check', parent: 'checks' }], edges: [] },
+    example as unknown as M.Graph
+  )!;
+  assert.deepEqual(deep.nodes.map((n) => [n.id, n.parent]), [['checks', 'head'], ['blur', 'checks']]);
+});
+
+test('check results are read strictly, and a block with blocks inside works only when all of them do', () => {
+  const g = example as unknown as M.Graph;
+  assert.equal(M.normalizeChecks(undefined, g), null);
+  assert.equal(M.normalizeChecks({ blocks: [], connections: [] }, g), null);
+  const checks = M.normalizeChecks(
+    {
+      summary: 'Mostly works.',
+      blocks: [
+        { id: 'crop', result: 'works', note: 'Cut a photo down.' },
+        { id: 'normalise', result: 'works', note: 'Shrank it.' },
+        { id: 'backbone', result: 'works', note: '' },
+        { id: 'head', result: 'broken', note: 'It always answers cat.' },
+        { id: 'camera', result: 'looks fine' },
+        { id: 'camera', result: 'works' },
+        { id: 'nowhere', result: 'works' },
+      ],
+      connections: [{ from: 'camera', to: 'crop', note: 'Nothing passes the photo on.' }, { from: 'crop', to: 'camera' }],
+    },
+    g
+  )!;
+  assert.deepEqual(checks.blocks.map((b) => [b.id, b.result]), [['crop', 'works'], ['normalise', 'works'], ['backbone', 'works'], ['head', 'broken'], ['camera', 'untried']]);
+  assert.deepEqual(checks.doubts, [{ from: 'camera', to: 'crop', note: 'Nothing passes the photo on.' }], 'only connections that are on the map can be doubted');
+
+  const marks = M.checkMarks(g, checks);
+  assert.equal(marks.preprocess.result, 'works', 'both parts inside were tried and work');
+  assert.deepEqual(marks.model, { result: 'broken', note: '', broken: ['head'] });
+  assert.equal(marks.head.note, 'It always answers cat.');
+  assert.equal(marks.camera, undefined, 'a block that could not be tried gets no mark');
+  assert.equal(marks.decide, undefined);
+
+  // One part inside that was not tried, or whose code changed since, takes the tick off the block around it.
+  checks.blocks[1].stale = true;
+  const later = M.checkMarks(g, checks);
+  assert.equal(later.normalise, undefined);
+  assert.equal(later.preprocess, undefined);
+  assert.equal(later.crop.result, 'works');
+  assert.deepEqual(M.checkMarks(g, null), {});
+
+  assert.match(prompts.check, /checks\.json/);
+  assert.match(prompts.check, /never guess/);
+});
+
+test('times and next steps are said the way a person would say them', () => {
+  assert.equal(M.duration(4200), '4 s');
+  assert.equal(M.duration(120000), '2 min');
+  assert.equal(M.duration(157000), '2 min 37 s');
+  // Nothing tried yet: offer to check what exists and to build what is only planned.
+  const g = example as unknown as M.Graph;
+  assert.deepEqual(M.nextSteps(g, null, {}, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
+  const checks = M.normalizeChecks({ blocks: [...['camera', 'crop', 'normalise', 'backbone'].map((id) => ({ id, result: 'works' })), { id: 'head', result: 'broken', note: 'Always cat.' }] }, g)!;
+  const steps = M.nextSteps(g, checks, M.checkMarks(g, checks), true);
+  assert.deepEqual(steps.map((s) => [s.label, s.task]), [['Fix “Cat/dog head”', 'build'], ['Update the map', 'sync'], ['Build “Decision rules”', 'build']]);
+  assert.equal(steps[0].text, 'Fix the part called "Cat/dog head". When it was tried: Always cat.');
+  assert.equal(M.fixRequest('Classifier', '', ['Cat/dog head']), 'Fix the parts inside "Classifier" that did not work when tried: Cat/dog head.');
+  assert.match(M.feedbackMarkdown(g, [{ id: 'n', type: 'note', text: 'x', state: 'draft' }]), /Delete it even if there is a change you could not make/);
+});
+
+test('a file leads to the block that claims it most closely, and a check is summed up honestly', () => {
+  const g = example as unknown as M.Graph;
+  assert.equal(M.blockOfFile(g, 'src/model/head.py'), 'head', 'the inner block that lists the file, not the folder around it');
+  assert.equal(M.blockOfFile(g, './src/model/other.py'), 'model', 'a file only the folder covers belongs to the block that lists the folder');
+  assert.equal(M.blockOfFile(g, 'src/camera.py'), 'camera');
+  assert.equal(M.blockOfFile(g, 'README.md'), null);
+  assert.equal(M.blockOfFile(g, 'src/modelling.py'), null, 'a name that merely starts the same is not inside the folder');
+
+  assert.equal(M.checkSummary(g, null), null);
+  const checks = M.normalizeChecks({ blocks: [
+    { id: 'camera', result: 'works' }, { id: 'crop', result: 'works' }, { id: 'head', result: 'broken', note: 'Always cat.' },
+    { id: 'normalise', result: 'untried', note: 'Needs a part that is not installed.' }, { id: 'backbone', result: 'works' }, { id: 'door', result: 'untried' },
+  ] }, g)!;
+  checks.blocks.find((b) => b.id === 'backbone')!.stale = true;
+  assert.deepEqual(M.checkSummary(g, checks), {
+    works: ['camera', 'crop'],
+    broken: ['head'],
+    // Planned parts that were never tried are left out; one the agent reported on is not.
+    unconfirmed: [
+      { id: 'normalise', why: 'Needs a part that is not installed.' },
+      { id: 'backbone', why: 'Changed since it was last tried.' },
+      { id: 'door', why: 'Could not be tried.' },
+    ],
+  });
+});
+
+test('the main flow comes from the map when it is marked, and from its shape when it is not', () => {
+  // The example marks its main flow: the photo sent straight to the phone is a side connection.
+  const top = M.levelView(graph, null);
+  const mainOf = (view: M.LevelView) => view.edges.filter((e) => e.main).map((e) => e.id).sort();
+  assert.deepEqual(mainOf(top), ['camera→preprocess', 'decide→door', 'model→decide', 'preprocess→model']);
+  assert.equal(top.edges.find((e) => e.id === 'decide→notify')!.main, false);
+  // Inside a block, a connection to the outside is main when any connection it stands for is.
+  const inside = M.levelView(graph, 'model');
+  assert.equal(inside.edges.every((e) => e.main), true);
+
+  // With nothing marked, the longest path is taken as the main flow.
+  const unmarked = { ...graph, edges: graph.edges.map(({ main: _main, ...e }) => e) };
+  assert.deepEqual(mainOf(M.levelView(unmarked, null)), ['camera→preprocess', 'decide→door', 'decide→notify', 'model→decide', 'preprocess→model']);
+
+  const ids = (edges: [string, string][]) => edges.map(([from, to]) => ({ id: from + to, from, to }));
+  assert.deepEqual([...M.longestPaths(ids([['a', 'b'], ['b', 'c'], ['a', 'c'], ['c', 'd'], ['x', 'd']]))].sort(), ['ab', 'bc', 'cd']);
+  assert.deepEqual([...M.longestPaths(ids([['a', 'b'], ['b', 'a']]))], ['ab'], 'a loop does not hang it');
+  assert.deepEqual([...M.longestPaths(ids([['a', 'b'], ['c', 'd']]))].sort(), ['ab', 'cd'], 'equal paths are all main');
+  assert.equal(M.longestPaths([]).size, 0);
+
+  // Marking survives clean-up; anything but true is dropped.
+  const cleaned = M.normalizeGraph({ nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], edges: [{ from: 'a', to: 'b', main: true }, { from: 'b', to: 'c', main: 'yes' }] }).graph;
+  assert.deepEqual(cleaned.edges.map((e) => e.main), [true, undefined]);
+  // A two-way line is main when either direction is.
+  const pair = M.normalizeGraph({ nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a', main: true }, { from: 'b', to: 'c' }] }).graph;
+  assert.deepEqual(M.levelView(pair, null).edges.map((e) => [e.id, e.main]), [['a→b', true], ['b→c', false]]);
+});
+
+test('a block opened in place shows its inner blocks in a frame, with connections reaching them', () => {
+  const closed = M.levelView(graph, null);
+  assert.equal(closed.nodes.every((n) => !n.expanded && n.inside === null), true);
+
+  const view = M.levelView(graph, null, [], {}, new Set(['model', 'camera', 'nonsense']));
+  const byId = new Map(view.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get('model')!.expanded, true);
+  assert.equal(byId.get('camera')!.expanded, false, 'a block with nothing inside stays as it is');
+  assert.deepEqual([byId.get('backbone')!.inside, byId.get('head')!.inside, byId.get('decide')!.inside], ['model', 'model', null]);
+  assert.deepEqual(view.edges.map((e) => e.id).sort(), ['backbone→head', 'camera→notify', 'camera→preprocess', 'decide→door', 'decide→notify', 'head→decide', 'preprocess→backbone']);
+  assert.equal(view.stubs.length, 0);
+
+  const { pos, frames, routes } = M.arrange(view, { decide: { x: -900, y: -900 } });
+  assert.equal(pos.model, undefined, 'the opened block is a frame, not a card');
+  assert.notDeepEqual(pos.decide, { x: -900, y: -900 }, 'dragged positions are set aside while a block is open');
+  const frame = frames.model;
+  const box = (id: string) => ({ ...pos[id], w: M.NODE_W, h: M.NODE_H });
+  for (const id of ['backbone', 'head']) {
+    const b = box(id);
+    assert.ok(b.x >= frame.x + M.FRAME_PAD && b.y >= frame.y + M.FRAME_HEAD && b.x + b.w <= frame.x + frame.w - M.FRAME_PAD && b.y + b.h <= frame.y + frame.h - M.FRAME_PAD, `${id} is inside the frame with room for the title`);
+  }
+  for (const id of ['camera', 'preprocess', 'decide', 'door', 'notify']) {
+    const b = box(id);
+    assert.ok(b.x + b.w <= frame.x || b.x >= frame.x + frame.w || b.y + b.h <= frame.y || b.y >= frame.y + frame.h, `${id} is clear of the frame`);
+  }
+  assert.equal(Object.keys(routes).length, view.edges.length);
+  assert.ok(Math.min(...Object.values(pos).map((p) => p.x), frame.x) === 0 && Math.min(...Object.values(pos).map((p) => p.y), frame.y) === 0, 'the drawing starts at the corner');
+  // The main flow runs straight through the opened block: what is inside it lines up with the row outside.
+  for (const id of ['camera', 'preprocess', 'backbone', 'head', 'decide', 'door']) assert.equal(pos[id].y, pos.camera.y, `${id} is on the row`);
+  assert.ok(pos.preprocess.x < pos.backbone.x && pos.backbone.x < pos.head.x && pos.head.x < pos.decide.x);
+  assert.match(routes['preprocess→backbone'].path, /^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/, 'the line into the frame is straight');
+  assertTidy(view, { pos, frames, routes, row: [] }, 'opened');
+  // Both ways of looking inside a block show its parts in the same order.
+  const alone = M.arrange(M.levelView(graph, 'model'), {});
+  assert.ok(alone.pos.backbone.x < alone.pos.head.x && alone.pos.backbone.y === alone.pos.head.y);
+
+  // Frames nest: an inner block can be opened inside an opened block.
+  const deep = M.normalizeGraph({
+    nodes: [{ id: 'a' }, { id: 'b', parent: 'a' }, { id: 'c', parent: 'b' }, { id: 'd', parent: 'b' }, { id: 'e' }],
+    edges: [{ from: 'c', to: 'd' }, { from: 'd', to: 'e' }, { from: 'a', to: 'e' }, { from: 'b', to: 'c' }],
+  }).graph;
+  const nested = M.levelView(deep, null, [], {}, new Set(['a', 'b']));
+  assert.deepEqual(nested.nodes.map((n) => [n.id, n.inside, n.expanded]), [['a', null, true], ['b', 'a', true], ['c', 'b', false], ['d', 'b', false], ['e', null, false]]);
+  assert.deepEqual(nested.edges.map((e) => e.id), ['c→d', 'd→e', 'a→e'], 'a connection between a frame and its own inside is not drawn');
+  const laid = M.arrange(nested, {});
+  const outer = laid.frames.a;
+  const inner = laid.frames.b;
+  assert.ok(inner.x > outer.x && inner.y >= outer.y + M.FRAME_HEAD && inner.x + inner.w < outer.x + outer.w && inner.y + inner.h < outer.y + outer.h);
+  assert.equal('a→e' in laid.routes && 'c→d' in laid.routes && 'd→e' in laid.routes, true, 'connections to a frame and into it are all routed');
+  // The line from the frame itself starts on its edge, level with the row.
+  assert.equal(laid.routes['a→e'].points[0].x, outer.x + outer.w);
+  assert.equal(laid.routes['a→e'].points[0].y, laid.pos.e.y + M.NODE_H / 2);
+});
+
+test('the walk-through follows the main flow, each block after the ones that feed it', () => {
+  const steps = M.tour(M.levelView(graph, null));
+  assert.deepEqual(steps.map((s) => s.node), ['camera', 'preprocess', 'model', 'decide', 'door']);
+  assert.deepEqual(steps[0], { node: 'camera', label: 'Camera input', summary: steps[0].summary, edge: null, carries: '', from: '' });
+  assert.equal(steps[1].edge, 'camera→preprocess');
+  assert.equal(steps[1].from, 'Camera input');
+  assert.ok(steps[1].carries.length > 0);
+
+  // Inside a block the story starts and ends at the pills that stand for the outside.
+  const inside = M.tour(M.levelView(graph, 'model'));
+  assert.deepEqual(inside.map((s) => s.label), ['Preprocessing', 'Feature backbone', 'Cat/dog head', 'Decision rules']);
+
+  // An opened block is told through its inner blocks.
+  const opened = M.tour(M.levelView(graph, null, [], {}, new Set(['model'])));
+  assert.deepEqual(opened.map((s) => s.node), ['camera', 'preprocess', 'backbone', 'head', 'decide', 'door']);
+
+  // Branches, loops and maps with no main flow marked all end, visiting each connected block once.
+  const odd = M.normalizeGraph({
+    nodes: ['a', 'b', 'c', 'd', 'e', 'lonely'].map((id) => ({ id })),
+    edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'b', to: 'd' }, { from: 'c', to: 'd' }, { from: 'd', to: 'e' }, { from: 'e', to: 'd' }],
+  }).graph;
+  const walked = M.tour(M.levelView(odd, null)).map((s) => s.node);
+  assert.deepEqual([...walked].sort(), ['a', 'b', 'c', 'd', 'e']);
+  assert.equal(walked[0], 'a');
+  assert.ok(walked.indexOf('d') > walked.indexOf('b') && walked.indexOf('d') > walked.indexOf('c'));
+  assert.deepEqual(M.tour({ nodes: [], edges: [], stubs: [], level: null } as unknown as M.LevelView), []);
+});
+
+test('the shipped example is clean and tells its story in everyday words', () => {
+  const { graph: g, problems: found } = M.normalizeGraph(shipped);
+  assert.deepEqual(found, []);
+  assert.ok(g.about.length > 20);
+  assert.equal(g.nodes.every((n) => n.story.length > 20), true);
+  const steps = M.tour(M.levelView(g, null), { label: g.title, text: g.about });
+  assert.deepEqual(steps[0], { node: '', label: 'Smart pet door', summary: g.about, edge: null, carries: '', from: '' });
+  assert.equal(steps[1].summary, g.nodes.find((n) => n.id === 'camera')!.story, 'a step is told with the story, not the short summary');
+  assert.equal(steps.length, 6);
+  assert.deepEqual(M.tour(M.levelView(g, null), { label: 'x', text: '' }).length, 5, 'no opening without words for it');
+  const jargon = /\b(tensor|API|JSON|backbone|classifier|preprocess\w*|normalis\w*|config|module|vector)\b/i;
+  for (const n of g.nodes) assert.doesNotMatch([n.label, n.summary, n.story, ...n.inputs, ...n.outputs].join(' '), jargon, n.id);
+  for (const e of g.edges) assert.doesNotMatch(e.label ?? '', jargon);
+});
+
+test('a proposal keeps only what fits the map, and is shown block by block', () => {
+  assert.equal(M.normalizeProposal(undefined, graph), null);
+  assert.equal(M.normalizeProposal({ nodes: [], edges: [] }, graph), null);
+  const p = M.normalizeProposal(
+    {
+      ask: 'Keep a diary',
+      summary: 'It fits after the decision.',
+      nodes: [
+        { id: 'diary', label: 'Door diary', kind: 'store', summary: 'Notes every decision.', story: 'Like a guest book.', parent: 'nowhere' },
+        { id: 'page', label: 'Today', parent: 'diary' },
+        { id: 'model', label: 'Clashes with a block that exists' },
+        { label: 'No id' },
+      ],
+      edges: [
+        { from: 'decide', to: 'diary', label: 'what was decided' },
+        { from: 'diary', to: 'notify', label: 'the day so far' },
+        { from: 'camera', to: 'diary' },
+        { from: 'camera', to: 'crop', label: 'already on the map' },
+        { from: 'diary', to: 'ghost' },
+        { from: 'diary', to: 'diary' },
+      ],
+    },
+    graph
+  )!;
+  assert.deepEqual(p.nodes.map((n) => [n.id, n.parent]), [['diary', null], ['page', 'diary']]);
+  assert.deepEqual(p.edges.map((e) => e.from + '>' + e.to), ['decide>diary', 'diary>notify', 'camera>diary']);
+
+  const items = M.proposalItems(p);
+  assert.deepEqual(items.map((i) => i.type), ['addNode', 'addNode', 'addEdge', 'addEdge', 'addEdge']);
+  const view = M.levelView(graph, null, items);
+  assert.equal(view.nodes.find((n) => n.id === 'diary')!.requested, true);
+  assert.equal(view.nodes.find((n) => n.id === 'diary')!.childCount, 1);
+  const steps = M.proposalTour(view, p);
+  assert.deepEqual(steps.map((s) => [s.node, s.edge, s.fromId ?? '']), [
+    ['', null, ''],
+    ['diary', 'decide→diary', 'decide'],
+    ['diary', 'camera→diary', 'camera'],
+    ['notify', 'diary→notify', 'diary'],
+  ]);
+  assert.equal(steps[1].summary, 'Like a guest book.');
+  assert.equal(steps[1].from, 'Decision rules');
+  assert.match(steps[2].summary, /also get something from “Camera input”/);
+
+  // A suggestion of connections only still has something to show.
+  const wires = M.normalizeProposal({ summary: 'Just join them.', edges: [{ from: 'camera', to: 'door', label: 'a photo' }] }, graph)!;
+  const told = M.proposalTour(M.levelView(graph, null, M.proposalItems(wires)), wires);
+  assert.deepEqual(told.map((s) => s.label), ['The suggestion', 'A new connection']);
+  assert.match(told[1].summary, /“Camera input” would send a photo to “Pet door”/);
+});
+
+test('a large map is kept in layers: one file for the top, one for the inside of each opened block', () => {
+  const top = {
+    title: 'Big',
+    about: 'Something large.',
+    nodes: [{ id: 'core', label: 'Core', files: ['src/core'], deeper: true }, { id: 'models', label: 'Models', deeper: 'yes' }],
+    edges: [{ from: 'core', to: 'models', label: 'a' }],
+  };
+  const layers: M.LayerFile[] = [
+    {
+      name: 'models.json',
+      raw: {
+        of: 'models',
+        nodes: [
+          { id: 'one', label: 'One model', files: ['src/models/bert'] },
+          { id: 'rest', label: 'The others', kind: 'many', files: ['src/models'], deeper: true },
+          { id: 'deep', label: 'Deep', parent: 'one' },
+        ],
+        edges: [{ from: 'core', to: 'one', label: 'b', main: true }],
+      },
+    },
+    // With "of" left out, the file's name says whose inside it is.
+    { name: 'one.json', raw: { nodes: [{ id: 'cfg', label: 'Settings' }] } },
+    { name: 'gone.json', raw: { of: 'gone', nodes: [{ id: 'lost', label: 'Lost' }] } },
+    { name: 'lost.json', raw: { of: 'lost', nodes: [{ id: 'lost2', label: 'Lost too' }] } },
+    { name: 'bad.json', raw: [1, 2] },
+  ];
+  const merged = M.mergeLayers(top, layers);
+  const { graph, problems } = M.normalizeGraph(merged.raw);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(graph.nodes.map((n) => [n.id, n.parent]), [['core', null], ['models', null], ['one', 'models'], ['rest', 'models'], ['deep', 'one'], ['cfg', 'one']]);
+  assert.deepEqual(graph.edges.map((e) => `${e.from}>${e.to}`), ['core>models', 'core>one']);
+  assert.equal(graph.title, 'Big');
+  assert.deepEqual(merged.where, {
+    core: 'graph.json', models: 'graph.json',
+    one: 'inside/models.json', rest: 'inside/models.json', deep: 'inside/models.json', cfg: 'inside/one.json',
+  });
+  // A layer whose block is gone is left out with everything drawn inside it, and said so.
+  assert.deepEqual(merged.problems, [
+    'inside/bad.json is not a map of blocks and was left out.',
+    'inside/gone.json draws the inside of "gone", which is not on the map, so it was left out.',
+    'inside/lost.json draws the inside of "lost", which is not on the map, so it was left out.',
+  ]);
+  // "deeper" is kept only when it is plainly true.
+  assert.deepEqual(graph.nodes.filter((n) => n.deeper).map((n) => n.id), ['core', 'rest']);
+
+  // A map in one file is untouched, and so is something that is not a map at all.
+  assert.deepEqual(M.mergeLayers(top, []).raw, top);
+  assert.equal(M.mergeLayers(null, layers).raw, null);
+  assert.equal(M.layerFile('models'), 'inside/models.json');
+  assert.equal(M.layerFile('text models/../x'), 'inside/text-models-..-x.json');
+  assert.equal(M.layerFile('../..'), 'inside/block.json');
+
+  // At the top the connection to an inner block runs to the block around it.
+  const view = M.levelView(graph, null);
+  assert.deepEqual(view.edges.map((e) => [e.from, e.to, e.members.length, e.main]), [['core', 'models', 2, true]]);
+});
+
+test('every source file goes to the block whose listed path fits it most closely', () => {
+  const g = M.normalizeGraph({
+    nodes: [
+      { id: 'core', files: ['src/core/'] },
+      { id: 'models', files: [] },
+      { id: 'one', parent: 'models', files: ['./src/models/bert'] },
+      // The same folder as the block around it would list: everything the others do not.
+      { id: 'rest', parent: 'models', files: ['src/models'] },
+      { id: 'tools', files: ['setup.py', 'scripts/run.sh'] },
+      { id: 'idea', files: [] },
+    ],
+    edges: [],
+  }).graph;
+  const files = [
+    'src/core/a.py', 'src/core/deep/b.PY', 'src/core/notes.md',
+    'src/models/bert/m.py', 'src/models/bert/t.py', 'src/models/gpt/m.py', 'src/models/__init__.py',
+    'setup.py', 'scripts/run.sh', 'scripts/other.sh', 'README.md', 'lib/x.ts', '.hidden.py', 'Makefile',
+  ];
+  const { places, unclaimed } = M.places(g, files);
+  assert.deepEqual(unclaimed, ['lib/x.ts', 'scripts/other.sh'], 'source files no block covers; notes and files without an ending do not count');
+  assert.deepEqual(places.core, { path: 'src/core', folder: true, files: 2 });
+  assert.deepEqual(places.one, { path: 'src/models/bert', folder: true, files: 2 });
+  assert.deepEqual(places.rest, { path: 'src/models', folder: true, files: 2 }, 'what the more specific block does not list');
+  assert.deepEqual(places.models, { path: 'src/models', folder: true, files: 4 }, 'a block counts what the blocks inside it cover');
+  assert.deepEqual(places.tools, { path: 'setup.py', folder: false, files: 2 }, 'paths with nothing in common: the first stands for the block');
+  assert.deepEqual(places.idea, { path: '', folder: false, files: 0 });
+
+  // Two blocks listing one path: the one with nothing inside it has the files. The whole project can be listed too.
+  const shared = M.normalizeGraph({ nodes: [{ id: 'p', files: ['src'] }, { id: 'c', parent: 'p', files: ['src'] }, { id: 'all', files: ['.'] }], edges: [] }).graph;
+  const both = M.places(shared, files);
+  assert.equal(both.places.c.files, 6);
+  assert.equal(both.places.p.files, 6);
+  assert.deepEqual(both.places.all, { path: '', folder: true, files: 4 });
+  assert.deepEqual(both.unclaimed, []);
+
+  // Where a block lives, for the file list: the folder it fills, or else where most of its code is.
+  const spread = M.normalizeGraph({
+    nodes: [
+      { id: 'engine', files: ['pkg', 'pkg/utils'] },
+      { id: 'tasks', files: ['pkg/pipelines', 'pkg/decision'] },
+      { id: 'train', files: ['pkg/trainer.py', 'pkg/args.py', 'pkg/data'] },
+      { id: 'checks', files: ['tests', 'setup.py', 'tools'] },
+      { id: 'whole', files: ['lib/a', 'lib/b'] },
+      { id: 'docs', files: ['guide/one', 'guide/two'] },
+    ],
+    edges: [],
+  }).graph;
+  const many = (folder: string, n: number) => Array.from({ length: n }, (_, i) => `${folder}/f${i}.py`);
+  const tree = [
+    ...many('pkg', 5), 'pkg/trainer.py', 'pkg/args.py', ...many('pkg/utils', 4), ...many('pkg/pipelines', 9), ...many('pkg/decision', 2), ...many('pkg/data', 1),
+    ...many('tests', 20), 'setup.py', ...many('tools', 3), ...many('lib/a', 3), ...many('lib/b', 3), 'guide/one/a.md', 'guide/two/b.md',
+  ];
+  const lives = M.places(spread, tree).places;
+  assert.deepEqual(lives.engine, { path: 'pkg', folder: true, files: 9 }, 'the loose files and one folder: the folder around them');
+  assert.deepEqual(lives.tasks, { path: 'pkg/pipelines', folder: true, files: 11 }, 'mostly in one folder, in a folder shared with other blocks: that folder');
+  assert.deepEqual(lives.train, { path: 'pkg', folder: true, files: 3 }, 'a few files side by side: the folder they are in');
+  assert.deepEqual(lives.checks, { path: 'tests', folder: true, files: 24 }, 'nothing in common: where most of it is');
+  assert.deepEqual(lives.whole, { path: 'lib', folder: true, files: 6 }, 'two folders that fill the one around them: that one');
+  assert.deepEqual(lives.docs, { path: 'guide', folder: true, files: 0 }, 'no code at all: the folder its paths share');
+
+  const listedPaths = new Set(['src', 'src/models/bert', 'setup.py']);
+  assert.equal(M.closestClaim('src/models/bert/m.py', listedPaths), 'src/models/bert');
+  assert.equal(M.closestClaim('src/models/gpt/m.py', listedPaths), 'src');
+  assert.equal(M.closestClaim('setup.py', listedPaths), 'setup.py');
+  assert.equal(M.closestClaim('lib/x.py', listedPaths), undefined);
+  assert.equal(M.closestClaim('lib/x.py', new Set([''])), '', 'the whole project can be listed');
+  assert.equal(M.claimPath('./a/b/'), 'a/b');
+  assert.equal(M.claimPath('.'), '');
+  assert.equal(M.claimPath('./'), '');
+  assert.ok(M.isSource('a/b.TSX') && !M.isSource('a/.env.py') && !M.isSource('a/b') && !M.isSource('notes.md'));
+  assert.equal(M.count(999), '999');
+  assert.equal(M.count(3036), '3,036');
+  assert.equal(M.count(1234567), '1,234,567');
+});
+
+test('the overview of where the code is names the fullest folders first, three levels down', () => {
+  const sources = ['src/t/models/a/m.py', 'src/t/models/a/c.py', 'src/t/models/b/m.py', 'src/t/utils/u.py', 'src/t/x.py', 'tests/t1.py', 'top.py'];
+  assert.equal(
+    M.folderOverview(sources),
+    ['./  7 (1 directly here)', '  src/t/  5 (1 directly here)', '    src/t/models/  3, in 2 folders', '    src/t/utils/  1', '  tests/  1'].join('\n'),
+    'a folder that only holds another is named together with it'
+  );
+  assert.equal(M.folderOverview(sources, ['src/t/models/', 'top.py', 'nowhere']), ['src/t/models/  3', '  src/t/models/a/  2', '  src/t/models/b/  1'].join('\n'));
+  assert.equal(M.folderOverview([]), '');
+
+  // Hundreds of look-alike folders are counted, not listed.
+  const many = Array.from({ length: 40 }, (_, i) => `models/m${String(i).padStart(2, '0')}/model.py`).concat('models/m00/extra.py');
+  const said = M.folderOverview(many).split('\n');
+  assert.equal(said[0], 'models/  41, in 40 folders');
+  assert.equal(said[1], '  models/m00/  2');
+  assert.equal(said.length, 1 + 12 + 1);
+  assert.equal(said.at(-1), '  … and 28 more folders');
+});
+
+test('a big part with nothing drawn inside it can be opened further, and looking inside it is offered', () => {
+  assert.equal(M.undrawn({ deeper: true }, 0), true, 'the agent said so');
+  assert.equal(M.undrawn({ deeper: true }, 3), false, 'its inside is drawn');
+  assert.equal(M.undrawn({}, 0, 12), false);
+  assert.equal(M.undrawn({}, 0, 13), true, 'it covers more code than one block should');
+  assert.equal(M.undrawn({ requested: true, deeper: true }, 0, 50), false, 'a block that is only asked for has no code yet');
+
+  const g = M.normalizeGraph({
+    nodes: [
+      { id: 'core', label: 'Shared core', status: 'built', files: ['src/core'], deeper: true },
+      { id: 'models', label: 'The models', status: 'built', files: ['src/models'], deeper: true },
+      { id: 'cli', label: 'Commands', status: 'built', files: ['src/cli.py'] },
+    ],
+    edges: [],
+  }).graph;
+  const where = { core: { path: 'src/core', folder: true, files: 321 }, models: { path: 'src/models', folder: true, files: 3036 }, cli: { path: 'src/cli.py', folder: false, files: 1 } };
+  // Most of the map is big unopened parts: trying each one says little, so looking inside comes instead.
+  assert.deepEqual(M.nextSteps(g, null, {}, false, where), [{ label: 'Look inside “The models”', task: 'map', inside: 'models' }]);
+  assert.deepEqual(M.nextSteps(g, null, {}, true, where).map((s) => s.label), ['Update the map', 'Look inside “The models”']);
+  // Only a block on the level being looked at is offered: one somewhere else would open out of sight.
+  assert.deepEqual(M.nextSteps(g, null, {}, false, where, null).map((s) => s.label), ['Look inside “The models”']);
+  assert.deepEqual(M.nextSteps(g, null, {}, false, where, 'models').map((s) => s.label), []);
+  // More kinds of code are counted than before, and squeezed copies and borrowed folders are not.
+  assert.ok(['app/main.dart', 'site/index.html', 'site/style.scss', 'infra/main.tf'].every(M.isSource));
+  assert.ok(!M.isSource('site/app.min.js') && !M.isSource('README.md'));
+  assert.ok(M.SKIP_DIRS.has('vendor') && M.SKIP_DIRS.has('node_modules'));
+  // Once the big parts are opened, checking is offered again.
+  const opened = M.normalizeGraph({ nodes: [...g.nodes.map((n) => ({ ...n, deeper: false })), { id: 'a', label: 'A', status: 'built', parent: 'models' }, { id: 'b', label: 'B', status: 'built', parent: 'core' }], edges: [] }).graph;
+  assert.deepEqual(M.nextSteps(opened, null, {}, false, {}).map((s) => s.label), ['Check that it works']);
+});
+
+test('the rulebook tells the helper how the main path is drawn, and keeps each story to a step', () => {
+  assert.match(guide, /single straight row, read from left to right/);
+  assert.match(guide, /each\s+connection leading on from the one before/);
+  assert.match(guide, /`story`: one or two sentences, never more/);
+  // Its examples are about apps a person builds with a helper, not about famous libraries.
+  assert.doesNotMatch(guide, /BERT|570/);
+  // A level that has outgrown a glance is gathered up, without changing any id.
+  assert.match(guide, /past about\s+eight blocks, gather the blocks that belong together inside a new block/);
+  assert.match(guide, /keep their ids and their connections/);
+  // A build on a map kept in layers is told where its new blocks go.
+  assert.match(prompts.build('x'), /in the file under \.vibecanvas\/inside\/ that holds that level/);
+});
+
+test('the first map of a large project is asked for its top level only, and one block can be drawn by itself', () => {
+  const small = prompts.map({ files: 40, overview: './  40' });
+  assert.equal(small, prompts.map());
+  assert.match(small, /explore the code and write \.vibecanvas\/graph\.json/);
+  assert.doesNotMatch(small, /layers/);
+
+  const large = prompts.map({ files: 5346, overview: './  5346\n  src/transformers/  3357' });
+  assert.match(large.split('\n')[0], /map this existing project, in layers\. Do not change any code/);
+  assert.match(large, /the canvas counted 5,346 source files/);
+  assert.match(large, /draw the top level only/);
+  assert.match(large, /"deeper": true/);
+  assert.match(large, /Say only what you saw/);
+  assert.ok(large.endsWith('./  5346\n  src/transformers/  3357'));
+  assert.equal(prompts.map({ files: M.BIG_PROJECT, overview: '' }), small, 'the limit itself still counts as small');
+
+  const inside = prompts.inside({ id: 'models', label: 'The models', file: 'graph.json', layer: M.layerFile('models'), files: ['src/models'], count: 3036, overview: 'src/models/  3036, in 576 folders' });
+  assert.match(inside.split('\n')[0], /draw the inside of one block of the map, and nothing else\. Do not change any code\./);
+  assert.match(inside, /The block is "The models" \(id "models"\), written in \.vibecanvas\/graph\.json\. Its code is in: src\/models\. The canvas counted 3,036 source files there\./);
+  assert.match(inside, /Write \.vibecanvas\/inside\/models\.json/);
+  assert.match(inside, /Leave every other block, id and word as it is\./);
+  assert.ok(inside.endsWith('src/models/  3036, in 576 folders'));
+  const bare = prompts.inside({ id: 'x', label: 'X', file: 'inside/models.json', layer: 'inside/x.json', files: [], count: 0, overview: '' });
+  assert.match(bare, /written in \.vibecanvas\/inside\/models\.json\. It lists no code of its own/);
+  assert.ok(bare.endsWith('Leave every other block, id and word as it is.'));
+
+  // A map update starts from what the canvas already noticed.
+  assert.doesNotMatch(prompts.sync(), /noticed/);
+  assert.ok(prompts.sync('- Code changed in "A".').endsWith('What the canvas noticed, so you know where to look:\n- Code changed in "A".'));
+});
+
+test('blocks drawn by hand are a sketch: put into words for the helper, planned first, and given back if the plan is dropped', () => {
+  // A connection by itself, or a change to a block, is a plain request; a sketch starts with a block drawn by hand.
+  let items = R.requestEdge(graph, [], 'camera', 'door');
+  items = R.addPrompt(items, 'decide', 'Be stricter at night.');
+  assert.equal(M.sketchOf(items), null);
+  assert.equal(M.sketchText(graph, items), '');
+
+  let added = R.requestBlock(items, null);
+  items = R.updateItem(added.items, added.items.at(-1)!.id, { label: 'Event log', summary: 'Records every\ndecision.' });
+  const log = added.tempId;
+  added = R.requestBlock(items, 'model');
+  items = added.items;
+  const unnamed = added.tempId;
+  items = R.requestEdge(graph, items, 'decide', log);
+  items = R.requestEdge(graph, items, log, unnamed);
+  const sketch = M.sketchOf(items)!;
+  assert.deepEqual(sketch.blocks.map((b) => b.label), ['Event log', 'New block']);
+  assert.equal(sketch.links.length, 3, 'every connection drawn alongside belongs to the sketch');
+
+  // In words: each block with where it was put and what was written on it, then the connections, then what else is waiting.
+  const text = M.sketchText(graph, items);
+  assert.match(text, /1\. "Event log", at the top level\. They wrote: Records every decision\./);
+  assert.match(text, /2\. "New block" \(they gave it no name\), inside "Classifier" \(existing block, id "model"\)/);
+  assert.match(text, /- "Decision rules" \(existing block, id "decide"\) → block 1 "Event log"/);
+  assert.match(text, /- block 1 "Event log" → block 2 "New block"/);
+  assert.match(text, /made together with this plan[\s\S]*- Change "Decision rules" \(existing block, id "decide"\): Be stricter at night\./);
+  assert.doesNotMatch(text, /new-/, 'the canvas’s own names for unfinished blocks are kept out of it');
+  assert.match(M.sketchText(graph, R.requestBlock([], null).items), /The user drew no connections between them\./);
+
+  // Handing it over marks the sketch, and only the sketch.
+  const handed = M.planSketch(items);
+  assert.deepEqual(handed.map((i) => i.state), ['planned', 'draft', 'planned', 'planned', 'planned', 'planned']);
+  assert.ok(M.sketchOf(handed), 'until a plan arrives the sketch is still the sketch');
+  assert.equal(M.shownItems(handed, null), handed);
+
+  // The plan stands in for the sketch while it is on show; the other request stays in view beside it.
+  const plan = M.normalizeProposal({
+    summary: 'Kept both.',
+    nodes: [{ id: 'event-log', label: 'Event log', kind: 'store', story: 'Each decision is written down.' }, { id: 'blur', label: 'Blur check', parent: 'model' }],
+    edges: [{ from: 'decide', to: 'event-log', label: 'what was decided', main: true }, { from: 'event-log', to: 'blur' }],
+  }, graph)!;
+  const shown = M.shownItems(handed, plan);
+  assert.deepEqual(shown.map((i) => i.type + ':' + i.state), ['prompt:draft', 'addNode:draft', 'addNode:draft', 'addEdge:draft', 'addEdge:draft']);
+  const view = M.levelView(graph, null, shown);
+  assert.deepEqual(view.nodes.filter((n) => n.requested).map((n) => [n.label, n.kind, n.story]), [['Event log', 'store', 'Each decision is written down.']]);
+  assert.ok(view.nodes.every((n) => !n.requested || M.fromPlan(n.requestId)), 'what is drawn dashed is the plan');
+  assert.equal(view.edges.find((e) => e.to === 'event-log')!.main, true, 'the plan’s main path is drawn as one');
+
+  // Dropped: the sketch is the user's again. Built: it has served its purpose; the other request remains.
+  assert.deepEqual(M.unplanSketch(handed).map((i) => i.state), items.map(() => 'draft'));
+  assert.deepEqual(M.builtSketch(handed).map((i) => i.type), ['prompt']);
+  assert.deepEqual(M.unplanSketch(items), items);
+  // Planning from a new sketch lets go of whatever was planned from before.
+  const again = M.planSketch(handed.map((i) => (i.type === 'addNode' ? { ...i, state: 'sent' as const } : i)));
+  assert.equal(again.some((i) => i.state === 'planned'), false);
+  // What is saved comes back as it was, the third state included.
+  assert.deepEqual(M.normalizeItems({ items: handed }).map((i) => i.state), handed.map((i) => i.state));
+
+  // Throwing the sketch away leaves the other requests alone; the request for the agent never lists a sketch being planned.
+  assert.deepEqual(R.dropSketch(items).map((i) => i.type), ['prompt']);
+  assert.equal(R.dropSketch(items.slice(0, 2)).length, 2);
+  assert.doesNotMatch(M.feedbackMarkdown(graph, handed.filter((i) => i.state !== 'planned')), /Event log/);
+});
+
+test('a plan of a whole new system has a name, a main path, and is told once from start to end', () => {
+  const empty = M.normalizeGraph({ nodes: [], edges: [] }).graph;
+  const plan = M.normalizeProposal({
+    title: ' Allotment diary ',
+    about: 'Members note what they did on the plot.',
+    ask: 'a diary',
+    summary: 'I kept your blocks and added a place to keep the notes.',
+    nodes: [
+      { id: 'report', label: 'Weekly report', kind: 'output', story: 'The week on one page.' },
+      { id: 'notes', label: 'Kept notes', kind: 'store', story: 'Every note is kept here.' },
+      { id: 'sign-in', label: 'Sign in', kind: 'ui', story: 'A member says who they are.' },
+      { id: 'diary', label: 'Diary', kind: 'ui', story: 'A line about each visit.' },
+      { id: 'write', label: 'Write a note', parent: 'diary', story: 'A box to type in.' },
+      { id: 'look', label: 'Look back', parent: 'diary', story: 'Earlier notes.' },
+    ],
+    edges: [
+      { from: 'sign-in', to: 'diary', label: 'who is writing', main: true },
+      { from: 'diary', to: 'notes', label: 'a new note', main: true },
+      { from: 'notes', to: 'report', label: 'the week’s notes', main: true },
+      { from: 'sign-in', to: 'report', label: 'who gets it' },
+      { from: 'write', to: 'look', label: 'the new note', main: 'yes' },
+    ],
+  }, empty)!;
+  assert.equal(plan.title, 'Allotment diary');
+  assert.equal(plan.about, 'Members note what they did on the plot.');
+  assert.deepEqual(plan.edges.map((e) => e.main === true), [true, true, true, false, false], 'only a plain true marks the main path');
+  // A suggestion for one new part carries neither a title nor a main path, and reads as it always did.
+  const small = M.normalizeProposal({ summary: 'Fits at the end.', nodes: [{ id: 'diary', label: 'Door diary' }], edges: [{ from: 'door', to: 'diary' }] }, graph)!;
+  assert.deepEqual(Object.keys(small), ['ask', 'summary', 'nodes', 'edges']);
+  assert.deepEqual(small.edges, [{ from: 'door', to: 'diary', label: '' }]);
+
+  // Drawn: the main path is the row, in the order the story goes, whatever order the plan listed its blocks in.
+  const items = M.shownItems([], plan);
+  const view = M.levelView(empty, null, items);
+  const drawn = M.autoLayout(view);
+  assert.deepEqual(drawn.row, ['sign-in', 'diary', 'notes', 'report']);
+  // Told: what the plan is, then each block once along the flow, with what reaches it. Nothing is called new.
+  const steps = M.proposalTour(view, plan);
+  assert.deepEqual(steps.map((s) => s.label), ['Allotment diary', 'Sign in', 'Diary', 'Kept notes', 'Weekly report']);
+  assert.deepEqual(steps.map((s) => s.from), ['', '', 'Sign in', 'Diary', 'Kept notes']);
+  assert.equal(steps[4].carries, 'the week’s notes');
+  assert.equal(steps.length, 5, 'a second line into a block of the plan is seen on the map, not told as a step of its own');
+  // Inside one of its blocks the story opens with that block.
+  const inside = M.proposalTour(M.levelView(empty, 'diary', items), plan, { label: 'Inside “Diary”', text: 'A line about each visit.' });
+  assert.deepEqual(inside.map((s) => s.label), ['Inside “Diary”', 'Write a note', 'Look back']);
+  assert.equal(inside[2].from, 'Write a note');
+
+  // A level that holds nothing but a sketch is set out as a whole when tidied, and keeps what was placed by hand.
+  let sketch = R.requestBlock([], null);
+  const a = sketch.tempId;
+  sketch = R.requestBlock(sketch.items, null);
+  const b = sketch.tempId;
+  const mine = R.requestEdge(empty, sketch.items, a, b);
+  const tidy = M.arrange(M.levelView(empty, null, mine), {});
+  assert.ok(tidy.pos[b].x > tidy.pos[a].x && tidy.pos[a].y === tidy.pos[b].y, 'the sketch reads from left to right along its connection');
+  assert.equal(Object.keys(tidy.routes).length, 1);
+  const placed = M.arrange(M.levelView(empty, null, mine), { [b]: { x: 40, y: 400 } });
+  assert.deepEqual(placed.pos[b], { x: 40, y: 400 });
+  assert.equal(Object.keys(placed.routes).length, 0, 'a line to a block placed by hand is drawn to where the block is');
+});
+
+test('the helper is asked for a plan, not for code: from a sketch, from words, or from both', () => {
+  const sketch = M.sketchText(graph, R.requestBlock([], null).items);
+  const fresh = prompts.plan({ ask: 'A site for our allotment group.', sketch, fresh: true });
+  assert.match(fresh, /^This project uses VibeCanvas\. Read \.vibecanvas\/AGENT_GUIDE\.md first\./);
+  assert.match(fresh, /starting a new system[\s\S]*SEE A PLAN[\s\S]*Do not write any code, and do not write the map files/);
+  assert.match(fresh, /proposal\.json[\s\S]*"title"[\s\S]*"about"[\s\S]*"main": true/);
+  assert.match(fresh, /The sketch is how the user thinks of it, so it leads[\s\S]*Keep every block they drew, under the name they gave it[\s\S]*Do not add extras to be safe/);
+  assert.match(fresh, /The sketch:\nBlocks the user drew[\s\S]*What the user wrote with it:\nA site for our allotment group\.$/);
+  // Words alone: plan the whole thing, as small as it can be.
+  const words = prompts.plan({ ask: 'A site for our allotment group.', sketch: '', fresh: true });
+  assert.doesNotMatch(words, /sketch is how the user thinks|The sketch:/);
+  assert.match(words, /Plan only what was asked for, as small as it can be and still work[\s\S]*What the user wrote:\nA site/);
+  // On a map that exists, the sketch is an addition: only what is new goes in the plan, and no title is asked for.
+  const added = prompts.plan({ ask: '', sketch, fresh: false });
+  assert.match(added, /wants to add to this system and sketched the addition[\s\S]*do not change the map files/);
+  assert.match(added, /"nodes" lists only NEW blocks[\s\S]*"edges" lists only NEW connections/);
+  assert.doesNotMatch(added, /"title"|What the user wrote/);
+  // Building the plan keeps what it promised; other changes marked on the canvas ride along when there are any.
+  assert.match(prompts.buildProposal, /keep its ids and wording, its main path, and its title and about when it has them/);
+  assert.match(prompts.alongside, /feedback\.md[\s\S]*as part of the same work/);
+});
+
+test('a plan whose new blocks sit on two levels is told whole, from the level where most of it shows', () => {
+  // As a real plan came back: one new block inside an existing block, one at the top level, joined by a line.
+  const plan = M.normalizeProposal({
+    summary: 'A blur check before the head, and a tally of what was turned away.',
+    nodes: [
+      { id: 'tally', label: 'Tally of rejects', kind: 'output', story: 'Every photo turned away is counted here.' },
+      { id: 'blur', label: 'Blur check', kind: 'process', parent: 'model', story: 'A photo too blurred to judge is turned away.' },
+    ],
+    edges: [
+      { from: 'backbone', to: 'blur', label: 'the picture’s features' },
+      { from: 'blur', to: 'head', label: 'sharp pictures only' },
+      { from: 'blur', to: 'tally', label: 'a photo turned away' },
+    ],
+  }, graph)!;
+  // The telling starts inside the Classifier, whichever block the plan happens to list first: both new blocks show from there.
+  assert.equal(M.proposalLevel(graph, plan), 'model');
+  assert.equal(M.proposalLevel(graph, { ...plan, nodes: [...plan.nodes].reverse() }), 'model');
+  const items = M.proposalItems(plan);
+  const inside = M.levelView(graph, 'model', items);
+  const steps = M.proposalTour(inside, plan);
+  assert.deepEqual(steps.map((s) => s.label), ['The suggestion', 'New: Blur check', 'Cat/dog head', 'New: Tally of rejects']);
+  // The block on the other level is told as the new block it is, with its own story and what reaches it,
+  // and the pill that stands for it here is what lights up.
+  const far = steps[3];
+  assert.equal(far.summary, 'Every photo turned away is counted here.');
+  assert.deepEqual([far.from, far.carries], ['Blur check', 'a photo turned away']);
+  assert.equal(inside.stubs.find((s) => s.id === far.node)!.target, 'tally');
+  assert.equal(steps[1].from, 'Feature backbone');
+  assert.match(steps[2].summary, /“Cat\/dog head” would then get sharp pictures only from the new part\./);
+
+  // From the top level the block inside the Classifier cannot be seen, so it is named at the end instead of going untold.
+  const top = M.proposalTour(M.levelView(graph, null, items), plan, undefined, (id) => graph.nodes.find((n) => n.id === id)?.label ?? id);
+  assert.deepEqual(top.map((s) => s.label), ['The suggestion', 'New: Tally of rejects', 'Also new']);
+  assert.equal(top[1].from, 'Classifier');
+  assert.equal(top[2].summary, 'The plan also adds “Blur check” inside “Classifier”.');
+  assert.equal(top[2].node, '');
+  // Several are named together; a block with no connection at all is still named, from wherever the telling is.
+  const loose = M.normalizeProposal({ summary: 'Three loose ends.', nodes: [{ id: 'a', label: 'Alpha', parent: 'model' }, { id: 'b', label: 'Beta', parent: 'preprocess' }, { id: 'c', label: 'Gamma' }] }, graph)!;
+  assert.equal(M.proposalLevel(graph, loose), 'model', 'with nothing to choose between the levels, the first block’s level');
+  const names = (id: string) => graph.nodes.find((n) => n.id === id)?.label ?? id;
+  assert.equal(M.proposalTour(M.levelView(graph, null, M.proposalItems(loose)), loose, undefined, names).at(-1)!.summary, 'The plan also adds “Alpha” inside “Classifier” and “Beta” inside “Preprocessing”.');
+  assert.equal(M.proposalTour(M.levelView(graph, 'model', M.proposalItems(loose)), loose, undefined, names).at(-1)!.summary, 'The plan also adds “Beta” inside “Preprocessing” and “Gamma” at the top level.');
+
+  // A plan of a whole new system: blocks inside a block of the plan are told when that block is looked into,
+  // not listed as left over, and looking into it does not tell the blocks outside it a second time.
+  const empty = M.normalizeGraph({ nodes: [], edges: [] }).graph;
+  const whole = M.normalizeProposal({
+    title: 'Diary', summary: 'Two parts.',
+    nodes: [{ id: 'diary', label: 'Diary', story: 'A line a visit.' }, { id: 'notes', label: 'Kept notes', story: 'Kept here.' }, { id: 'write', label: 'Write a note', parent: 'diary', story: 'A box to type in.' }],
+    edges: [{ from: 'write', to: 'notes', label: 'a new note', main: true }],
+  }, empty)!;
+  assert.equal(M.proposalLevel(empty, whole), null, 'never from inside a block of the plan');
+  const all = M.proposalItems(whole);
+  assert.deepEqual(M.proposalTour(M.levelView(empty, null, all), whole).map((s) => s.label), ['Diary', 'Diary', 'Kept notes']);
+  assert.deepEqual(M.proposalTour(M.levelView(empty, 'diary', all), whole, { label: 'Inside “Diary”', text: 'A line a visit.' }).map((s) => s.label), ['Inside “Diary”', 'Write a note']);
+});
+
+test('the helper is asked to keep its account of a plan short enough for the bar it is shown in', () => {
+  const sketch = M.sketchText(graph, R.requestBlock([], null).items);
+  for (const asked of [prompts.plan({ ask: '', sketch, fresh: false }), prompts.plan({ ask: 'A diary', sketch, fresh: true }), prompts.plan({ ask: 'A diary', sketch: '', fresh: true }), prompts.propose('Keep a diary of the door')]) {
+    assert.match(asked, /"summary": "at most three short everyday sentences, 45 words in all/);
+    assert.match(asked, /"summary" is shown in a small bar under the map, so hold it to that length: say there what matters most, and the rest in your closing message\./);
+  }
+  assert.match(prompts.plan({ ask: '', sketch, fresh: false }), /45 words in all: what you added, moved, renamed or changed in the sketch and why, or that you kept it as drawn"/);
+});

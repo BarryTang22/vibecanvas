@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.vsix
+test/screenshots/
+
+# Working files of this folder that are not part of the project
+/.claude/
+/CLAUDE.md
+/AGENTS.md
+/.vibecanvas/
+.DS_Store

@@ -1,0 +1,1539 @@
+// Drives the built canvas in headless Chrome with a stand-in for the VS Code API.
+// Needs Google Chrome installed. Screenshots land in test/screenshots/.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { chromium } from 'playwright-core';
+import { graph as example, big, bigFiles, bigInside, bigOpened } from './fixture.ts';
+import { graph as shipped } from '../src/extension/example.ts';
+import { mergeLayers, normalizeGraph, places } from '../src/shared/model.ts';
+import { sharePage, sharedState } from '../src/shared/share.ts';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const shots = path.join(root, 'test', 'screenshots');
+mkdirSync(shots, { recursive: true });
+
+const base = {
+  type: 'state',
+  hasGraph: true,
+  guideInstalled: false,
+  graph: normalizeGraph(example).graph,
+  problems: [],
+  error: null,
+  items: [],
+  layout: {},
+  drift: { head: { changed: ['src/model/head.py'], missing: [] } },
+  unmapped: ['scripts/train.py'],
+  awaitingAgent: false,
+  agents: [{ id: 'claude', label: 'Claude Code' }],
+  agent: 'claude',
+  agentRunning: false,
+  modelChoice: 'auto',
+  activity: null,
+  settings: { agent: 'auto', model: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: '', balancedModel: 'sonnet', fastModel: 'haiku', planModel: '' },
+  sourceCount: 12,
+  lastChange: null,
+  proposal: null,
+  checks: null,
+};
+
+/** A large project as the canvas shows it: the map put together from its layers, and what its files say. */
+const large = (top, layers = []) => {
+  const graph = normalizeGraph(mergeLayers(top, layers).raw).graph;
+  const files = bigFiles();
+  const seen = places(graph, files);
+  return { ...base, graph, drift: {}, unmapped: seen.unclaimed, unmappedCount: seen.unclaimed.length, places: seen.places, sourceCount: files.length - 1, drawing: null };
+};
+
+let browser;
+let page;
+const shot = (name) => page.screenshot({ path: path.join(shots, name + '.png') });
+const sent = (type) => page.evaluate((t) => window.__sent.filter((m) => m.type === t), type);
+const block = (label) => page.locator('.vc-node', { hasText: label });
+
+async function open(state) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-ui-'));
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
+<link rel="stylesheet" href="${pathToFileURL(path.join(root, 'dist/webview.css'))}"></head>
+<body class="vscode-dark"><div id="root"></div>
+<script src="${pathToFileURL(path.join(root, 'dist/webview.js'))}"></script></body></html>`;
+  writeFileSync(path.join(dir, 'index.html'), html);
+  page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  page.on('pageerror', (err) => assert.fail('page error: ' + err.message));
+  await page.addInitScript((initial) => {
+    let state = initial;
+    window.__sent = [];
+    window.__push = (patch) => {
+      state = { ...state, ...patch };
+      window.postMessage(state, '*');
+    };
+    window.acquireVsCodeApi = () => ({
+      getState: () => undefined,
+      setState() {},
+      postMessage(msg) {
+        window.__sent.push(msg);
+        if (msg.type === 'ready') window.__push({});
+        if (msg.type === 'setItems') window.__push({ items: msg.items });
+      },
+    });
+  }, state);
+  await page.goto(pathToFileURL(path.join(dir, 'index.html')).href);
+}
+
+before(async () => {
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+});
+after(() => browser?.close());
+
+test('shows the top level and drills into a block', async () => {
+  await open(base);
+  await assert.doesNotReject(page.waitForSelector('.vc-node'));
+  assert.equal(await page.locator('.vc-node').count(), 6);
+  await page.waitForFunction(() => document.querySelectorAll('.react-flow__edge').length === 6);
+  // A block shows its name, an icon and small badges; the words behind it appear when it is pointed at.
+  assert.equal((await block('Classifier').innerText()).split('\n')[0], 'Classifier');
+  assert.equal(await block('Classifier').getByLabel('2 blocks inside').count(), 1);
+  assert.equal(await block('Classifier').getByLabel('Its code changed after the map was updated').count(), 1);
+  assert.equal(await block('Classifier').getByRole('img', { name: 'Building' }).count(), 1);
+  assert.equal(await page.locator('.vc-wire-label').count(), 0, 'no connection labels until asked for');
+  // The marked main flow is drawn apart from the supporting connection.
+  assert.equal(await page.locator('.vc-wire.main').count(), 4);
+  assert.equal(await page.locator('.vc-wire.support').count(), 2);
+  await page.waitForTimeout(400);
+  // The main flow is one straight row on screen, read from left to right; what is off it hangs below.
+  const places = [];
+  for (const name of ['Camera input', 'Preprocessing', 'Classifier', 'Decision rules', 'Pet door', 'Phone alert']) places.push(await block(name).boundingBox());
+  const onRow = places.slice(0, 5);
+  for (const place of onRow) assert.ok(Math.abs(place.y - onRow[0].y) < 1, 'the blocks of the main flow share one line');
+  for (let i = 1; i < onRow.length; i++) assert.ok(onRow[i].x > onRow[i - 1].x + onRow[i - 1].width, 'and follow each other from left to right');
+  assert.ok(places[5].y > onRow[0].y + onRow[0].height, 'a helper hangs under the row');
+  await shot('1-top');
+
+  await block('Classifier').hover();
+  const tip = page.locator('.vc-tip');
+  await tip.waitFor();
+  assert.match(await tip.innerText(), /An AI part · Building/i);
+  assert.match(await tip.innerText(), /Predicts cat or dog with a confidence score\./);
+  assert.match(await tip.innerText(), /2 blocks inside\. Click to open\./);
+  assert.deepEqual((await page.locator('.vc-wire-label').allInnerTexts()).sort(), ['image tensor', 'label, confiden…'], 'its own connections name themselves, cut to fit the gap');
+  await page.waitForTimeout(500);
+  await shot('1b-pointing-at-a-block');
+  await page.mouse.move(5, 300);
+  await tip.waitFor({ state: 'detached' });
+
+  await block('Classifier').click();
+  assert.equal(await page.locator('#details h2').innerText(), 'Classifier');
+  assert.ok(await page.getByRole('button', { name: 'Open (2 blocks inside)' }).isVisible());
+
+  await page.getByRole('button', { name: 'Open (2 blocks inside)' }).click();
+  await page.waitForSelector('.vc-stub');
+  assert.equal(await page.locator('.vc-node').count(), 2);
+  assert.equal(await page.locator('.vc-stub').count(), 2);
+  assert.match(await page.locator('#crumbs').innerText(), /Cat\/dog classifier\s*›\s*Classifier/);
+  await page.waitForTimeout(400);
+  await shot('2-inside');
+
+  await block('Cat/dog head').click();
+  assert.match(await page.locator('#details').innerText(), /changed since the map was updated/);
+
+  await page.locator('#crumbs button').click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 6);
+});
+
+test('requests: prompt, connect, remove, send', async () => {
+  await open(base);
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+
+  await block('Decision rules').click();
+  await page.waitForTimeout(350); // the diagram re-fits beside the panel that just opened
+  // With an agent connected, asking is done in the bar; the panel only shows details.
+  assert.match(await page.locator('#details').innerText(), /type what you want in the bar below the map/);
+  assert.equal(await page.getByRole('button', { name: 'Add request' }).count(), 0);
+
+  await page.getByRole('button', { name: 'Ask to remove this block' }).click();
+  assert.match(await block('Decision rules').getAttribute('class'), /removing/);
+  await page.getByRole('button', { name: 'Keep this block' }).click();
+
+  // Drag from one block's dot onto another block.
+  await block('Pet door').hover();
+  const port = await block('Pet door').locator('.vc-port').boundingBox();
+  const target = await block('Phone alert').boundingBox();
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + 40, target.y + 30, { steps: 8 });
+  await page.mouse.up();
+  assert.match(await page.locator('#changes').innerText(), /Connect Pet door → Phone alert/);
+  await page.locator('.vc-wire.requested').waitFor({ state: 'attached' });
+  await page.getByLabel('What should flow along this connection').fill('door state');
+  await page.locator('#crumbs').click();
+  assert.match(await page.locator('#changes').innerText(), /door state/);
+
+  await block('Camera input').click();
+  await page.getByRole('button', { name: 'Ask to remove this block' }).click();
+  await page.keyboard.press('Escape');
+  assert.match(await page.locator('#changes').innerText(), /Remove Camera input/);
+  await page.waitForTimeout(300);
+  await shot('3-requests');
+
+  // The bar sends the canvas changes along with the words typed into it.
+  assert.match(await page.locator('#changes').innerText(), /Your changes, not sent yet \(2\)/i);
+  assert.equal(await page.getByRole('button', { name: /Send to/ }).count(), 0);
+  assert.match(await page.locator('#ask .waiting').innerText(), /2 canvas changes/);
+  await page.locator('#ask textarea').fill('Keep it small.');
+  await page.locator('#ask textarea').press('Enter');
+  assert.deepEqual(await sent('send'), [{ type: 'send', via: 'agent' }]);
+  await page.getByRole('button', { name: 'Update map' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'sync' }]);
+
+  // Agent settings: one panel for the agent, where it runs and which model does what.
+  await page.getByRole('button', { name: 'Agent: Claude Code · auto' }).click();
+  const panel = page.getByRole('dialog', { name: 'Agent settings' });
+  assert.ok(await panel.locator('option[value="codex"]').isDisabled(), 'an agent that is not installed cannot be chosen');
+  await panel.getByLabel('Which model does a task').selectOption('balanced');
+  await panel.getByLabel('Where Claude Code works').selectOption('terminal');
+  await panel.getByLabel(/Best model/).fill('opus');
+  await panel.getByLabel(/Best model/).press('Enter');
+  await panel.getByLabel(/Fast model/).click();
+  await panel.getByLabel(/Balanced model/).click();
+  assert.deepEqual(await sent('setSetting'), [
+    { type: 'setSetting', key: 'model', value: 'balanced' },
+    { type: 'setSetting', key: 'runAgentIn', value: 'terminal' },
+    { type: 'setSetting', key: 'bestModel', value: 'opus' },
+  ], 'a model name is saved once, and only when it changed');
+  // Planning has a line of its own: a stronger model can be named there and only planning uses it.
+  assert.equal(await panel.getByLabel(/Planning model/).getAttribute('placeholder'), 'empty: the best model');
+  await panel.getByLabel(/Planning model/).fill('fable');
+  await panel.getByLabel(/Planning model/).press('Enter');
+  assert.deepEqual((await sent('setSetting')).at(-1), { type: 'setSetting', key: 'planModel', value: 'fable' });
+  await shot('9-agent-settings');
+  await panel.getByRole('button', { name: 'Open in VS Code settings' }).click();
+  assert.equal((await sent('openSettings')).length, 1);
+  const items = (await sent('setItems')).at(-1).items;
+  assert.deepEqual(items.map((i) => i.type).sort(), ['addEdge', 'note', 'removeNode']);
+});
+
+test('dragging a block saves its position; new blocks from the agent are highlighted', async () => {
+  await open(base);
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  const box = await block('Camera input').boundingBox();
+  await page.mouse.move(box.x + 60, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 140, { steps: 8 });
+  await page.mouse.up();
+  const saved = (await sent('saveLayout')).at(-1);
+  assert.ok(saved && saved.layout.camera, 'the new position is sent to the extension');
+  const moved = await block('Camera input').boundingBox();
+  assert.ok(moved.y > box.y + 60, 'the block stays where it was dropped');
+
+  // Tidy puts the blocks back where the automatic layout would place them.
+  await page.getByRole('button', { name: 'Tidy' }).click();
+  assert.equal((await sent('saveLayout')).at(-1).layout.camera, undefined, 'the dragged position is forgotten');
+  await page.waitForTimeout(500);
+  assert.ok(Math.abs((await block('Camera input').boundingBox()).y - box.y) < 30, 'the block is back in line');
+  await page.mouse.move(box.x + 60, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 140, { steps: 8 });
+  await page.mouse.up();
+
+  const graph = structuredClone(base.graph);
+  graph.nodes.push({ id: 'audit', label: 'Audit trail', kind: 'store', summary: 'Keeps every decision.', status: 'planned', parent: null, inputs: [], outputs: [], files: [] });
+  graph.edges.push({ from: 'decide', to: 'audit', label: 'decision' });
+  await page.evaluate((g) => window.__push({ graph: g }), graph);
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 7);
+  assert.match(await block('Audit trail').getAttribute('class'), /fresh/);
+  assert.doesNotMatch(await block('Pet door').getAttribute('class'), /fresh/);
+  await shot('4-live-update');
+});
+
+test('flags, errors and the empty state', async () => {
+  await open({ ...base, problems: ['Two blocks share the id "x"; the second was skipped.'], error: 'graph.json is not valid JSON.' });
+  await page.waitForSelector('.vc-node');
+  assert.match(await page.locator('#banner').innerText(), /not valid JSON/);
+  await page.getByRole('button', { name: '1 file not on the map' }).click();
+  assert.match(await page.locator('#popover').innerText(), /scripts\/train\.py/);
+  await page.locator('#popover button').click();
+  assert.deepEqual(await sent('openFile'), [{ type: 'openFile', path: 'scripts/train.py' }]);
+
+  const none = { ...base, hasGraph: false, graph: { title: 'Untitled system', nodes: [], edges: [] }, unmapped: [], drift: {} };
+
+  // A project with code: one click maps it, or a typed task starts a build.
+  await open(none);
+  await page.getByRole('button', { name: 'Map this project' }).click();
+  const build = page.getByRole('button', { name: 'Build with Claude Code' });
+  assert.ok(await build.isDisabled(), 'nothing to build until something is typed');
+  await page.getByLabel('What should the agent build').fill('Add a web page that shows the last ten decisions.');
+  await build.click();
+  assert.deepEqual(await sent('runAgent'), [
+    { type: 'runAgent', task: 'map' },
+    { type: 'runAgent', task: 'build', text: 'Add a web page that shows the last ten decisions.' },
+  ]);
+  await shot('5-empty-existing-project');
+
+  // A new project: no code to map, and both agents to choose from.
+  await open({ ...none, sourceCount: 0, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', modelChoice: null });
+  await page.getByRole('button', { name: 'Agent: Codex' }).click();
+  assert.equal(await page.getByLabel('Which model does a task').count(), 0, 'no model routing for Codex');
+  await page.getByLabel('What should the agent build').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Map this project' }).count(), 0);
+  await page.getByLabel('Coding agent').selectOption('claude');
+  assert.deepEqual(await sent('setSetting'), [{ type: 'setSetting', key: 'agent', value: 'claude' }]);
+  await shot('6-empty-new-project');
+
+  // While the agent works on the first map.
+  await open({ ...none, agentRunning: true });
+  assert.match(await page.locator('#empty').innerText(), /Claude Code is working/);
+
+  // No agent installed: manual setup is still offered.
+  await open({ ...none, agents: [], agent: null });
+  await page.getByRole('button', { name: 'Get Claude Code' }).click();
+  assert.deepEqual(await sent('getAgent'), [{ type: 'getAgent' }]);
+  await page.getByRole('button', { name: 'Set up agent instructions' }).click();
+  assert.deepEqual(await sent('setupAgent'), [{ type: 'setupAgent' }]);
+});
+
+test('agent activity: progress, stop, result and commands it could not run', async () => {
+  const activity = { title: 'Update the map', model: 'sonnet', running: true, steps: ['Read main.py', 'Searched for **/*.py'], reply: '', error: '', denied: [], canContinue: true };
+  await open({ ...base, agentRunning: true, activity });
+  const card = page.locator('#activity');
+  assert.match(await card.innerText(), /Claude Code \(sonnet\) is working/);
+  assert.match(await card.innerText(), /Searched for \*\*\/\*\.py/);
+  assert.equal(await card.getByRole('button', { name: 'Continue in terminal' }).count(), 0, 'not offered while it runs');
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(300);
+  await shot('7-agent-working');
+  await card.getByRole('button', { name: 'Stop' }).click();
+  assert.deepEqual(await sent('stopAgent'), [{ type: 'stopAgent' }]);
+
+  await page.evaluate((a) => window.__push({ agentRunning: false, activity: a }), {
+    ...activity,
+    running: false,
+    steps: [...activity.steps, 'Wrote .vibecanvas/graph.json', 'Command: python3 main.py'],
+    reply: 'The map now includes the event log.\nI could not run the script to check it.',
+    denied: ['python3 main.py'],
+  });
+  await card.getByText('Done').waitFor();
+  assert.match(await card.innerText(), /The map now includes the event log/);
+  assert.match(await card.innerText(), /could not run 1 command from here/);
+  assert.doesNotMatch(await card.innerText(), /python3 main\.py/, 'the command itself is a detail');
+  await card.getByRole('button', { name: /Show details \(4 steps\)/ }).click();
+  assert.match(await card.innerText(), /python3 main\.py/);
+  assert.match(await card.innerText(), /Wrote \.vibecanvas\/graph\.json/);
+  await shot('8-agent-finished');
+  await card.getByRole('button', { name: 'Continue in terminal' }).click();
+  assert.deepEqual(await sent('continueInTerminal'), [{ type: 'continueInTerminal' }]);
+  await card.getByRole('button', { name: 'Hide agent activity' }).click();
+  assert.deepEqual(await sent('dismissActivity'), [{ type: 'dismissActivity' }]);
+
+  // A task that changed code says where, marks those blocks, and can be undone and redone.
+  const change = { title: 'Ignore low confidence', files: 2, blocks: ['decide', 'head'], undone: false };
+  await page.evaluate(([a, c]) => window.__push({ activity: a, lastChange: c }), [{ ...activity, running: false, reply: 'Done.' }, change]);
+  await card.getByText(/Changed 2 files in Decision rules and Cat\/dog head/).waitFor();
+  assert.deepEqual(await page.locator('.vc-node.touched').evaluateAll((els) => els.map((e) => e.dataset.id).sort()), ['decide', 'model'], 'a changed inner block marks the block it is inside');
+  assert.equal(await block('Decision rules').getByLabel('Changed by the last task').count(), 1);
+  await page.waitForTimeout(300);
+  await shot('8b-agent-changed-code');
+  await card.getByRole('button', { name: 'Undo' }).click();
+  assert.deepEqual(await sent('undoChange'), [{ type: 'undoChange' }]);
+  await page.evaluate((c) => window.__push({ lastChange: c }), { ...change, files: 2, blocks: [], undone: true });
+  await card.getByText(/Undone\. The project is back/).waitFor();
+  assert.equal(await page.locator('.vc-node.touched').count(), 0);
+  assert.equal(await page.locator('#tools').getByRole('button', { name: 'Redo' }).count(), 1, 'also in the toolbar, for when the card is closed');
+
+  await page.evaluate((a) => window.__push({ activity: a, lastChange: null }), { ...activity, running: false, steps: [], error: 'Stopped.', canContinue: false });
+  await card.getByText('Stopped.').waitFor();
+  assert.match(await card.getAttribute('class'), /failed/);
+});
+
+test('the side panel stays hidden until needed; pointing at a block brings out its connections', async () => {
+  const graph = normalizeGraph({
+    title: 'Two-way',
+    nodes: [{ id: 'a', label: 'Asker', kind: 'ui' }, { id: 'b', label: 'Answerer', kind: 'service' }, { id: 'c', label: 'Log', kind: 'store' }, { id: 'd', label: 'Clock', kind: 'odd' }],
+    edges: [{ from: 'a', to: 'b', label: 'question' }, { from: 'b', to: 'a', label: 'answer' }, { from: 'b', to: 'c', label: 'entry' }, { from: 'd', to: 'c', label: 'time' }],
+  }).graph;
+  await open({ ...base, graph, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+
+  assert.equal(await page.locator('#side').count(), 0, 'no panel with nothing selected');
+  assert.equal(await page.getByRole('button', { name: 'Requests' }).count(), 0, 'with an agent connected the bar is the way to ask');
+
+  // Without an agent, requests are written in the panel and copied by hand.
+  await page.evaluate(() => window.__push({ agents: [], agent: null, modelChoice: null }));
+  await page.getByRole('button', { name: 'Requests' }).click();
+  await page.getByLabel('Anything else to tell the agent').waitFor();
+  assert.equal(await page.locator('#ask').count(), 0);
+  await page.getByRole('button', { name: 'Requests' }).click();
+  assert.equal(await page.locator('#side').count(), 0);
+  await page.evaluate((b) => window.__push({ agents: b.agents, agent: b.agent, modelChoice: b.modelChoice }), { agents: base.agents, agent: base.agent, modelChoice: base.modelChoice });
+  await page.waitForSelector('#ask');
+  await page.waitForFunction(() => document.querySelectorAll('.vc-wire').length === 3);
+  await page.waitForTimeout(400);
+
+  // The two directions between Asker and Answerer are one line with an arrow at each end.
+  assert.equal(await page.locator('.vc-wire').count(), 3);
+  assert.equal(await page.locator('.vc-wire[marker-start]').count(), 1);
+  assert.match(await block('Clock').getAttribute('class'), /kind-block/, 'an unknown kind gets the plain icon');
+  // Pointing at a line names it.
+  const wire = await page.locator('.react-flow__edge', { has: page.locator('.vc-wire[marker-start]') }).boundingBox();
+  await page.mouse.move(wire.x + wire.width / 2, wire.y + wire.height / 2);
+  await page.locator('.vc-wire-label', { hasText: 'question' }).waitFor();
+  await page.mouse.move(5, 300);
+  await page.mouse.move(8, 304);
+  await page.waitForFunction(() => document.querySelectorAll('.vc-wire-label').length === 0);
+
+  await block('Log').hover();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-wire.hot').length === 2);
+  assert.equal(await page.locator('.vc-wire.dim').count(), 1);
+  assert.match(await block('Asker').getAttribute('class'), /dim/);
+  assert.doesNotMatch(await block('Clock').getAttribute('class'), /dim/);
+  await page.waitForTimeout(300); // let the fade finish
+  await shot('10-hover');
+  await page.mouse.move(5, 300);
+  await page.waitForFunction(() => document.querySelectorAll('.vc-wire.hot, .vc-wire.dim').length === 0);
+
+  // Selecting opens the panel; clicking the background closes it again.
+  await block('Answerer').click();
+  await page.locator('#side').waitFor();
+  assert.match(await page.locator('#details').innerText(), /Answerer/);
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+  await page.locator('#side').waitFor({ state: 'detached' });
+});
+
+test('clicking a block with blocks inside opens it in place', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+
+  await block('Classifier').click();
+  const frame = page.locator('.vc-frame[data-id="model"]');
+  await frame.waitFor();
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.vc-node').count(), 7, 'the block gave way to the two blocks inside it');
+  assert.equal(await block('Feature backbone').count(), 1);
+  assert.match(await page.locator('#crumbs').innerText(), /^Cat\/dog classifier$/, 'still on the same level');
+  assert.match(await page.locator('#details').innerText(), /Classifier/, 'and its details are shown');
+
+  // The inner blocks sit inside the frame, and connections now reach them directly.
+  const outer = await frame.boundingBox();
+  for (const label of ['Feature backbone', 'Cat/dog head']) {
+    const inner = await block(label).boundingBox();
+    assert.ok(inner.x > outer.x && inner.y > outer.y && inner.x + inner.width < outer.x + outer.width && inner.y + inner.height < outer.y + outer.height, `${label} is inside the frame`);
+  }
+  assert.equal(await page.locator('.vc-wire').count(), 7);
+  assert.equal(await page.locator('.vc-wire.main').count(), 5);
+  // Nothing else overlaps the frame.
+  for (const label of ['Preprocessing', 'Decision rules', 'Camera input']) {
+    const b = await block(label).boundingBox();
+    assert.ok(b.x + b.width <= outer.x || b.x >= outer.x + outer.width || b.y + b.height <= outer.y || b.y >= outer.y + outer.height, `${label} stays clear of the frame`);
+  }
+  await shot('11-opened-in-place');
+
+  // A second block can be opened beside it.
+  await block('Preprocessing').click();
+  await page.locator('.vc-frame[data-id="preprocess"]').waitFor();
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.vc-node').count(), 8);
+  await shot('12-two-opened');
+
+  // The frame's buttons close it, or go into it.
+  await page.getByRole('button', { name: 'Close Preprocessing' }).click();
+  await page.locator('.vc-frame[data-id="preprocess"]').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.vc-node').count(), 7);
+  await page.getByRole('button', { name: 'Open Classifier on its own' }).click();
+  await page.waitForSelector('.vc-stub');
+  assert.match(await page.locator('#crumbs').innerText(), /Cat\/dog classifier\s*›\s*Classifier/);
+  assert.equal(await page.locator('.vc-frame').count(), 0);
+
+  // Going back up starts with everything closed.
+  await page.locator('#crumbs button').click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 6);
+});
+
+test('the ask bar sends words straight to the agent, about the selected block when there is one', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  const bar = page.locator('#ask textarea');
+  const go = page.locator('#ask button[type=submit]');
+  assert.equal(await go.isDisabled(), true, 'nothing to send yet');
+
+  // With nothing selected the words are a task for the whole project.
+  await bar.fill('Add a night mode');
+  await bar.press('Enter');
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'build', text: 'Add a night mode' });
+  assert.equal(await bar.inputValue(), '');
+
+  // With a block selected they become a request about that block, sent at once.
+  await block('Decision rules').click();
+  assert.equal(await page.locator('#ask .about').innerText(), 'Decision rules');
+  await bar.fill('Ignore low confidence');
+  await go.click();
+  const items = (await sent('setItems')).at(-1).items;
+  assert.equal(items.at(-1).node, 'decide');
+  assert.equal(items.at(-1).text, 'Ignore low confidence');
+  assert.deepEqual((await sent('send')).at(-1), { type: 'send', via: 'agent' });
+  await page.waitForTimeout(400);
+  await shot('13-ask-bar');
+
+  // While the agent works the bar waits.
+  await open({ ...base, drift: {}, unmapped: [], agentRunning: true });
+  await page.waitForSelector('.vc-node');
+  assert.equal(await page.locator('#ask textarea').isDisabled(), true);
+});
+
+test('finding a block by name goes to it, at whatever level it is', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.getByLabel('Find a block').fill('zzz');
+  assert.match(await page.locator('#find').innerText(), /No block with that name/);
+  await page.getByLabel('Find a block').fill('backb');
+  await page.getByRole('option', { name: 'Feature backbone' }).click();
+  await page.waitForSelector('.vc-stub');
+  assert.match(await page.locator('#crumbs').innerText(), /Cat\/dog classifier\s*›\s*Classifier/);
+  assert.match(await block('Feature backbone').getAttribute('class'), /selected/);
+  assert.match(await page.locator('#details').innerText(), /Feature backbone/);
+  assert.equal(await page.getByLabel('Find a block').inputValue(), '');
+});
+
+test('Play walks through the main flow one step at a time', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  assert.equal(await page.locator('#ask').count(), 0, 'the caption takes the place of the ask bar');
+  assert.match(await tour.innerText(), /1 \/ 5[\s\S]*Camera input/);
+  assert.match(await block('Camera input').getAttribute('class'), /playing/);
+  assert.match(await block('Pet door').getAttribute('class'), /dim/, 'what has not been reached yet is faded');
+  assert.match(await block('Phone alert').getAttribute('class'), /dim/, 'and so is what is off the main flow');
+
+  // It moves on by itself: a dot travels along the connection to the next block.
+  await tour.getByText('2 / 5').waitFor({ timeout: 4000 });
+  assert.match(await tour.innerText(), /Preprocessing[\s\S]*It gets raw image from “Camera input”/);
+  assert.equal(await page.locator('.vc-wire.flowing').count(), 1);
+  assert.equal(await page.locator('.vc-dot').count(), 1);
+  assert.doesNotMatch(await block('Camera input').getAttribute('class'), /dim|playing/);
+  await page.waitForTimeout(900);
+  // The block being told sits in the middle of the canvas, a little above centre, at a size that reads.
+  const pane = await page.locator('.react-flow').boundingBox();
+  const lit = await block('Preprocessing').boundingBox();
+  assert.ok(Math.abs(lit.x + lit.width / 2 - (pane.x + pane.width / 2)) < 12, 'centred left to right');
+  assert.ok(Math.abs(lit.y + lit.height / 2 - (pane.y + pane.height / 2 - 45)) < 12, 'and just above the middle');
+  assert.ok(lit.width >= 190, 'large enough to read');
+  await shot('14-play');
+
+  // Pause holds it; Next and Back step by hand.
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  await page.waitForTimeout(3000);
+  assert.match(await tour.innerText(), /2 \/ 5/);
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /4 \/ 5[\s\S]*Decision rules/);
+  await tour.getByRole('button', { name: 'Back' }).click();
+  assert.match(await tour.innerText(), /3 \/ 5[\s\S]*Classifier/);
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.equal(await tour.getByRole('button', { name: 'Next' }).isDisabled(), true);
+  await tour.getByRole('button', { name: 'Replay' }).click();
+  assert.match(await tour.innerText(), /1 \/ 5/);
+
+  await page.keyboard.press('Escape');
+  await page.locator('#ask').waitFor();
+  await page.waitForTimeout(500);
+  const whole = await block('Pet door').boundingBox();
+  const start = await block('Camera input').boundingBox();
+  assert.ok(start.x > 0 && whole.x + whole.width < 1280, 'the whole map is back in view when the walk-through closes');
+  assert.equal(await page.locator('.vc-node.dim, .vc-node.playing').count(), 0);
+});
+
+test('Details during Play walks through the inside of a block, then carries on where it left off', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.equal(await tour.getByRole('button', { name: 'Details' }).count(), 0, 'a block with nothing inside has no details');
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /3 \/ 5[\s\S]*Classifier/);
+
+  await tour.getByRole('button', { name: 'Details' }).click();
+  await page.waitForSelector('.vc-stub');
+  assert.match(await page.locator('#crumbs').innerText(), /Cat\/dog classifier\s*›\s*Classifier/);
+  assert.match(await tour.innerText(), /1 \/ 5[\s\S]*Inside “Classifier”[\s\S]*Predicts cat or dog/, 'the inside opens with what the block is for');
+  assert.equal(await tour.getByRole('button', { name: 'Pause' }).count(), 1, 'and plays by itself');
+  await tour.getByText('3 / 5').waitFor({ timeout: 7000 });
+  assert.match(await tour.innerText(), /Feature backbone/);
+  await page.waitForTimeout(500);
+  await shot('15-play-details');
+
+  await tour.getByRole('button', { name: 'Back up' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 6);
+  assert.match(await page.locator('#crumbs').innerText(), /^Cat\/dog classifier$/);
+  assert.match(await tour.innerText(), /3 \/ 5[\s\S]*Classifier/, 'back at the block it left');
+  await tour.getByText('4 / 5').waitFor({ timeout: 4000 });
+  assert.equal(await tour.getByRole('button', { name: 'Back up' }).count(), 0);
+
+  // Leaving by hand in the middle of the inside ends the whole walk-through.
+  await tour.getByRole('button', { name: 'Back', exact: true }).click();
+  await tour.getByRole('button', { name: 'Details' }).click();
+  await page.waitForSelector('.vc-stub');
+  await page.locator('#crumbs button').click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 6);
+  assert.equal(await tour.count(), 0);
+  await page.getByRole('button', { name: 'Play' }).click();
+  assert.match(await tour.innerText(), /1 \/ 5/);
+  assert.equal(await tour.getByRole('button', { name: 'Back up' }).count(), 0, 'a new walk-through starts clean');
+});
+
+test('Play opens with what the system is for, in everyday words, and can ask for plainer words', async () => {
+  await open({ ...base, graph: normalizeGraph(shipped).graph, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.innerText(), /1 \/ 6[\s\S]*Smart pet door[\s\S]*opens only for the cat/);
+  assert.equal(await page.locator('.vc-node.dim, .vc-node.playing').count(), 0, 'the opening is about the whole picture');
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /Tidy up the photo[\s\S]*like cropping a picture[\s\S]*It gets the photo from “Camera at the door”/);
+  await page.waitForTimeout(1300);
+  await shot('16-play-plain-words');
+  await tour.getByRole('button', { name: /Rewrite in plain words/ }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'plain' });
+  assert.equal(await tour.count(), 0);
+});
+
+test('adding something new: the agent suggests where it fits, the canvas shows it, and nothing is built until agreed', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+
+  // Adding starts with one question, not with placing and wiring a block.
+  await page.getByRole('button', { name: 'Add block' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add something new' });
+  assert.equal(await dialog.getByRole('button', { name: 'Suggest where it fits' }).isDisabled(), true);
+  await dialog.getByLabel('What should the new part do').fill('Keep a diary of every time the door opened');
+  await dialog.getByRole('button', { name: 'Suggest where it fits' }).click();
+  assert.deepEqual(await sent('propose'), [{ type: 'propose', text: 'Keep a diary of every time the door opened', inside: null }]);
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await page.locator('.vc-node').count(), 6, 'nothing is drawn until the suggestion arrives');
+
+  // The suggestion arrives: it is drawn dashed and walked through straight away.
+  const proposal = {
+    ask: 'Keep a diary of every time the door opened',
+    summary: 'A diary fits right after the decision is made, so it can note each one. Your phone message could then include the day so far.',
+    nodes: [{ id: 'diary', label: 'Door diary', kind: 'store', summary: 'Notes every decision.', story: 'Each time a decision is made, a line is added to the diary, like a guest book.', parent: null }],
+    edges: [{ from: 'decide', to: 'diary', label: 'what was decided' }, { from: 'diary', to: 'notify', label: 'the day so far' }],
+  };
+  await page.evaluate((p) => window.__push({ proposal: p }), proposal);
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.innerText(), /1 \/ 3[\s\S]*The suggestion[\s\S]*A diary fits right after the decision/);
+  assert.match(await block('Door diary').getAttribute('class'), /requested/);
+  assert.equal(await page.locator('.vc-wire.requested').count(), 2);
+  assert.equal(await tour.getByRole('button', { name: 'Details' }).count(), 0);
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /2 \/ 3[\s\S]*New: Door diary[\s\S]*like a guest book[\s\S]*It gets what was decided from “Decision rules”/);
+  assert.match(await block('Door diary').getAttribute('class'), /playing/);
+  assert.doesNotMatch(await block('Decision rules').getAttribute('class'), /dim/, 'where it comes from stays lit');
+  assert.equal(await page.locator('.vc-wire.flowing').count(), 1);
+  await page.waitForTimeout(1300);
+  await shot('17-suggestion-playing');
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /3 \/ 3[\s\S]*Phone alert[\s\S]*would then get the day so far from the new part/);
+
+  // Clicking the suggested block explains it without offering to edit it.
+  await page.keyboard.press('Escape');
+  const bar = page.locator('#proposal');
+  await bar.waitFor();
+  assert.equal(await page.locator('#ask').count(), 0);
+  assert.match(await bar.innerText(), /Suggested: 1 new block and 2 new connections[\s\S]*Nothing is built yet/);
+  await page.waitForTimeout(500);
+  await block('Door diary').click();
+  assert.match(await page.locator('#details').innerText(), /Suggested, not built yet/);
+  await page.waitForTimeout(400);
+  await shot('18-suggestion-waiting');
+
+  // The answer: show it again, ask for it to be different, build it, or drop it.
+  await bar.getByRole('button', { name: 'Show me' }).click();
+  await tour.waitFor();
+  await page.keyboard.press('Escape');
+  await bar.getByLabel('What should be different about the suggestion').fill('Put it inside the decision block instead');
+  await bar.getByLabel('What should be different about the suggestion').press('Enter');
+  assert.deepEqual(await sent('proposalRevise'), [{ type: 'proposalRevise', text: 'Put it inside the decision block instead' }]);
+  await bar.getByRole('button', { name: 'Build it' }).click();
+  assert.deepEqual(await sent('proposalAccept'), [{ type: 'proposalAccept' }]);
+  await bar.getByRole('button', { name: 'Discard' }).click();
+  assert.deepEqual(await sent('proposalDiscard'), [{ type: 'proposalDiscard' }]);
+  await page.evaluate(() => window.__push({ proposal: null }));
+  await page.locator('#ask').waitFor();
+  assert.equal(await block('Door diary').count(), 0);
+  assert.equal(await bar.count(), 0);
+
+  // Asked from inside a block, the request says which block was open, so the agent starts looking there.
+  await block('Classifier').click();
+  await page.getByRole('button', { name: 'Open (2 blocks inside)' }).click();
+  await page.waitForSelector('.vc-stub');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Add block' }).click();
+  await dialog.getByLabel('What should the new part do').fill('Skip blurry photos');
+  await dialog.getByRole('button', { name: 'Suggest where it fits' }).click();
+  assert.deepEqual((await sent('propose')).at(-1), { type: 'propose', text: 'Skip blurry photos', inside: 'model' });
+
+  // A suggestion that sits inside an inner block takes the canvas down to that block.
+  await page.evaluate((p) => window.__push({ proposal: p }), {
+    ask: 'Skip blurry photos',
+    summary: 'It fits inside the cat/dog head, before the answer is given.',
+    nodes: [{ id: 'blur', label: 'Blur check', kind: 'process', summary: 'Sets aside photos too blurry to judge.', story: 'A blurry photo is set aside.', parent: 'head' }],
+    edges: [],
+  });
+  await tour.waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  assert.match(await page.locator('#crumbs').innerText(), /Classifier\s*›\s*Cat\/dog head/);
+  assert.match(await block('Blur check').getAttribute('class'), /requested/);
+  await shot('18b-suggestion-two-layers-down');
+});
+
+test('Check marks each block as working or not, and a block that did not work can be sent for fixing', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.node-status.check').count(), 0);
+  assert.equal(await page.locator('.flag.tried').count(), 0, 'no summary until something was tried');
+  // The legend explains only what is on screen: three kinds of status and two kinds of line, nothing about checks or requests yet.
+  assert.deepEqual(await page.locator('#legend span').allInnerTexts(), ['Built', 'Building', 'Planned', 'Main flow', 'Supporting']);
+
+  // The offer above the ask bar asks the agent to try the system; the toolbar stays short.
+  for (const name of ['Check', 'Labels', 'History']) assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0, `no ${name} button in the toolbar`);
+  await page.locator('#next').getByRole('button', { name: 'Check that it works' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'check' }]);
+
+  // Its report arrives: ticks and crosses on the blocks, and lines it could not find in the code are flagged.
+  await page.evaluate(() => window.__push({
+    checks: {
+      summary: 'Mostly works.',
+      blocks: [
+        { id: 'camera', result: 'works', note: 'Took a photo when something moved.' },
+        { id: 'crop', result: 'works', note: 'Cut a photo down.' },
+        { id: 'normalise', result: 'works', note: 'Shrank it.' },
+        { id: 'backbone', result: 'works', note: 'Picked out shapes.' },
+        { id: 'head', result: 'broken', note: 'It always answers cat.' },
+        { id: 'decide', result: 'untried', note: 'It is not built yet.' },
+        { id: 'door', result: 'works', note: 'Opened.', stale: true },
+      ],
+      doubts: [{ from: 'camera', to: 'notify', note: 'Nothing sends the photo to the phone.' }],
+    },
+  }));
+  await page.waitForSelector('.node-status.check');
+  // One mark per block: the tick or cross takes the place of the status dot.
+  assert.equal(await page.locator('.node-badges .check').count(), 0);
+  assert.equal(await block('Camera input').locator('.node-status').count(), 1);
+  assert.equal(await block('Decision rules').locator('.node-status:not(.check)').count(), 1, 'a block that was not tried keeps its status dot');
+  assert.equal(await block('Camera input').getByLabel('Tried, and it works').count(), 1);
+  assert.equal(await block('Preprocessing').getByLabel('Tried, and it works').count(), 1, 'everything inside it works');
+  assert.equal(await block('Classifier').getByLabel('A part inside did not work when tried').count(), 1);
+  assert.match(await block('Classifier').getAttribute('class'), /check-broken/);
+  assert.equal(await block('Decision rules').locator('.check').count(), 0, 'not tried, so no mark');
+  assert.equal(await block('Pet door').locator('.check').count(), 0, 'its code changed since, so the tick is gone');
+  assert.deepEqual(await page.locator('#legend span').allInnerTexts(), ['Planned', '✓\nTried, works', '✕\nDid not work', 'Main flow', 'Supporting']);
+
+  // One line sums the check up, counting the parts nobody has seen work.
+  const summary = page.locator('.flag.tried');
+  assert.equal(await summary.innerText(), '4 work · 1 failed · 2 not confirmed · 1 connection in doubt');
+  await summary.click();
+  const report = page.getByRole('dialog', { name: 'How it did when tried' });
+  assert.match(await report.innerText(), /Mostly works\.[\s\S]*Did not work\s+Cat\/dog head\s+It always answers cat\.[\s\S]*Not confirmed: nobody has seen these work\s+Decision rules\s+It is not built yet\.\s+Pet door\s+Changed since it was last tried\.[\s\S]*Camera input → Phone alert\s+Nothing sends the photo to the phone\.[\s\S]*Works: Camera input, Animal crop, Resize and normalise, Feature backbone\./i);
+  await page.waitForTimeout(300);
+  await shot('19b-check-summary');
+  // A name in the report goes to that block, wherever it sits.
+  await report.getByRole('button', { name: 'Cat/dog head' }).click();
+  assert.match(await page.locator('#crumbs').innerText(), /Classifier/);
+  assert.equal(await page.locator('#details h2').innerText(), 'Cat/dog head');
+  await page.locator('#crumbs').getByRole('button').first().click();
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Escape');
+
+  // The side panel says it in a sentence.
+  await block('Camera input').click();
+  assert.match(await page.locator('#details').innerText(), /does it work\?[\s\S]*Tried, and it works\.[\s\S]*Took a photo when something moved/i);
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  await block('Decision rules').click();
+  assert.match(await page.locator('#details').innerText(), /Could not be tried\.[\s\S]*It is not built yet/);
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  await block('Pet door').click();
+  assert.match(await page.locator('#details').innerText(), /Changed since it was last tried\./);
+  assert.doesNotMatch(await page.locator('#details').innerText(), /Opened\./);
+  await page.waitForTimeout(400);
+  await shot('19-check-results');
+
+  // A block with a broken part inside names it; the broken part itself offers the fix.
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  await block('Classifier').click();
+  assert.match(await page.locator('#details').innerText(), /Did not work inside: Cat\/dog head\./);
+  await page.getByRole('button', { name: 'Open (2 blocks inside)' }).click();
+  await page.waitForSelector('.vc-stub');
+  await page.waitForTimeout(400);
+  await block('Cat/dog head').click();
+  assert.match(await page.locator('#details').innerText(), /Tried, and it did not work\.[\s\S]*It always answers cat/);
+  await page.locator('#details').getByRole('button', { name: 'Fix this' }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'build', text: 'Fix the part called "Cat/dog head". When it was tried: It always answers cat.' });
+});
+
+test('Share saves the map as one page that opens in a plain browser, to look at and play but not to change', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: 'Share' }).click();
+  assert.deepEqual(await sent('share'), [{ type: 'share' }]);
+
+  // The page the extension writes: the canvas's own files with the map inside, and nothing of the work in progress.
+  const working = {
+    ...base,
+    graph: { ...base.graph, title: 'Cat </script><script>window.__hacked = 1</script> door' },
+    items: [{ id: 'r1', type: 'prompt', node: 'camera', text: 'Use a better camera', state: 'draft' }],
+    activity: { title: 'Secret task', model: 'opus', running: false, steps: [], reply: 'Done.', error: '', denied: [], canContinue: true },
+    lastChange: { title: 'Secret task', files: 2, blocks: ['camera'], undone: false },
+    checks: { summary: 'Works.', blocks: [{ id: 'camera', result: 'works', note: 'Took a photo.' }], doubts: [] },
+  };
+  const html = sharePage(sharedState(working, '12 December 2026'), readFileSync(path.join(root, 'dist/webview.css'), 'utf8'), readFileSync(path.join(root, 'dist/webview.js'), 'utf8'));
+  assert.ok(!html.includes('Secret task') && !html.includes('Use a better camera'), 'work in progress stays out of the copy');
+  assert.ok(!html.includes('sourceMappingURL'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-share-'));
+  writeFileSync(path.join(dir, 'map.html'), html);
+
+  // Opened like any web page: no VS Code behind it.
+  const copy = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  copy.on('pageerror', (err) => assert.fail('page error: ' + err.message));
+  await copy.goto(pathToFileURL(path.join(dir, 'map.html')).href);
+  await copy.waitForSelector('.vc-node');
+  await copy.waitForTimeout(500);
+  assert.equal(await copy.evaluate(() => window.__hacked), undefined, 'a title cannot break out of the page');
+  assert.equal(await copy.locator('.vc-node').count(), 6);
+  assert.match(await copy.locator('#bar').innerText(), /A copy to look at, saved 12 December 2026/);
+  for (const name of ['Add block', 'Share', 'Check', 'Update map', 'Undo', /^Agent/, /^Requests/]) {
+    assert.equal(await copy.getByRole('button', { name }).count(), 0, `no ${name} button in a copy`);
+  }
+  assert.equal(await copy.locator('#ask').count(), 0);
+  assert.equal(await copy.locator('#activity').count(), 0);
+  assert.equal(await copy.locator('.vc-node').first().locator('.vc-port').isVisible(), false);
+  assert.equal(await copy.locator('.vc-node', { hasText: 'Camera input' }).getByLabel('Tried, and it works').count(), 1, 'how it did when tried travels with the copy');
+
+  // Looking still works: details, opening a block, and Play.
+  await copy.locator('.vc-node', { hasText: 'Classifier' }).click();
+  const details = copy.locator('#details');
+  assert.match(await details.innerText(), /Predicts cat or dog/);
+  assert.equal(await details.getByRole('button', { name: /remove/i }).count(), 0);
+  assert.equal(await details.locator('textarea').count(), 0);
+  assert.equal(await details.locator('button.link').count(), 0, 'file names are plain text: there is no project to open them from');
+  assert.equal(await copy.locator('#changes').isVisible(), false);
+  await details.getByRole('button', { name: 'Open (2 blocks inside)' }).click();
+  await copy.waitForSelector('.vc-stub');
+  assert.equal(await copy.locator('.vc-node').count(), 2);
+  await copy.getByRole('button', { name: 'Cat </script>' }).click();
+  await copy.waitForTimeout(400);
+  await copy.getByRole('button', { name: '▶ Play' }).click();
+  const tour = copy.locator('#tour');
+  await tour.waitFor();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.innerText(), /1 \/ \d/);
+  assert.equal(await tour.getByRole('button', { name: /plain words/ }).count(), 0, 'nothing in a copy asks the agent for anything');
+  await copy.waitForTimeout(600);
+  await copy.screenshot({ path: path.join(shots, '20-shared-copy.png') });
+  await copy.close();
+});
+
+test('with nothing typed, the ask bar offers what would move the project on', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  const next = page.locator('#next');
+  // Nothing has been tried yet and one part is only planned.
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”']);
+  await next.getByRole('button', { name: 'Build “Decision rules”' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'build', text: 'Build the part called "Decision rules". Chooses an action from the label, ignoring low-confidence predictions.' }]);
+
+  // A part that failed comes first, then a map that has fallen behind.
+  await page.evaluate(() => window.__push({
+    unmapped: ['scripts/train.py'],
+    checks: { summary: '', doubts: [], blocks: [
+      { id: 'camera', result: 'works', note: '' }, { id: 'crop', result: 'works', note: '' }, { id: 'normalise', result: 'works', note: '' },
+      { id: 'backbone', result: 'works', note: '' }, { id: 'head', result: 'broken', note: 'It always answers cat.' },
+    ] },
+  }));
+  await page.waitForFunction(() => document.querySelector('#next')?.textContent.includes('Fix'));
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Fix “Cat/dog head”', 'Update the map', 'Build “Decision rules”']);
+  await next.getByRole('button', { name: 'Fix “Cat/dog head”' }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'build', text: 'Fix the part called "Cat/dog head". When it was tried: It always answers cat.' });
+  await page.waitForTimeout(300);
+  await shot('21-next-steps');
+
+  // They step aside as soon as the user types, picks a block, or the agent is at work.
+  await page.locator('#ask textarea').fill('Something else');
+  assert.equal(await next.count(), 0);
+  await page.locator('#ask textarea').fill('');
+  assert.equal(await next.count(), 1);
+  await block('Camera input').click();
+  assert.equal(await next.count(), 0);
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Fix it', model: 'opus', running: true, steps: ['Read src/model/head.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 83000 } }));
+  await page.locator('#activity').waitFor();
+  assert.equal(await next.count(), 0);
+  assert.match(await page.locator('#activity .time').innerText(), /^1 min 2\d s$/, 'the card counts how long the task has been going');
+  await page.evaluate(() => window.__push({ agentRunning: false, activity: { title: 'Fix it', model: 'opus', running: false, steps: [], reply: 'Fixed.', error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 157000 } }));
+  await page.waitForFunction(() => document.querySelector('#activity .time')?.textContent === 'took 2 min 37 s');
+});
+
+test('the first sight of a map walks through it unasked, once, and ends with what to do next', async () => {
+  await open({ ...base, drift: {}, unmapped: [], introduce: true });
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  assert.deepEqual(await sent('introduced'), [{ type: 'introduced' }]);
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  const total = Number((await tour.locator('.count').innerText()).split('/')[1]);
+  assert.equal(total, 6, 'the five steps of the map, then one closing step');
+  for (let i = 1; i < total; i++) await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /That is the whole picture[\s\S]*type it in the bar below[\s\S]*Undo takes the last change back/);
+  await page.waitForTimeout(400);
+  await shot('22-first-walk-through-end');
+  await page.keyboard.press('Escape');
+  await page.locator('#ask').waitFor();
+
+  // Pressing Play later tells the story without the closing step, and nothing starts by itself again.
+  await page.evaluate(() => window.__push({ introduce: false }));
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.locator('.count').innerText(), /1 \/ 5/);
+  assert.equal((await sent('introduced')).length, 1);
+});
+
+
+test('the block the agent is working on lights up while it works', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  assert.equal(await page.locator('.vc-node.working').count(), 0);
+
+  // The agent is writing a file of a block two layers down: at the top level, the block around it lights up.
+  const running = { title: 'Fix the head', model: 'opus', running: true, steps: ['Wrote src/model/head.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now(), file: 'src/model/head.py' };
+  await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, workingOn: 'head' }), running);
+  await page.waitForSelector('.vc-node.working');
+  assert.deepEqual(await page.locator('.vc-node.working').evaluateAll((els) => els.map((e) => e.dataset.id)), ['model']);
+  assert.ok((await page.locator('#legend span').allInnerTexts()).includes('Being worked on'));
+  await page.waitForTimeout(500);
+  await shot('25-working-here');
+
+  // Inside that block, it is the part itself.
+  await block('Classifier').click();
+  await page.getByRole('button', { name: 'Open (2 blocks inside)' }).click();
+  await page.waitForSelector('.vc-stub');
+  assert.deepEqual(await page.locator('.vc-node.working').evaluateAll((els) => els.map((e) => e.dataset.id)), ['head']);
+
+  // It moves with the agent, and goes out when the task ends.
+  await page.evaluate(() => window.__push({ workingOn: 'backbone' }));
+  await page.waitForFunction(() => document.querySelector('.vc-node.working')?.dataset.id === 'backbone');
+  await page.evaluate((a) => window.__push({ agentRunning: false, activity: { ...a, running: false, reply: 'Fixed.' }, workingOn: null }), running);
+  await page.waitForFunction(() => !document.querySelector('.vc-node.working'));
+});
+
+test('a large project shows its main parts first; the inside of a part is drawn when it is asked for', async () => {
+  await open(large(big));
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.vc-node').count(), 6);
+  assert.equal(await page.getByRole('button', { name: /not on the map/ }).count(), 0, 'whole folders are covered, so nothing is left over');
+
+  // A big part with nothing drawn inside it yet looks like a stack in outline, and says how much code it holds.
+  assert.equal(await page.locator('.vc-node.deeper').count(), 4);
+  assert.equal(await block('The models').getByLabel('Its inside is not drawn yet: 3,036 code files').count(), 1);
+  assert.equal((await block('The models').locator('.more').innerText()).trim(), '3,036');
+  assert.equal(await block('Model chooser').locator('.more').count(), 0, 'a small part is an ordinary block');
+  assert.equal(await block('Online model library').locator('.more').count(), 0);
+  assert.match(await page.locator('#legend').innerText(), /More inside, not drawn yet/);
+  // With most of the map still unopened, looking inside the biggest part is what is offered next.
+  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Look inside “The models”']);
+  await shot('26-large-project-top');
+
+  await block('The models').hover();
+  const tip = page.locator('.vc-tip');
+  await tip.waitFor();
+  assert.match(await tip.innerText(), /Its inside is not drawn yet \(3,036 code files\)\. Click it, then “Draw what is inside”\./);
+  await page.mouse.move(5, 300);
+  await tip.waitFor({ state: 'detached' });
+
+  // Clicking a part takes the file list to its folder, and offers to have its inside drawn.
+  assert.deepEqual(await sent('follow'), []);
+  await block('The models').click();
+  await page.waitForTimeout(350);
+  assert.deepEqual(await sent('follow'), [{ type: 'follow', node: 'models' }]);
+  assert.equal(await page.locator('.vc-frame').count(), 0, 'there is nothing inside it to open yet');
+  const details = page.locator('#details');
+  assert.match(await details.innerText(), /What is inside\s+Not drawn yet\. This part holds 3,036 code files\./i);
+  assert.match(await details.innerText(), /Claude Code reads this part and draws the blocks inside it\. Your code is not changed\./);
+  await shot('27-large-project-part');
+  await details.getByRole('button', { name: 'Draw what is inside' }).click();
+  assert.deepEqual(await sent('mapInside'), [{ type: 'mapInside', node: 'models' }]);
+
+  // While the agent draws it, the part says so and lights up.
+  const activity = { title: 'Draw what is inside “The models”', model: 'opus', running: true, steps: ['Read src/toolkit/models/__init__.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() };
+  await page.evaluate((a) => window.__push({ agentRunning: true, drawing: 'models', workingOn: 'models', activity: a }), activity);
+  const drawing = details.getByRole('button', { name: 'Drawing it now…' });
+  await drawing.waitFor();
+  assert.ok(await drawing.isDisabled());
+  await page.waitForFunction(() => document.querySelector('.vc-node[data-id="models"]').classList.contains('working'));
+
+  // The inside arrives: the part opens in place by itself, since the user asked to look inside it.
+  const drawn = large(bigOpened, [{ name: 'models.json', raw: bigInside }]);
+  await page.evaluate(([state, a]) => window.__push({ ...state, agentRunning: false, drawing: null, workingOn: null, activity: { ...a, running: false, reply: 'Drew the 3 blocks inside.', tookMs: 95000 } }), [drawn, activity]);
+  const frame = page.locator('.vc-frame[data-id="models"]');
+  await frame.waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('.vc-node').count(), 8, 'the part gave way to the three blocks inside it');
+  assert.equal(await block('One model, for example BERT').locator('.more').count(), 0);
+  const others = block('The other 575 models');
+  assert.ok(await others.evaluate((el) => el.classList.contains('deeper') && el.classList.contains('kind-many')), 'the look-alike parts are one block that can be opened further');
+  assert.equal((await others.locator('.more').innerText()).trim(), '3,025');
+  assert.deepEqual(await sent('follow'), [{ type: 'follow', node: 'models' }, { type: 'follow', node: 'models' }], 'the file list is taken to the part that opened');
+  await shot('28-large-project-part-opened');
+
+  // Going into the part: the bar says where it lives in the project, and that takes the file list there too.
+  await page.getByRole('button', { name: 'Open The models on its own' }).click();
+  await page.waitForSelector('.vc-stub');
+  await page.waitForTimeout(400);
+  assert.match(await page.locator('#crumbs').innerText(), /Language toolkit\s*›\s*The models/);
+  const where = page.locator('#crumbs .where');
+  assert.match(await where.innerText(), /src\/toolkit\/models\s*3,036 code files/);
+  assert.equal((await sent('follow')).length, 3);
+  await where.click();
+  assert.deepEqual((await sent('follow')).at(-1), { type: 'follow', node: 'models' });
+  await shot('29-large-project-inside');
+
+  // One layer down the same offer is made for what is still unopened, in the details and as the next step.
+  await page.evaluate(() => window.__push({ activity: null }));
+  await page.locator('#next').getByRole('button').first().waitFor();
+  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Look inside “The other 575 models”']);
+  await page.locator('#next').getByRole('button', { name: 'Look inside “The other 575 models”' }).click();
+  assert.deepEqual((await sent('mapInside')).at(-1), { type: 'mapInside', node: 'other-models' });
+  await others.click();
+  await page.waitForTimeout(350);
+  assert.deepEqual((await sent('follow')).at(-1), { type: 'follow', node: 'other-models' });
+  assert.match(await details.innerText(), /Many parts built the same way/i);
+  assert.match(await details.innerText(), /This part holds 3,025 code files\./);
+});
+
+test('the walk-through leaves the file list alone, and a copy to look at offers nothing to draw', async () => {
+  await open(large(bigOpened, [{ name: 'models.json', raw: bigInside }]));
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  await page.waitForTimeout(3200);
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.deepEqual(await sent('follow'), [], 'only going somewhere by hand moves the file list');
+
+  const state = large(big);
+  const html = sharePage(sharedState({ ...state, drawing: 'models', watchLimit: 60000 }, '13 December 2026'), readFileSync(path.join(root, 'dist/webview.css'), 'utf8'), readFileSync(path.join(root, 'dist/webview.js'), 'utf8'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-share-'));
+  writeFileSync(path.join(dir, 'map.html'), html);
+  const copy = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  copy.on('pageerror', (err) => assert.fail('page error: ' + err.message));
+  await copy.goto(pathToFileURL(path.join(dir, 'map.html')).href);
+  await copy.waitForSelector('.vc-node');
+  await copy.waitForTimeout(500);
+  assert.equal(await copy.locator('.vc-node.deeper').count(), 4, 'how much is inside each part travels with the copy');
+  assert.equal(await copy.getByText(/files are counted/).count(), 0);
+  await copy.locator('.vc-node', { hasText: 'The models' }).click();
+  assert.match(await copy.locator('#details').innerText(), /Not drawn yet\. This part holds 3,036 code files\./);
+  assert.equal(await copy.getByRole('button', { name: /Draw what is inside|Drawing it now/ }).count(), 0);
+  await copy.close();
+});
+
+test('a file opened in VS Code takes the map to the block it belongs to, and leaves the file list alone', async () => {
+  await open(large(bigOpened, [{ name: 'models.json', raw: bigInside }]));
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  // What VS Code tells the canvas when a file is opened: the file, and the block that covers it.
+  const tell = (file, node) => page.evaluate((m) => window.postMessage(m, '*'), { type: 'opened', file, node });
+  const crumbs = page.locator('#crumbs');
+  const note = page.locator('#opened');
+
+  // A file from inside a part: the map goes into that part, picks the block and says how the two belong together.
+  await tell('src/toolkit/models/bert/part3.py', 'one-model');
+  await page.waitForSelector('.vc-stub');
+  await page.waitForTimeout(400);
+  assert.match(await crumbs.innerText(), /Language toolkit\s*›\s*The models/);
+  assert.match(await block('One model, for example BERT').getAttribute('class'), /selected/);
+  assert.match(await block('One model, for example BERT').getAttribute('class'), /fresh/, 'the block is lit up for a moment');
+  assert.match(await page.locator('#details').innerText(), /One model, for example BERT/);
+  assert.equal((await note.innerText()).replace(/\s+/g, ' ').trim(), 'part3.py is part of One model, for example BERT');
+  assert.equal(await note.locator('.file').getAttribute('title'), 'src/toolkit/models/bert/part3.py');
+  // The picture stays calm on arrival: the block is outlined, but none of its connections is lit up or named,
+  // and a side link to something outside this level stays out of sight.
+  assert.equal(await page.locator('.vc-wire.hot').count(), 0);
+  assert.equal(await page.locator('.vc-wire-label').count(), 0);
+  assert.deepEqual(await page.locator('.vc-stub.aside').allInnerTexts(), ['Text preparation']);
+  assert.equal(await page.locator('.vc-wire.aside').count(), 1);
+  await shot('31-file-opened');
+  // Pointing at the block is what brings its connections out, side links included.
+  await page.waitForTimeout(300);
+  await page.mouse.move(5, 300);
+  await block('One model, for example BERT').hover();
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.vc-stub.aside').count(), 0);
+  assert.equal(await page.locator('.vc-wire.aside').count(), 0);
+  assert.equal(await page.locator('.vc-wire.hot').count(), 3);
+  assert.ok((await page.locator('.vc-wire-label').count()) >= 2);
+  await page.mouse.move(5, 300);
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.vc-wire.hot').count(), 0, 'and it is calm again once the pointer has left');
+  assert.equal(await page.locator('.vc-stub.aside').count(), 1);
+
+  // With code open beside it the canvas has half the room: the name of the place keeps a line of its own,
+  // no button is cut off, and the details go below the map so the map keeps the whole width.
+  await page.setViewportSize({ width: 700, height: 760 });
+  await page.waitForTimeout(400);
+  const boxOf = (sel) => page.locator(sel).boundingBox();
+  const [stage, side, place, tools] = [await boxOf('#stage'), await boxOf('#side'), await boxOf('#crumbs'), await boxOf('#tools')];
+  assert.ok(stage.width > 690, 'the map keeps the whole width');
+  assert.ok(side.y >= stage.y + stage.height - 1 && side.width > 690, 'the details are below the map');
+  assert.ok(tools.y >= place.y + place.height - 1, 'the buttons are below the name of the place');
+  assert.ok(tools.x >= 0 && tools.x + tools.width <= 700, 'no button is cut off');
+  assert.ok(stage.height > 250, 'the map still has room: ' + stage.height);
+  assert.match(await block('One model, for example BERT').getAttribute('class'), /selected/);
+  await shot('32-file-opened-code-beside');
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.waitForTimeout(400);
+
+  // A file from another block on the same level: only the pick moves.
+  await tell('src/toolkit/models/model7/part0.py', 'other-models');
+  await page.waitForTimeout(300);
+  assert.match(await crumbs.innerText(), /Language toolkit\s*›\s*The models/);
+  assert.match(await block('The other 575 models').getAttribute('class'), /selected/);
+  assert.doesNotMatch(await block('One model, for example BERT').getAttribute('class'), /selected/);
+  assert.match(await note.innerText(), /part0\.py is part of\s+The other 575 models/);
+
+  // A file from a part at the top: the map comes back up to it.
+  await tell('src/toolkit/chooser/part1.py', 'chooser');
+  await page.waitForTimeout(400);
+  assert.doesNotMatch(await crumbs.innerText(), /›/);
+  assert.match(await block('Model chooser').getAttribute('class'), /selected/);
+
+  // A file no block covers: the map stays where it is and says so.
+  await tell('README.md', null);
+  await page.waitForTimeout(200);
+  assert.equal((await note.innerText()).replace(/\s+/g, ' ').trim(), 'README.md is not part of any block on the map');
+  assert.match(await block('Model chooser').getAttribute('class'), /selected/);
+  // A block that is no longer on the map is treated the same way.
+  await tell('src/old/gone.py', 'no-such-block');
+  await page.waitForTimeout(200);
+  assert.match(await note.innerText(), /gone\.py is not part of any block on the map/);
+  // The line goes away by itself.
+  await note.waitFor({ state: 'detached', timeout: 9000 });
+
+  // The file list is where all of this came from, so the map never moves it in return.
+  assert.deepEqual(await sent('follow'), []);
+  // Picking a block by hand still does.
+  await block('Text preparation').click();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await sent('follow'), [{ type: 'follow', node: 'text' }]);
+
+  // A walk-through that is showing is not interrupted.
+  await page.getByRole('button', { name: '▶ Play' }).click();
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  const said = await tour.innerText();
+  await tell('src/toolkit/models/bert/part3.py', 'one-model');
+  await page.waitForTimeout(400);
+  assert.doesNotMatch(await crumbs.innerText(), /›/);
+  assert.equal(await note.count(), 0);
+  assert.equal(await tour.innerText(), said);
+});
+
+test('a map too wide for the window opens where its story starts, at a size that reads, with an overview', async () => {
+  const steps = Array.from({ length: 12 }, (_, i) => ({ id: `s${i + 1}`, label: `Step ${i + 1}`, kind: i ? 'process' : 'input', status: 'built' }));
+  const helpers = [3, 6, 9].map((i) => ({ id: `h${i}`, label: `Notes for ${i}`, kind: 'store', status: 'built' }));
+  const wide = normalizeGraph({
+    title: 'A long story',
+    nodes: [...helpers, ...steps],
+    edges: [
+      ...steps.slice(1).map((step, i) => ({ from: steps[i].id, to: step.id, label: 'next', main: true })),
+      ...helpers.map((h) => ({ from: `s${h.id.slice(1)}`, to: h.id, label: 'notes' })),
+    ],
+  }).graph;
+  await open({ ...base, graph: wide, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForSelector('.react-flow__minimap');
+  await page.waitForTimeout(500);
+  const pane = await page.locator('.react-flow').boundingBox();
+  const at = (id) => page.locator(`.vc-node[data-id="${id}"]`).boundingBox();
+  const first = await at('s1');
+  assert.ok(first.x >= pane.x && first.x < pane.x + 120, 'the first step of the row is at the left of the window');
+  assert.ok(first.width > 120 && first.width < 140, 'at a size that can be read');
+  assert.ok(Math.abs(first.y + first.height / 2 - (pane.y + pane.height / 2)) < 90, 'with the row about half-way down');
+  assert.ok((await at('s2')).x > first.x + first.width, 'the story goes on to the right');
+  assert.ok((await at('s12')).x > pane.x + pane.width, 'and runs on past the edge of the window');
+  const helper = await at('h3');
+  assert.ok(helper.y > first.y + first.height && helper.y + helper.height < pane.y + pane.height, 'a helper of an early step is in sight under the row');
+  await shot('35-wide-map-starts-at-the-beginning');
+});
+
+/** Drags from one block's connecting dot onto another block. */
+async function connect(from, to) {
+  await block(from).hover();
+  const port = await block(from).locator('.vc-port').boundingBox();
+  const target = await block(to).boundingBox();
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + 40, target.y + 30, { steps: 8 });
+  await page.mouse.up();
+}
+
+test('a new project can start from a sketch: named blocks, connected by hand, turned into a plan before anything is built', async () => {
+  const none = { ...base, hasGraph: false, graph: { title: 'Untitled system', about: '', nodes: [], edges: [] }, unmapped: [], drift: {}, sourceCount: 0 };
+  await open(none);
+
+  // A project with no code offers three ways to start; the plan comes first.
+  const planFirst = page.getByRole('button', { name: 'Plan it first' });
+  assert.ok(await planFirst.isDisabled(), 'nothing to plan until something is typed');
+  assert.match(await page.locator('#empty').innerText(), /sketch it as blocks[\s\S]*builds nothing until you agree/);
+  await page.getByLabel('What should the agent build').fill('A website for our allotment group.');
+  await planFirst.click();
+  assert.deepEqual(await sent('plan'), [{ type: 'plan', text: 'A website for our allotment group.', inside: null }]);
+  assert.equal((await sent('runAgent')).length, 0, 'planning first builds nothing');
+
+  // Sketching: a blank canvas with the first block on it, waiting for its name.
+  await page.getByRole('button', { name: 'Sketch it myself' }).click();
+  await page.waitForSelector('.vc-node');
+  assert.equal(await page.locator('#empty').count(), 0);
+  assert.match(await page.locator('#crumbs').innerText(), /Your sketch/);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'vc-name', 'the name is ready to be typed');
+  await page.locator('#vc-name').fill('Sign in');
+  await page.locator('#vc-name').press('Enter');
+  await page.waitForFunction(() => document.querySelector('#app').classList.contains('no-side'));
+  const bar = page.locator('#sketch');
+  assert.match(await bar.innerText(), /Your sketch: 1 block\n/);
+  assert.equal(await page.locator('#ask').count(), 0, 'a sketch has its own bar');
+
+  // More blocks land beside the last one; a name is all each needs.
+  for (const name of ['Diary', 'Weekly report']) {
+    await page.getByRole('button', { name: 'Add block' }).click();
+    await page.locator('#vc-name').fill(name);
+    await page.locator('#vc-name').press('Enter');
+    await page.waitForFunction(() => document.querySelector('#app').classList.contains('no-side'));
+  }
+  await page.waitForTimeout(400);
+  const drawn = [];
+  for (const name of ['Sign in', 'Diary', 'Weekly report']) drawn.push(await block(name).boundingBox());
+  assert.ok(drawn[1].x > drawn[0].x + drawn[0].width && drawn[2].x > drawn[1].x + drawn[1].width, 'each new block stands to the right of the last');
+  assert.ok(Math.abs(drawn[0].y - drawn[1].y) < 1 && Math.abs(drawn[1].y - drawn[2].y) < 1, 'on one line');
+  assert.match(await block('Diary').getAttribute('class'), /requested/);
+
+  await connect('Sign in', 'Diary');
+  await page.locator('.vc-wire.requested').waitFor({ state: 'attached' });
+  await page.locator('#crumbs').click();
+  await page.keyboard.press('Escape');
+  assert.match(await bar.innerText(), /Your sketch: 3 blocks and 1 connection\n/);
+  assert.match(await page.locator('#legend').innerText(), /Your sketch, not built yet/);
+  // Blocks are added in one place, the toolbar; what cannot work before there is a map is switched off.
+  assert.equal(await page.getByRole('button', { name: /Add block/ }).count(), 1);
+  assert.ok(await page.getByRole('button', { name: 'Share' }).isDisabled());
+  assert.equal(await page.getByRole('button', { name: 'Update map' }).count(), 0);
+  await page.waitForTimeout(400);
+  await shot('36-sketch-on-a-blank-canvas');
+
+  // A block can say more than its name, but does not have to.
+  await block('Diary').click();
+  assert.match(await page.locator('#details').innerText(), /A block you drew\. A name is enough/);
+  await page.locator('#vc-what').fill('Keeps a note of every visit.');
+  await page.locator('#crumbs').click();
+  await page.keyboard.press('Escape');
+
+  // Plan it: the sketch and the words typed go to the agent. Nothing is sent to be built.
+  await bar.getByLabel('Anything to add about your sketch').fill('For our allotment group');
+  await bar.getByLabel('Anything to add about your sketch').press('Enter');
+  assert.deepEqual((await sent('plan')).at(-1), { type: 'plan', text: 'For our allotment group', inside: null });
+  assert.equal((await sent('send')).length, 0);
+  const mine = (await sent('setItems')).at(-1).items;
+  assert.deepEqual(mine.map((i) => [i.type, i.label, i.summary ?? '']), [
+    ['addNode', 'Sign in', ''], ['addNode', 'Diary', 'Keeps a note of every visit.'], ['addNode', 'Weekly report', ''], ['addEdge', '', ''],
+  ]);
+
+  // The plan arrives. It stands in for the sketch: the user's blocks are in it, fleshed out, with what was missing.
+  const plan = {
+    title: 'Allotment diary',
+    about: 'Members sign in and note what they did on the plot; everyone gets a report each week.',
+    ask: 'For our allotment group',
+    summary: 'I kept your three blocks and added a place to keep the notes, because the diary and the report both need it.',
+    nodes: [
+      { id: 'sign-in', label: 'Sign in', kind: 'ui', summary: 'Members say who they are.', story: 'A member types their name and plot number.', parent: null },
+      { id: 'diary', label: 'Diary', kind: 'ui', summary: 'Keeps a note of every visit.', story: 'After each visit a member writes a line about what they did.', parent: null },
+      { id: 'notes', label: 'Kept notes', kind: 'store', summary: 'Where every note is kept.', story: 'Every line written in the diary is kept here.', parent: null },
+      { id: 'report', label: 'Weekly report', kind: 'output', summary: 'Sums up the week.', story: 'Once a week the notes are gathered into one page.', parent: null },
+      { id: 'write', label: 'Write a note', kind: 'ui', summary: 'The box to type in.', story: 'A box to type what you did.', parent: 'diary' },
+      { id: 'look-back', label: 'Look back', kind: 'ui', summary: 'Earlier notes.', story: 'Your earlier notes, newest first.', parent: 'diary' },
+    ],
+    edges: [
+      { from: 'sign-in', to: 'diary', label: 'who is writing', main: true },
+      { from: 'diary', to: 'notes', label: 'a new note', main: true },
+      { from: 'notes', to: 'report', label: 'the week’s notes', main: true },
+      { from: 'write', to: 'look-back', label: 'the new note' },
+    ],
+  };
+  await page.evaluate(([items, p]) => window.__push({ items, proposal: p }), [mine.map((i) => ({ ...i, state: 'planned' })), plan]);
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.innerText(), /1 \/ 5[\s\S]*Allotment diary[\s\S]*I kept your three blocks/);
+  assert.equal(await page.locator('.vc-node').count(), 4, 'the plan is drawn once: the sketch does not show beside it');
+  assert.match(await page.locator('#crumbs').innerText(), /Allotment diary/);
+  // Each block is told once, in the order the plan flows; with nothing built yet, none is called new.
+  const told = [];
+  for (let i = 0; i < 4; i++) {
+    await tour.getByRole('button', { name: 'Next' }).click();
+    told.push((await tour.locator('.words strong').innerText()).trim());
+  }
+  assert.deepEqual(told, ['Sign in', 'Diary', 'Kept notes', 'Weekly report']);
+  assert.match(await tour.innerText(), /5 \/ 5[\s\S]*It gets the week’s notes from “Kept notes”/);
+  // A block of the plan that has blocks inside can be looked into before anything is built.
+  await tour.getByRole('button', { name: 'Back' }).click();
+  await tour.getByRole('button', { name: 'Back' }).click();
+  assert.match(await tour.innerText(), /3 \/ 5[\s\S]*Diary/);
+  await tour.getByRole('button', { name: 'Details' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 2);
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.innerText(), /1 \/ 3[\s\S]*Inside “Diary”[\s\S]*After each visit/);
+  await tour.getByRole('button', { name: 'Back up' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 4);
+  await page.keyboard.press('Escape');
+
+  // The plan's main path is drawn as the row the eye follows, like a built map.
+  const waiting = page.locator('#proposal');
+  await waiting.waitFor();
+  // With nothing built yet everything in it is new, so the bar calls it the plan and leaves the word out.
+  assert.match(await waiting.innerText(), /The plan: 6 blocks and 4 connections[\s\S]*Nothing is built yet/);
+  assert.equal(await waiting.getByRole('button', { name: 'More' }).count(), 0, 'a short account is shown whole');
+  await page.waitForTimeout(500);
+  const row = [];
+  for (const name of ['Sign in', 'Diary', 'Kept notes', 'Weekly report']) row.push(await block(name).boundingBox());
+  for (let i = 1; i < row.length; i++) {
+    assert.ok(Math.abs(row[i].y - row[0].y) < 1 && row[i].x > row[i - 1].x + row[i - 1].width, 'the plan reads from left to right');
+  }
+  assert.equal(await page.locator('.vc-wire.requested.main').count(), 3);
+  assert.match(await page.locator('#legend').innerText(), /Suggested, not built yet/);
+  assert.ok(await page.getByRole('button', { name: 'Add block' }).isDisabled(), 'a plan is answered, not drawn on');
+  await shot('37-plan-from-a-sketch');
+  await block('Diary').click();
+  assert.match(await page.locator('#details').innerText(), /Suggested, not built yet[\s\S]*Keeps a note of every visit/);
+  await page.getByRole('button', { name: 'Open (2 blocks inside)' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 2);
+  assert.ok(await page.getByRole('button', { name: '▶ Play' }).isEnabled(), 'Play tells the plan wherever blocks of it are in view');
+  await page.locator('#crumbs button').first().click();
+  await page.waitForFunction(() => document.querySelectorAll('.vc-node').length === 4);
+
+  // Dropping the plan gives the sketch back, to change by hand and plan again.
+  await waiting.getByRole('button', { name: 'Discard' }).click();
+  assert.deepEqual(await sent('proposalDiscard'), [{ type: 'proposalDiscard' }]);
+  await page.evaluate((items) => window.__push({ items, proposal: null }), mine);
+  await bar.waitFor();
+  assert.equal(await page.locator('.vc-node').count(), 3);
+  assert.equal(await block('Kept notes').count(), 0);
+  assert.match(await bar.innerText(), /Your sketch: 3 blocks and 1 connection/);
+
+  // Throwing the sketch away asks once more, then the project is back where it started.
+  await bar.getByRole('button', { name: 'Discard' }).click();
+  assert.equal(await page.locator('.vc-node').count(), 3, 'one click does not throw the drawing away');
+  await bar.getByRole('button', { name: 'Really discard?' }).click();
+  await page.locator('#empty').waitFor();
+  assert.deepEqual((await sent('setItems')).at(-1).items, []);
+});
+
+test('on a map, blocks drawn by hand are a sketch: planned first, never built as drawn', async () => {
+  await open({ ...base, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  const before = await page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].map((n) => n.style.transform).sort().join('|'));
+
+  // Add block offers both ways in: say it, or draw it.
+  await page.getByRole('button', { name: 'Add block' }).click();
+  await page.getByRole('button', { name: 'Or sketch it myself' }).click();
+  await page.locator('#vc-name').fill('Event log');
+  await page.locator('#vc-what').fill('Records every decision.');
+  await page.locator('#crumbs').click();
+  assert.equal(await block('Event log').count(), 1);
+  const after = await page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].map((n) => n.style.transform).sort().join('|'));
+  for (const place of before.split('|')) assert.ok(after.includes(place), 'existing blocks stay put');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await connect('Decision rules', 'Event log');
+  await page.locator('.vc-wire.requested').waitFor({ state: 'attached' });
+  await page.locator('#crumbs').click();
+  await page.keyboard.press('Escape');
+
+  // The sketch has its bar; the ask bar and the list of requests step aside for it.
+  const bar = page.locator('#sketch');
+  assert.match(await bar.innerText(), /Your sketch: 1 block and 1 connection\n/);
+  assert.equal(await page.locator('#ask').count(), 0);
+  await page.waitForFunction(() => document.querySelector('#app').classList.contains('no-side'));
+
+  // While sketching, Add block adds the next block straight away.
+  await page.getByRole('button', { name: 'Add block' }).click();
+  assert.equal(await page.getByRole('dialog', { name: 'Add something new' }).count(), 0);
+  await page.locator('#vc-name').fill('Weekly summary');
+  await page.locator('#vc-name').press('Enter');
+  assert.match(await bar.innerText(), /Your sketch: 2 blocks and 1 connection\n/);
+
+  // A plain request made alongside stays a request, listed as before; the sketch is not in that list.
+  await block('Phone alert').click();
+  await page.getByRole('button', { name: 'Ask to remove this block' }).click();
+  assert.match(await page.locator('#changes').innerText(), /Your changes, not sent yet \(1\)[\s\S]*Remove Phone alert[\s\S]*made together with the plan, when you press Build it/i);
+  assert.doesNotMatch(await page.locator('#changes').innerText(), /Event log|Weekly summary|Connect/);
+  await page.locator('#crumbs').click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await shot('38-sketch-on-a-map');
+
+  // With code open beside the canvas there is half the room: the sketch's bar still fits, with every button whole.
+  const fitsIn = async (sel, width) => {
+    const box = await page.locator(sel).boundingBox();
+    const cut = await page.locator(`${sel} :is(button, input, .waiting)`).evaluateAll((els, w) => els.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left < 0 || r.right > w || r.width < 40 || el.scrollWidth > el.clientWidth + 1 && el.tagName === 'BUTTON';
+    }).map((el) => el.textContent || el.placeholder), width);
+    assert.ok(box.x >= 0 && box.x + box.width <= width, `${sel} is inside the window`);
+    assert.deepEqual(cut, [], 'nothing in it is cut off or squeezed away');
+  };
+  await page.setViewportSize({ width: 700, height: 760 });
+  await page.waitForTimeout(400);
+  await fitsIn('#sketch', 700);
+  // The map is too wide to read whole in that room, so the view stays with the sketch: the block drawn last
+  // is whole on screen, clear of the bar, and the next one added is too.
+  const clearOfBar = async (name) => {
+    const [b, pane, barBox] = [await block(name).boundingBox(), await page.locator('.react-flow').boundingBox(), await bar.boundingBox()];
+    return b.x >= pane.x && b.x + b.width <= pane.x + pane.width && b.y >= pane.y && b.y + b.height <= barBox.y;
+  };
+  assert.ok(await clearOfBar('Weekly summary'), 'the block drawn last is in view above the bar');
+  await page.getByRole('button', { name: 'Add block' }).click();
+  await page.locator('#vc-name').fill('Yearly review');
+  await page.locator('#vc-name').press('Enter');
+  await page.waitForTimeout(500);
+  assert.ok(await clearOfBar('Yearly review'), 'a block added in a narrow window is in view above the bar');
+  await shot('38b-sketch-on-a-map-narrow');
+  // (Taken back, so that the rest reads as before.)
+  await block('Yearly review').click();
+  await page.getByRole('button', { name: 'Discard this block' }).click();
+  await page.keyboard.press('Escape');
+  assert.match(await bar.innerText(), /Your sketch: 2 blocks and 1 connection\n/);
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.waitForTimeout(400);
+
+  await bar.getByRole('button', { name: 'Plan it' }).click();
+  assert.deepEqual(await sent('plan'), [{ type: 'plan', text: '', inside: null }]);
+  assert.equal((await sent('send')).length, 0, 'a sketch is never sent to be built as drawn');
+
+  // While the agent plans, the sketch stays in view and its bar waits.
+  await page.evaluate(() => window.__push({ agentRunning: true }));
+  await page.waitForFunction(() => document.querySelector('#sketch button.primary')?.disabled === true);
+  assert.equal(await block('Event log').count(), 1);
+
+  // The plan arrives and stands in for the sketch. The other change waits with it, and Build it says so.
+  const mine = (await sent('setItems')).at(-1).items;
+  const thePlan = {
+    ask: 'An event log and a weekly summary',
+    summary: 'The log notes each decision, and the summary is made from the log once a week.',
+    nodes: [
+      { id: 'event-log', label: 'Event log', kind: 'store', summary: 'Records every decision.', story: 'Each decision is written down as it is made.', parent: null },
+      { id: 'weekly-summary', label: 'Weekly summary', kind: 'output', summary: 'Sums up the week.', story: 'Once a week the log is turned into a short summary.', parent: null },
+    ],
+    edges: [{ from: 'decide', to: 'event-log', label: 'what was decided' }, { from: 'event-log', to: 'weekly-summary', label: 'the week’s decisions' }],
+  };
+  await page.evaluate(([items, proposal]) => window.__push({
+    agentRunning: false,
+    items: items.map((i) => (i.type === 'removeNode' ? i : { ...i, state: 'planned' })),
+    proposal,
+  }), [mine, thePlan]);
+  const tour = page.locator('#tour');
+  await tour.waitFor();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.equal(await page.locator('.vc-node').count(), 8, 'six built blocks and the two of the plan, each drawn once');
+  assert.match(await tour.innerText(), /1 \/ 3[\s\S]*The suggestion/);
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /New: Event log[\s\S]*It gets what was decided from “Decision rules”/);
+  await tour.getByRole('button', { name: 'Next' }).click();
+  assert.match(await tour.innerText(), /New: Weekly summary[\s\S]*It gets the week’s decisions from “Event log”/);
+  await page.keyboard.press('Escape');
+  const answer = page.locator('#proposal');
+  await answer.waitFor();
+  assert.match(await answer.locator('.waiting').innerText(), /\+ 1 canvas change/);
+  assert.match(await block('Phone alert').getAttribute('class'), /removing/);
+  await page.waitForTimeout(500);
+  await shot('39-plan-from-a-sketch-on-a-map');
+  // The plan's bar, with the note about the change that goes with it, fits in half the room too.
+  await page.setViewportSize({ width: 700, height: 760 });
+  await page.waitForTimeout(400);
+  await fitsIn('#proposal', 700);
+  await shot('39b-plan-from-a-sketch-narrow');
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.waitForTimeout(400);
+
+  // However much the agent writes about its plan (a real one came back with 130 words), the bar keeps to
+  // three lines of it, so the map stays in view. "More" opens the rest, and the walk-through tells it in full.
+  assert.equal(await answer.getByRole('button', { name: 'More' }).count(), 0, 'a short account is shown whole');
+  const brief = (await answer.boundingBox()).height;
+  const account = Array.from({ length: 12 }, (_, i) => `Sentence ${i + 1} says a little more about how the sketch was read.`).join(' ');
+  await page.evaluate((proposal) => window.__push({ proposal }), { ...thePlan, summary: account });
+  await tour.waitFor();
+  await tour.getByRole('button', { name: 'Pause' }).click();
+  assert.match(await tour.innerText(), /Sentence 1 says[\s\S]*Sentence 12 says/, 'the walk-through opens with the whole account');
+  await page.keyboard.press('Escape');
+  await answer.waitFor();
+  await answer.getByRole('button', { name: 'More' }).waitFor();
+  // The walk-through was closed before it reached a block; the map is still fitted clear of the bar that took its place.
+  await page.waitForTimeout(500);
+  const top = (await answer.boundingBox()).y;
+  for (const box of await page.locator('.vc-node').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().bottom))) {
+    assert.ok(box <= top + 1, `no block lies under the plan's bar: ${Math.round(box)} against ${Math.round(top)}`);
+  }
+  const held = (await answer.boundingBox()).height;
+  assert.ok(held < brief + 75 && held < 200, `three lines and a way to the rest, not a wall of words: ${held} against ${brief}`);
+  for (const [width, name] of [[1280, '39c-long-account-kept-short'], [700, '39d-long-account-narrow']]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.waitForTimeout(400);
+    const [barBox, pane] = [await answer.boundingBox(), await page.locator('.react-flow').boundingBox()];
+    assert.ok(barBox.height < pane.height * 0.4, `at ${width} wide the bar leaves most of the map in view: ${Math.round(barBox.height)} of ${Math.round(pane.height)}`);
+    await shot(name);
+  }
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.waitForTimeout(400);
+  await answer.getByRole('button', { name: 'More' }).click();
+  assert.ok((await answer.boundingBox()).height > held + 40, 'More opens the rest');
+  assert.match(await answer.locator('.words p').innerText(), /Sentence 12 says/);
+  await answer.getByRole('button', { name: 'Less' }).click();
+  assert.ok(Math.abs((await answer.boundingBox()).height - held) < 2, 'Less folds it again');
+});
+
+test('a very large project says what the canvas could not list or count', async () => {
+  const none = { ...base, hasGraph: false, graph: { title: 'Untitled system', nodes: [], edges: [] }, unmapped: [], drift: {} };
+  await open({ ...none, sourceCount: 5346 });
+  assert.match(await page.locator('#empty').innerText(), /This project has 5,346 source files, too many to draw in one go\. Claude Code draws the main parts first\. Then you open any part to have its inside drawn\. It will not change your code\./);
+  await page.getByRole('button', { name: 'Map this project' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'map' }]);
+  await shot('30-empty-large-project');
+
+  // Files no block covers: the first of them by name, the rest as a number.
+  await open({ ...base, unmapped: Array.from({ length: 200 }, (_, i) => `lib/part${i}.py`), unmappedCount: 1234, watchLimit: 60000 });
+  await page.waitForSelector('.vc-node');
+  await page.getByRole('button', { name: '1,234 files not on the map' }).click();
+  assert.equal(await page.locator('#popover li').count(), 200);
+  assert.match(await page.locator('#popover').innerText(), /…and 1,034 more\./);
+  assert.match(await page.locator('#flags').innerText(), /Only the first 60,000 files are counted/);
+});

@@ -1,0 +1,63 @@
+// Checks a project's map the way the canvas would: problems, depth, level sizes, files, wording.
+// A map kept in layers is put together first. Usage: node check.mjs <projectDir>
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+const M = await import('../../src/shared/model.ts');
+const { readMap, survey } = await import('./project.mjs');
+const root = process.argv[2];
+const map = readMap(path.join(root, '.vibecanvas/graph.json'));
+if (!map) throw new Error('no .vibecanvas/graph.json in ' + root);
+const { graph, problems, where, layers } = map;
+const seen = survey(root, graph);
+const by = new Map(graph.nodes.map((n) => [n.id, n]));
+const depth = (n) => (n.parent ? 1 + depth(by.get(n.parent)) : 0);
+const kids = new Map();
+for (const n of graph.nodes) kids.set(n.parent || '', [...(kids.get(n.parent || '') || []), n]);
+console.log(`title: ${graph.title}\nabout: ${graph.about}`);
+console.log(`blocks ${graph.nodes.length}, connections ${graph.edges.length} (main ${graph.edges.filter((e) => e.main).length}), max depth ${Math.max(...graph.nodes.map(depth))}`);
+console.log(`map files: graph.json${layers.map((l) => ', inside/' + l).join('')}`);
+console.log('problems:', problems);
+const show = (p, ind) => {
+  for (const n of kids.get(p) || []) {
+    const place = seen.places[n.id];
+    const more = M.undrawn(n, (kids.get(n.id) || []).length, place?.files) ? (n.deeper ? ' MORE-INSIDE' : ' MORE-INSIDE(by size)') : '';
+    const flagged = n.deeper && (kids.get(n.id) || []).length ? ' DEEPER-BUT-DRAWN' : '';
+    console.log(`${ind}- [${n.status}] ${n.label} (${n.id}, ${n.kind}) ${M.count(place?.files ?? 0)} files in ${place?.path || '(nowhere)'}${more}${flagged}${n.story ? '' : ' NO-STORY'}${where[n.id] !== 'graph.json' && !p ? ' [' + where[n.id] + ']' : ''}`);
+    show(n.id, ind + '  ');
+  }
+};
+show('', '');
+for (const [p, list] of kids) if (list.length > 8 || (list.length < 2 && p)) console.log(`level "${p || 'top'}" has ${list.length} blocks`);
+const missing = graph.nodes.flatMap((n) => n.files.filter((f) => !existsSync(path.join(root, f))).map((f) => `${n.id}: ${f}`));
+console.log('listed files that do not exist:', missing);
+console.log(`source files ${seen.sources.length}, not covered by any block: ${seen.unclaimed.length}`, seen.unclaimed.slice(0, 15));
+const parents = graph.nodes.filter((n) => (kids.get(n.id) || []).length && n.files.length);
+console.log('blocks that are drawn inside but still list files themselves:', parents.map((n) => `${n.id}: ${n.files.join(', ')}`));
+const claims = new Map();
+for (const n of graph.nodes) if (!(kids.get(n.id) || []).length) for (const f of n.files.map(M.claimPath)) claims.set(f, [...(claims.get(f) || []), n.id]);
+console.log('paths listed by more than one lowest-level block:', [...claims].filter(([, ids]) => ids.length > 1).map(([f, ids]) => `${f}: ${ids.join(', ')}`).slice(0, 10));
+const empty = graph.nodes.filter((n) => !(kids.get(n.id) || []).length && n.files.length && !(seen.places[n.id]?.files));
+console.log('blocks that list code but end up with no source files:', empty.map((n) => n.id));
+const jargon = /\b(API|JSON|UI|DB|CLI|config|server|database|module|endpoint|backend|frontend|HTTP|SQL|ORM|token|schema|query|cache|payload|request|route|middleware|framework|template)\b/i;
+const words = [];
+for (const n of graph.nodes) for (const k of ['label', 'summary', 'story']) if (jargon.test(n[k] || '')) words.push(`${n.id}.${k}: ${n[k]}`);
+for (const e of graph.edges) if (jargon.test(e.label || '')) words.push(`edge ${e.from}->${e.to}: ${e.label}`);
+console.log(`possible jargon (${words.length}):\n  ` + words.slice(0, 25).join('\n  '));
+// Stories are read out one step at a time: more than two sentences is more than a step.
+const sentences = (text) => (text || '').split(/[.!?]+(?:\s+|$)/).filter((part) => part.trim()).length;
+const long = graph.nodes.filter((n) => sentences(n.story) > 2).map((n) => `${n.id} (${sentences(n.story)})`);
+console.log(`stories longer than two sentences (${long.length} of ${graph.nodes.length}):`, long);
+if (sentences(graph.about) > 2) console.log(`"about" runs to ${sentences(graph.about)} sentences`);
+// The picture each level gives: its main row in reading order, and main connections that are not on it.
+for (const p of ['', ...graph.nodes.filter((n) => (kids.get(n.id) || []).length).map((n) => n.id)]) {
+  const view = M.levelView(graph, p || null);
+  const { row } = M.autoLayout(view);
+  const name = (id) => view.nodes.find((n) => n.id === id)?.label || view.stubs.find((st) => st.id === id)?.label || id;
+  const onRow = (e) => Math.abs(row.indexOf(e.from) - row.indexOf(e.to)) === 1 && row.includes(e.from) && row.includes(e.to);
+  const marked = view.edges.filter((e) => e.main);
+  const off = marked.filter((e) => !onRow(e));
+  console.log(`row of "${p ? by.get(p).label : 'top'}" (${view.nodes.length} blocks, ${view.edges.length} lines, ${marked.length} main): ${row.map(name).join(' → ') || '(none)'}`);
+  if (off.length) console.log(`  main connections off the row: ${off.map((e) => `${name(e.from)} → ${name(e.to)}`).join('; ')}`);
+}
+const lone = graph.nodes.filter((n) => !(kids.get(n.id) || []).length && !graph.edges.some((e) => e.from === n.id || e.to === n.id));
+console.log('blocks with no connections:', lone.map((n) => n.id));

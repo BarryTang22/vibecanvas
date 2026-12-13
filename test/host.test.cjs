@@ -1,0 +1,790 @@
+'use strict';
+// Runs inside a VS Code extension host against a throwaway workspace. See test/run-host.sh.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vscode = require('vscode');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, check, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await sleep(100);
+  }
+  throw new Error('timed out waiting for: ' + what);
+}
+
+exports.run = async function run() {
+  const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+  const dir = path.join(root, '.vibecanvas');
+  const pkg = require('../package.json');
+  const ext = vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`);
+  assert.ok(ext, 'extension is installed');
+  const api = await ext.activate();
+  const c = api.getController();
+  assert.ok(c, 'controller exists for the open folder');
+  await c.ready;
+  assert.strictEqual(c.hasGraph, false);
+
+  const commands = await vscode.commands.getCommands(true);
+  for (const id of ['vibecanvas.open', 'vibecanvas.setupAgent', 'vibecanvas.createExample', 'vibecanvas.mapProject']) {
+    assert.ok(commands.includes(id), id + ' is registered');
+  }
+
+  // Example map + panel.
+  await vscode.commands.executeCommand('vibecanvas.createExample');
+  assert.ok(fs.existsSync(path.join(dir, 'graph.json')));
+  assert.ok(c.panel, 'panel opened');
+  assert.strictEqual(c.graph.nodes.length, 10);
+  assert.ok(c.panel.webview.html.includes('webview.js') && c.panel.webview.html.includes('webview.css'), 'page references the built canvas');
+  assert.ok(c.drift.camera.missing.includes('src/camera.py'), 'files that do not exist are reported');
+
+  // Agent instructions keep existing content.
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# Existing notes\n');
+  await vscode.commands.executeCommand('vibecanvas.setupAgent');
+  const claude = fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8');
+  assert.ok(claude.startsWith('# Existing notes\n') && claude.includes('vibecanvas:start'));
+  assert.ok(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8').includes('AGENT_GUIDE.md'));
+  assert.ok(fs.existsSync(path.join(dir, 'AGENT_GUIDE.md')));
+  assert.strictEqual(c.guideInstalled, true);
+  const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+  assert.ok(settings.hooks.Stop[0].hooks[0].command.includes('check-map.sh'), 'Claude Code hook is registered');
+  assert.ok(fs.statSync(path.join(dir, 'check-map.sh')).mode & 0o100, 'hook script is executable');
+  await vscode.commands.executeCommand('vibecanvas.setupAgent');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')).hooks.Stop.length, 1);
+
+  // The agent rewrites the map: the canvas picks it up from disk.
+  const graph = JSON.parse(fs.readFileSync(path.join(dir, 'graph.json'), 'utf8'));
+  graph.nodes.push({ id: 'audit', label: 'Audit trail', status: 'planned', parent: null });
+  graph.edges.push({ from: 'decide', to: 'audit', label: 'decision' });
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(graph));
+  await until('new block from disk', () => c.graph.nodes.some((n) => n.id === 'audit'));
+
+  // Code written after the map shows as changed; unclaimed source shows as unmapped.
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src', 'camera.py'), 'print("frame")\n');
+  fs.writeFileSync(path.join(root, 'src', 'extra.py'), 'pass\n');
+  const later = new Date(Date.now() + 60000);
+  fs.utimesSync(path.join(root, 'src', 'camera.py'), later, later);
+  await until('drift', () => c.drift.camera && c.drift.camera.changed.includes('src/camera.py'));
+  await until('unmapped', () => c.unmapped.includes('src/extra.py'));
+  assert.ok(!c.unmapped.includes('src/camera.py'));
+
+  // Requests from the canvas become feedback.md plus a prompt.
+  await c.onMessage({
+    type: 'setItems',
+    items: [
+      { id: 'a', type: 'prompt', node: 'model', text: 'Use a smaller backbone.', state: 'draft' },
+      { id: 'b', type: 'removeNode', node: 'notify', state: 'draft' },
+    ],
+  });
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'pending.json'), 'utf8')).items.length, 2);
+  const clip = await vscode.env.clipboard.readText();
+  try {
+    await c.onMessage({ type: 'send', via: 'clipboard' });
+    assert.ok((await vscode.env.clipboard.readText()).includes('.vibecanvas/feedback.md'));
+  } finally {
+    await vscode.env.clipboard.writeText(clip);
+  }
+  const feedback = fs.readFileSync(path.join(dir, 'feedback.md'), 'utf8');
+  assert.ok(feedback.includes('Use a smaller backbone.') && feedback.includes('Remove block `notify`'));
+  assert.ok(c.items.every((i) => i.state === 'sent') && c.awaitingAgent);
+
+  // The agent deletes feedback.md when done; the requests clear.
+  fs.unlinkSync(path.join(dir, 'feedback.md'));
+  await until('requests cleared', () => c.items.length === 0 && !c.awaitingAgent);
+
+  // Layout is saved, and paths cannot leave the project.
+  await c.onMessage({ type: 'saveLayout', layout: { camera: { x: 1, y: 2 } } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'layout.json'), 'utf8')), { arrangement: 2, positions: { camera: { x: 1, y: 2 } } });
+  assert.strictEqual(c.resolveInRoot('../../etc/passwd'), null);
+  assert.strictEqual(c.resolveInRoot('/etc/passwd'), null);
+
+  // Agent connection, with a stand-in program that records what it is started with and what is typed to it.
+  // Asked to size up a task (-p), it answers "simple" for renames and "complex" for everything else.
+  const log = path.join(path.dirname(root), 'agent.log');
+  const fake = path.join(path.dirname(root), 'fake-claude');
+  fs.writeFileSync(
+    fake,
+    `#!/bin/sh
+case "$*" in *--output-format*)
+  prompt=$(cat)
+  printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${log}'
+  echo '{"type":"system","subtype":"init","session_id":"conv-1"}'
+  echo 'not json'
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"'"$PWD"'/src/camera.py"}}]}}'
+  case "$prompt" in *slow*) sleep 30 ;; esac
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"pytest"}}]}}'
+  echo '{"type":"result","subtype":"success","is_error":false,"session_id":"conv-1","result":"All done.","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"pytest"}}]}'
+  exit 0 ;;
+esac
+if [ "$1" = "-p" ]; then
+  for last; do :; done
+  printf 'CLASSIFY:%s\\n' "$*" >> '${log}'
+  case "$last" in *[Rr]ename*) echo simple ;; *) echo complex ;; esac
+  exit 0
+fi
+printf 'ARGS:%s\\n' "$*" >> '${log}'
+while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
+`,
+    { mode: 0o755 }
+  );
+  await vscode.workspace.getConfiguration('vibecanvas').update('claudePath', fake, vscode.ConfigurationTarget.Global);
+  await vscode.workspace.getConfiguration('vibecanvas').update('codexPath', '/nonexistent/codex', vscode.ConfigurationTarget.Global);
+  await c.agents.detect();
+  assert.deepStrictEqual(c.snapshot().agents, [{ id: 'claude', label: 'Claude Code' }]);
+  assert.strictEqual(c.snapshot().agent, 'claude');
+  assert.strictEqual(c.snapshot().agentRunning, false);
+  assert.strictEqual(c.snapshot().modelChoice, 'auto');
+  assert.ok(c.snapshot().sourceCount >= 2);
+  const logged = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+  const terminals = () => vscode.window.terminals.map((t) => t.name).filter((n) => n.startsWith('VibeCanvas')).sort();
+
+  // Background by default: the task runs without a terminal and reports its progress to the canvas.
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('background task finished', () => c.snapshot().activity && !c.snapshot().activity.running);
+  assert.match(logged(), /BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas.*back in step/);
+  const { startedAt, tookMs, ...firstActivity } = c.snapshot().activity;
+  assert.ok(startedAt <= Date.now() && tookMs >= 0 && tookMs < 60000, 'the card can say how long the task took');
+  assert.deepStrictEqual(firstActivity, {
+    title: 'Update the map', model: 'sonnet', running: false, steps: ['Read src/camera.py', 'Command: pytest'],
+    reply: 'All done.', error: '', denied: ['pytest'], canContinue: true,
+  });
+  assert.deepStrictEqual(terminals(), [], 'no terminal was opened');
+
+  // A project's map introduces itself once: after the first walk-through the canvas does not start another.
+  // (The canvas that is open in this test has usually walked through the map already and said so itself.)
+  await c.onMessage({ type: 'introduced' });
+  assert.strictEqual(c.snapshot().introduce, false);
+
+  // The side panel's Map This Project button takes the same route: background, no terminal.
+  c.agents.dismiss();
+  await vscode.commands.executeCommand('vibecanvas.mapProject');
+  await until('map task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Map this project' && !c.snapshot().activity.running);
+  assert.match(logged(), /BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model opus --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas.*map this existing project/);
+  assert.deepStrictEqual(terminals(), [], 'mapping opened no terminal');
+
+  // Adding something new: the agent is asked where it fits, and may not touch code. Its suggestion is shown, then dropped.
+  c.agents.dismiss();
+  await c.onMessage({ type: 'propose', text: 'Keep a diary of the door', inside: null });
+  await until('suggestion task finished', () => c.snapshot().activity && /^Suggest where it fits: Keep a diary/.test(c.snapshot().activity.title) && !c.snapshot().activity.running);
+  assert.match(logged(), /--tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas[\s\S]*BEFORE anything is built[\s\S]*proposal\.json[\s\S]*Keep a diary of the door/);
+  // Suggesting where something fits is planning: it goes to the best model, in the conversation that drew the map.
+  assert.match(logged(), /--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas[^\n]*BEFORE anything is built/);
+  assert.strictEqual(c.snapshot().lastChange, null, 'a suggestion is not a change to undo');
+  const known = c.snapshot().graph.nodes[0].id;
+  fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({ ask: 'Keep a diary of the door', summary: 'It fits at the end.', nodes: [{ id: 'diary', label: 'Door diary' }], edges: [{ from: known, to: 'diary', label: 'each visit' }, { from: 'diary', to: 'nowhere' }] }));
+  await until('suggestion shown', () => c.snapshot().proposal);
+  assert.deepStrictEqual(c.snapshot().proposal.edges, [{ from: known, to: 'diary', label: 'each visit' }]);
+  assert.strictEqual(c.snapshot().graph.nodes.some((n) => n.id === 'diary'), false, 'the map itself is untouched');
+  await c.onMessage({ type: 'proposalDiscard' });
+  assert.strictEqual(c.snapshot().proposal, null);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'proposal.json')), false);
+
+  // Asked from inside a block, the agent is told which one, and to place the new part as deep as it belongs.
+  assert.doesNotMatch(logged(), /was looking inside/);
+  const inner = c.snapshot().graph.nodes.find((n) => n.id === 'model');
+  c.agents.dismiss();
+  await c.onMessage({ type: 'propose', text: 'Skip blurry photos', inside: 'model' });
+  await until('inner suggestion task finished', () => c.snapshot().activity && /^Suggest where it fits: Skip blurry/.test(c.snapshot().activity.title) && !c.snapshot().activity.running);
+  assert.ok(logged().includes(`was looking inside the block "${inner.label}" (id "model")`), 'the open block is passed on');
+  assert.match(logged(), /most specific level[\s\S]*Skip blurry photos/);
+
+  // ---- a sketch: blocks drawn by hand are planned first, and never built as drawn ----
+  c.agents.dismiss();
+  await c.onMessage({ type: 'setItems', items: [
+    { id: 's1', type: 'addNode', tempId: 'new-log', label: 'Event log', summary: 'Records every decision.', parent: null, state: 'draft' },
+    { id: 's2', type: 'addNode', tempId: 'new-sum', label: 'Weekly summary', summary: '', parent: null, state: 'draft' },
+    { id: 's3', type: 'addEdge', from: 'decide', to: 'new-log', label: '', state: 'draft' },
+    { id: 's4', type: 'removeNode', node: 'door', state: 'draft' },
+  ] });
+  const beforePlan = logged();
+  await c.onMessage({ type: 'plan', text: 'Keep it small', inside: null });
+  await until('plan task finished', () => c.snapshot().activity && /^Plan from your sketch: Keep it small/.test(c.snapshot().activity.title) && !c.snapshot().activity.running);
+  const planLog = logged().slice(beforePlan.length);
+  assert.match(planLog, /--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas[^\n]*sketched the addition[^\n]*SEE A PLAN[^\n]*Do not write or change any code/, 'planning reads and writes the plan only, on the best model');
+  assert.match(planLog, /1\. "Event log", at the top level\. They wrote: Records every decision\.\n2\. "Weekly summary", at the top level/);
+  assert.match(planLog, /\(existing block, id "decide"\) → block 1 "Event log"[\s\S]*- Remove "[^"]+" \(existing block, id "door"\)[\s\S]*What the user wrote with it:\nKeep it small/);
+  assert.strictEqual(c.snapshot().lastChange, null, 'a plan is not a change to undo');
+  assert.deepStrictEqual(c.snapshot().items.map((i) => i.state), ['planned', 'planned', 'planned', 'draft'], 'the sketch is handed over; the other request waits');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'feedback.md')), false, 'nothing was sent to be built');
+  // The plan arrives and is shown. Dropping it gives the sketch back.
+  const thePlan = JSON.stringify({ ask: 'An event log and a weekly summary', summary: 'Kept both.', nodes: [{ id: 'event-log', label: 'Event log' }, { id: 'weekly-summary', label: 'Weekly summary' }], edges: [{ from: 'decide', to: 'event-log', label: 'what was decided', main: true }] });
+  fs.writeFileSync(path.join(dir, 'proposal.json'), thePlan);
+  await until('plan shown', () => c.snapshot().proposal);
+  assert.deepStrictEqual(c.snapshot().proposal.edges, [{ from: 'decide', to: 'event-log', label: 'what was decided', main: true }]);
+  await c.onMessage({ type: 'proposalDiscard' });
+  assert.strictEqual(c.snapshot().proposal, null);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'pending.json'), 'utf8')).items.map((i) => i.state), ['draft', 'draft', 'draft', 'draft'], 'the sketch is the user’s to change again');
+  // Planned again and agreed to: the plan is built, the sketch has served, and the other change is made with it.
+  c.agents.dismiss();
+  await c.onMessage({ type: 'plan', text: '', inside: null });
+  await until('second plan task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Plan from your sketch' && !c.snapshot().activity.running);
+  fs.writeFileSync(path.join(dir, 'proposal.json'), thePlan);
+  await until('plan shown again', () => c.snapshot().proposal);
+  c.agents.dismiss();
+  const beforeBuild = logged();
+  await c.onMessage({ type: 'proposalAccept' });
+  await until('build of the plan finished', () => c.snapshot().activity && /^Build: An event log/.test(c.snapshot().activity.title) && !c.snapshot().activity.running);
+  assert.match(logged().slice(beforeBuild.length), /approved the plan in \.vibecanvas\/proposal\.json[^\n]*also marked other changes on the canvas, written in \.vibecanvas\/feedback\.md/);
+  assert.deepStrictEqual(c.snapshot().items.map((i) => [i.type, i.state]), [['removeNode', 'sent']]);
+  const along = fs.readFileSync(path.join(dir, 'feedback.md'), 'utf8');
+  assert.ok(along.includes('Remove block `door`') && !along.includes('Event log'), 'the request rides along; the sketch itself is not sent, its plan is');
+  await c.onMessage({ type: 'clearSent' });
+  fs.rmSync(path.join(dir, 'proposal.json'));
+  await until('plan cleared', () => !c.snapshot().proposal && c.snapshot().items.length === 0);
+  // Words alone, about a system that has a map, are a question of where the new part fits.
+  c.agents.dismiss();
+  await c.onMessage({ type: 'plan', text: 'Count the visits', inside: null });
+  await until('words became a suggestion task', () => c.snapshot().activity && /^Suggest where it fits: Count the visits/.test(c.snapshot().activity.title) && !c.snapshot().activity.running);
+
+  // Planning can be given a stronger model of its own, and then only planning uses it, in a conversation of its own.
+  await c.onMessage({ type: 'setSetting', key: 'planModel', value: 'fable; rm -rf' });
+  assert.strictEqual(c.snapshot().settings.planModel, '', 'a value that is not a model name is not saved');
+  await c.onMessage({ type: 'setSetting', key: 'planModel', value: 'fable' });
+  await until('planning model saved', () => c.snapshot().settings.planModel === 'fable');
+  assert.strictEqual(c.agents.model('plan'), 'fable');
+  assert.strictEqual(c.agents.model('best'), 'opus');
+  c.agents.dismiss();
+  const beforeFable = logged();
+  await c.onMessage({ type: 'propose', text: 'Count the visits by day', inside: null });
+  await until('suggestion on the planning model finished', () => c.snapshot().activity && /^Suggest where it fits: Count the visits by day/.test(c.snapshot().activity.title) && !c.snapshot().activity.running);
+  assert.match(logged().slice(beforeFable.length), /--model fable --tools Read,Glob,Grep,Write,Edit\|/);
+  assert.strictEqual(c.snapshot().activity.model, 'fable');
+  await c.onMessage({ type: 'setSetting', key: 'planModel', value: '' });
+  await until('planning model cleared', () => c.snapshot().settings.planModel === '');
+  assert.strictEqual(c.agents.model('plan'), 'opus', 'with none named, planning is left to the best model');
+
+  // Check: the agent tries the system inside its sandbox, then says how each block did.
+  c.agents.dismiss();
+  const SANDBOX = '--settings {"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}';
+  await c.onMessage({ type: 'runAgent', task: 'check' });
+  await until('check finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Check that it works' && !c.snapshot().activity.running);
+  assert.ok(logged().includes(`--model sonnet --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then check this system`), 'the check runs in the sandbox');
+  assert.deepStrictEqual(c.snapshot().activity.denied, [], 'a refusal inside the sandbox is not reported as unfinished work');
+  assert.strictEqual(c.snapshot().checks, null);
+  fs.writeFileSync(path.join(dir, 'checks.json'), JSON.stringify({
+    summary: 'Mostly works.',
+    blocks: [{ id: 'camera', result: 'works', note: 'Took a photo.' }, { id: 'audit', result: 'broken', note: 'Nothing was written down.' }, { id: 'nowhere', result: 'works' }, { id: 'door', result: 'maybe' }],
+    connections: [{ from: 'decide', to: 'audit', note: 'Nothing sends the decision on.' }, { from: 'audit', to: 'decide' }],
+  }));
+  await until('check results shown', () => c.snapshot().checks);
+  assert.deepStrictEqual(c.snapshot().checks, {
+    summary: 'Mostly works.',
+    // The camera's code is newer than the check, so its result no longer counts.
+    blocks: [{ id: 'camera', result: 'works', note: 'Took a photo.', stale: true }, { id: 'audit', result: 'broken', note: 'Nothing was written down.', stale: false }, { id: 'door', result: 'untried', note: '', stale: false }],
+    doubts: [{ from: 'decide', to: 'audit', note: 'Nothing sends the decision on.' }],
+  });
+  fs.rmSync(path.join(dir, 'checks.json'));
+  await until('check results gone', () => !c.snapshot().checks);
+
+  // The user can keep the agent from running anything: then the task starts without the sandbox and refusals are reported.
+  await c.onMessage({ type: 'setSetting', key: 'letAgentTry', value: 'maybe' });
+  assert.strictEqual(c.snapshot().settings.letAgentTry, 'yes');
+  await c.onMessage({ type: 'setSetting', key: 'letAgentTry', value: 'no' });
+  await until('setting saved', () => c.snapshot().settings.letAgentTry === 'no');
+  c.agents.dismiss();
+  const beforeCheck = logged();
+  await c.onMessage({ type: 'runAgent', task: 'check' });
+  await until('second check finished', () => c.snapshot().activity && !c.snapshot().activity.running && logged() !== beforeCheck);
+  assert.ok(!logged().slice(beforeCheck.length).includes('--settings'), 'no sandbox when trying is switched off');
+  assert.deepStrictEqual(c.snapshot().activity.denied, ['pytest']);
+  await c.onMessage({ type: 'setSetting', key: 'letAgentTry', value: 'yes' });
+  await until('setting restored', () => c.snapshot().settings.letAgentTry === 'yes');
+  c.agents.dismiss();
+
+  // Share: the map is saved as one page with the canvas inside it, without the user's work in progress.
+  const copyFile = path.join(path.dirname(root), 'copy.html');
+  assert.strictEqual(await c.share(copyFile), copyFile);
+  const copyHtml = fs.readFileSync(copyFile, 'utf8');
+  assert.ok(copyHtml.startsWith('<!DOCTYPE html>') && copyHtml.includes('window.__VIBECANVAS_SHARED__ = {'), 'the page carries the map');
+  assert.ok(copyHtml.includes('"id":"audit"') && copyHtml.includes('"shared":"'));
+  assert.ok(copyHtml.includes('"agents":[]') && copyHtml.includes('"activity":null') && copyHtml.includes('"unmapped":[]'));
+  assert.ok(copyHtml.length > 300000, 'the canvas itself is inside the page');
+  assert.ok(!/<script[^>]+src=|<link[^>]+href=/.test(copyHtml), 'nothing is loaded from elsewhere');
+
+  // ---- a large project: the map in layers, and the file list that follows the map ----
+  const topBefore = fs.readFileSync(path.join(dir, 'graph.json'), 'utf8');
+  const big = path.join(root, 'lib', 'big');
+  fs.mkdirSync(path.join(big, 'sub'), { recursive: true });
+  for (let i = 0; i < 14; i++) fs.writeFileSync(path.join(big, `part${i}.py`), 'pass\n');
+  fs.writeFileSync(path.join(big, 'sub', 'a.py'), 'pass\n');
+  fs.writeFileSync(path.join(big, 'sub', 'b.py'), 'pass\n');
+  fs.writeFileSync(path.join(big, 'notes.md'), 'notes\n');
+  fs.writeFileSync(path.join(root, 'lib', 'other.py'), 'pass\n');
+  const top = JSON.parse(topBefore);
+  top.nodes.push({ id: 'bigpart', label: 'Big slow part', status: 'built', parent: null, files: ['./lib/big/'] });
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(top));
+  await until('the new part and its files are counted', () => c.places.bigpart && c.places.bigpart.files === 16);
+  // Where each block's code lives: a folder with its source files counted, or a single file.
+  assert.deepStrictEqual(c.snapshot().places.bigpart, { path: 'lib/big', folder: true, files: 16 });
+  assert.deepStrictEqual(c.snapshot().places.camera, { path: 'src/camera.py', folder: false, files: 1 });
+  assert.ok(c.unmapped.includes('lib/other.py') && !c.unmapped.some((f) => f.startsWith('lib/big/')));
+  assert.strictEqual(c.snapshot().unmappedCount, c.unmapped.length);
+  assert.strictEqual(c.snapshot().watchLimit, undefined);
+
+  // Clicking a block on the canvas shows its folder in the file list, opened, with the folder itself picked.
+  // What the file list has picked can only be read back while it has the keyboard, and it only takes
+  // the keyboard while this test window is in front. When it is not, those readings are skipped and said so.
+  const clipBefore = await vscode.env.clipboard.readText();
+  const cameraFile = path.join(root, 'src', 'camera.py');
+  try {
+    const picked = async () => {
+      await vscode.commands.executeCommand('copyFilePath');
+      return vscode.env.clipboard.readText();
+    };
+    const inFront = () => vscode.window.state.focused;
+    let readBack = 0;
+    // With no canvas to hand the keyboard back to, it stays in the file list.
+    const panel = c.panel;
+    c.panel = null;
+    await c.onMessage({ type: 'follow', node: 'bigpart' });
+    assert.strictEqual(c.shown.path, big);
+    if (inFront()) {
+      let last = '';
+      await until('the folder is picked in the file list', async () => (last = await picked()) === big || !inFront(), 5000).catch((err) => {
+        throw new Error(`${err.message}; what was picked instead: ${JSON.stringify(last)}`);
+      });
+      if (last === big) {
+        await vscode.commands.executeCommand('list.focusDown');
+        const below = await picked();
+        if (inFront()) {
+          assert.strictEqual(below, path.join(big, 'sub'), 'the folder is open: the next row down is the first thing inside it');
+          readBack++;
+        }
+      }
+    }
+    c.panel = panel;
+
+    // With the canvas there, the keyboard goes straight back to it: nothing typed next lands on a file.
+    await c.onMessage({ type: 'follow', node: 'camera' });
+    assert.strictEqual(c.shown.path, cameraFile);
+    assert.ok(c.panel.active, 'the canvas is in front again');
+    if (inFront()) {
+      const after = await picked();
+      if (inFront()) {
+        assert.notStrictEqual(after, cameraFile, 'the file list no longer has the keyboard');
+        // The file list did move, though: going to it by hand finds the block's file picked.
+        await vscode.commands.executeCommand('workbench.files.action.focusFilesExplorer');
+        let last = '';
+        await until('the file is picked in the file list', async () => (last = await picked()) === cameraFile || !inFront(), 5000);
+        if (last === cameraFile) readBack++;
+      }
+    }
+    console.log(readBack === 2 ? 'FILE LIST READ BACK: yes' : `FILE LIST READ BACK: no (the test window was not in front; ${readBack} of 2 readings made)`);
+    // A block with no code of its own, or one that is not on the map, moves nothing.
+    await c.onMessage({ type: 'follow', node: 'door' });
+    await c.onMessage({ type: 'follow', node: 'nowhere' });
+    assert.strictEqual(c.shown.path, cameraFile);
+    // The user can switch it off.
+    await vscode.workspace.getConfiguration('vibecanvas').update('showInFileList', false, vscode.ConfigurationTarget.Global);
+    await c.onMessage({ type: 'follow', node: 'bigpart' });
+    assert.strictEqual(c.shown.path, cameraFile, 'nothing was shown while it was off');
+    await vscode.workspace.getConfiguration('vibecanvas').update('showInFileList', undefined, vscode.ConfigurationTarget.Global);
+  } finally {
+    await vscode.env.clipboard.writeText(clipBefore);
+  }
+
+  // Drawing the inside of one block: a task of its own for the best model, in a conversation of its own.
+  c.agents.dismiss();
+  await c.beginChange('A change made before the drawing');
+  const beforeInside = logged();
+  await c.onMessage({ type: 'mapInside', node: 'bigpart' });
+  await until('inside task running', () => c.snapshot().activity && c.snapshot().activity.running && c.snapshot().activity.steps.length === 1);
+  assert.strictEqual(c.snapshot().activity.title, 'Draw what is inside “Big slow part”');
+  assert.strictEqual(c.snapshot().drawing, 'bigpart');
+  const insideLog = logged().slice(beforeInside.length);
+  assert.ok(
+    insideLog.startsWith('BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model opus --tools Read,Glob,Grep,Write,Edit|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then draw the inside of one block of the map, and nothing else. Do not change any code.'),
+    'it may only read and write the map, and does not carry an earlier conversation along: ' + insideLog.slice(0, 200)
+  );
+  assert.ok(insideLog.includes('The block is "Big slow part" (id "bigpart"), written in .vibecanvas/graph.json. Its code is in: lib/big. The canvas counted 16 source files there.'));
+  assert.ok(insideLog.includes('Write .vibecanvas/inside/bigpart.json'));
+  assert.ok(insideLog.includes('lib/big/  16 (14 directly here)\n  lib/big/sub/  2'), 'it is told where the code is');
+
+  // The agent writes the inside to a file of its own; the canvas puts the layers together.
+  fs.mkdirSync(path.join(dir, 'inside'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'inside', 'bigpart.json'), JSON.stringify({
+    of: 'bigpart',
+    nodes: [{ id: 'big-sub', label: 'Sub part', status: 'built', files: ['lib/big/sub'] }, { id: 'big-rest', label: 'The rest', status: 'built', files: ['lib/big'] }],
+    edges: [{ from: 'big-sub', to: 'big-rest', label: 'results', main: true }, { from: 'camera', to: 'big-sub', label: 'frames' }],
+  }));
+  await until('the inside is on the map', () => c.graph.nodes.some((n) => n.id === 'big-rest') && c.places['big-rest'] && c.places['big-rest'].files === 14);
+  assert.strictEqual(c.graph.nodes.find((n) => n.id === 'big-sub').parent, 'bigpart');
+  assert.deepStrictEqual(c.places['big-sub'], { path: 'lib/big/sub', folder: true, files: 2 });
+  assert.strictEqual(c.places.bigpart.files, 16, 'a block holds what the blocks inside it hold');
+  assert.ok(c.graph.edges.some((e) => e.from === 'camera' && e.to === 'big-sub'), 'a layer may connect to blocks written elsewhere');
+  assert.deepStrictEqual(c.problems, []);
+  // Code that changes in one inner part marks that part only, not the part that covers the rest of the same folder.
+  fs.utimesSync(path.join(big, 'sub', 'a.py'), later, later);
+  await until('the change is seen where it happened', () => c.drift['big-sub'] && c.drift['big-sub'].changed.includes('lib/big/sub'));
+  assert.strictEqual(c.drift['big-rest'], undefined);
+  assert.strictEqual(c.drift.bigpart, undefined);
+  await c.onMessage({ type: 'stopAgent' });
+  await until('inside task stopped', () => !c.snapshot().activity.running);
+  assert.strictEqual(c.snapshot().drawing, null);
+  c.agents.dismiss();
+
+  // ---- the map follows the code: a file opened in VS Code takes the canvas to its block ----
+  // Opened the way the file list opens it: wherever VS Code would put it.
+  const openInVsCode = (file) => vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file));
+  const shownCode = () => vscode.window.activeTextEditor;
+  const toldAbout = async (file) => {
+    c.lastOpened = null;
+    await openInVsCode(path.join(root, file));
+    await until(`the canvas is told about ${file}`, () => c.lastOpened && c.lastOpened.file === file);
+    return c.lastOpened.node;
+  };
+  c.panel.reveal(c.panel.viewColumn, false);
+  await until('the canvas is in front and keeps its pane to itself', () => c.panel.active && c.pane && c.pane.column === c.panel.viewColumn);
+  // The file goes to the innermost block that covers it, in whichever map file that block is written.
+  assert.strictEqual(await toldAbout('lib/big/sub/a.py'), 'big-sub');
+  // Its code opens beside the map, not on top of it: the map stays on screen.
+  assert.ok(c.panel.visible, 'the map is still on screen');
+  assert.strictEqual(shownCode().document.uri.fsPath, path.join(big, 'sub', 'a.py'));
+  assert.notStrictEqual(shownCode().viewColumn, c.panel.viewColumn, 'the code is in a pane of its own');
+  const codeColumn = shownCode().viewColumn;
+  assert.strictEqual(await toldAbout('lib/big/part3.py'), 'big-rest');
+  assert.strictEqual(shownCode().viewColumn, codeColumn, 'the next file takes the place of the first');
+  assert.strictEqual(await toldAbout('src/camera.py'), 'camera');
+  // A file no block covers is said to be on no block.
+  assert.strictEqual(await toldAbout('lib/other.py'), null);
+  assert.ok(c.panel.visible);
+  // Going back to the map and opening the same file again counts: the map goes to its block again.
+  c.panel.reveal(c.panel.viewColumn, false);
+  await until('the canvas is in front again', () => c.panel.active);
+  assert.strictEqual(await toldAbout('src/camera.py'), 'camera');
+  // The real thing, when this test window is in front: picking the file in the file list itself.
+  let clicked = 'no (the test window was not in front)';
+  if (vscode.window.state.focused) {
+    c.panel.reveal(c.panel.viewColumn, false);
+    await until('the canvas is in front once more', () => c.panel.active);
+    c.lastOpened = null;
+    await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(path.join(big, 'part7.py')));
+    await vscode.commands.executeCommand('list.select');
+    const told = await until('the canvas hears of the file picked in the list', () => c.lastOpened && c.lastOpened.file === 'lib/big/part7.py', 4000).then(() => true, () => false);
+    if (told) {
+      assert.strictEqual(c.lastOpened.node, 'big-rest');
+      assert.ok(c.panel.visible, 'the map is still on screen');
+      await until('the picked file is the code shown', () => shownCode() && shownCode().document.uri.fsPath === path.join(big, 'part7.py'));
+      assert.notStrictEqual(shownCode().viewColumn, c.panel.viewColumn, 'its code is beside the map');
+      clicked = 'yes';
+    } else if (vscode.window.state.focused) {
+      throw new Error('picking a file in the file list did not reach the canvas');
+    }
+  }
+  console.log('FILE LIST CLICK: ' + clicked);
+  // The map's own files and other tool files say nothing.
+  c.lastOpened = null;
+  await openInVsCode(path.join(dir, 'graph.json'));
+  await until('the map file is open', () => shownCode() && shownCode().document.uri.fsPath === path.join(dir, 'graph.json'));
+  assert.strictEqual(c.lastOpened, null);
+  // Nor does a file opened from a block's own list on the canvas: the map stays where it is.
+  await c.onMessage({ type: 'openFile', path: 'lib/big/sub/b.py' });
+  await until('the file from the block is open', () => shownCode() && shownCode().document.uri.fsPath === path.join(big, 'sub', 'b.py'));
+  await sleep(300);
+  assert.strictEqual(c.lastOpened, null);
+  assert.ok(c.panel.visible);
+  await sleep(900);
+  // The user can switch it off: files then open where VS Code puts them by itself, and the map stays put.
+  await vscode.workspace.getConfiguration('vibecanvas').update('followOpenedFile', false, vscode.ConfigurationTarget.Global);
+  c.panel.reveal(c.panel.viewColumn, false);
+  await until('the pane is given back', () => c.panel.active && c.pane === null);
+  const canvasColumn = c.panel.viewColumn;
+  await openInVsCode(path.join(big, 'part5.py'));
+  await until('the file is open', () => shownCode() && shownCode().document.uri.fsPath === path.join(big, 'part5.py'));
+  assert.strictEqual(shownCode().viewColumn, canvasColumn, 'with the setting off the file opens in the pane in front, as it did before');
+  assert.strictEqual(c.lastOpened, null);
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  await vscode.workspace.getConfiguration('vibecanvas').update('followOpenedFile', undefined, vscode.ConfigurationTarget.Global);
+  c.panel.reveal(c.panel.viewColumn, false);
+  await until('the canvas keeps its pane again', () => c.panel.active && c.pane && c.pane.column === c.panel.viewColumn);
+  assert.strictEqual(await toldAbout('lib/big/part6.py'), 'big-rest');
+  assert.notStrictEqual(shownCode().viewColumn, c.panel.viewColumn);
+  c.panel.reveal(c.panel.viewColumn, false);
+
+  // Undoing an earlier change leaves the drawing alone: it was asked for afterwards, and is not that change's work.
+  assert.deepStrictEqual(c.snapshot().lastChange, { title: 'A change made before the drawing', files: 0, blocks: [], undone: false }, 'blocks drawn on request are not counted as changed by the earlier task');
+  // (Undo pressed the moment a task ends used to trip over the canvas's own look at what changed.)
+  await c.undoChange(true);
+  assert.strictEqual(c.snapshot().lastChange.undone, true);
+  assert.ok(fs.existsSync(path.join(dir, 'inside', 'bigpart.json')) && c.graph.nodes.some((n) => n.id === 'big-rest'), 'the inside drawn since then is still there');
+  await c.undoChange(true);
+  assert.ok(c.graph.nodes.some((n) => n.id === 'big-rest') && !c.problems.length);
+  // But when the block itself goes with the undo, its inside goes too, and comes back with a redo.
+  await c.beginChange('A change that adds a part');
+  const withNew = JSON.parse(fs.readFileSync(path.join(dir, 'graph.json'), 'utf8'));
+  withNew.nodes.push({ id: 'newpart', label: 'New part', status: 'built', parent: null, files: ['lib/other.py'] });
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(withNew));
+  await until('the new part is on the map', () => c.graph.nodes.some((n) => n.id === 'newpart'));
+  await c.onMessage({ type: 'mapInside', node: 'newpart' });
+  await until('its inside task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Draw what is inside “New part”' && !c.snapshot().activity.running);
+  fs.writeFileSync(path.join(dir, 'inside', 'newpart.json'), JSON.stringify({ of: 'newpart', nodes: [{ id: 'new-inner', label: 'Inner', status: 'built' }], edges: [] }));
+  await until('its inside is on the map', () => c.graph.nodes.some((n) => n.id === 'new-inner'));
+  await c.undoChange(true);
+  assert.ok(!c.graph.nodes.some((n) => n.id === 'newpart' || n.id === 'new-inner'), 'the part and its inside are gone');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'inside', 'newpart.json')), false);
+  assert.deepStrictEqual(c.problems, [], 'nothing is left hanging');
+  assert.ok(c.graph.nodes.some((n) => n.id === 'big-rest'), 'the other drawing is untouched');
+  await c.undoChange(true);
+  assert.ok(c.graph.nodes.some((n) => n.id === 'new-inner'), 'redo brings both back');
+  await c.undoChange(true);
+  c.agents.dismiss();
+
+  // The inside of an inner block is written in that block's own layer file.
+  const beforeDeeper = logged();
+  await c.onMessage({ type: 'mapInside', node: 'big-sub' });
+  await until('deeper inside task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Draw what is inside “Sub part”' && !c.snapshot().activity.running);
+  assert.ok(logged().slice(beforeDeeper.length).includes('The block is "Sub part" (id "big-sub"), written in .vibecanvas/inside/bigpart.json. Its code is in: lib/big/sub. The canvas counted 2 source files there.'));
+  assert.ok(!logged().slice(beforeDeeper.length).split('|')[0].includes('--resume'), 'each inside is drawn in a fresh conversation');
+  c.agents.dismiss();
+
+  // A layer that is half written keeps the last good map on screen; one whose block is gone is left out and said so.
+  fs.writeFileSync(path.join(dir, 'inside', 'bigpart.json'), '{ "of": "bigpart", "nodes": [');
+  await until('layer error reported', () => !!c.error);
+  assert.match(c.error, /^inside\/bigpart\.json is not valid JSON/);
+  assert.ok(c.graph.nodes.some((n) => n.id === 'big-rest'), 'the last good map stays');
+  fs.writeFileSync(path.join(dir, 'inside', 'bigpart.json'), JSON.stringify({ of: 'gone', nodes: [{ id: 'orphan', label: 'Orphan' }], edges: [] }));
+  await until('orphan layer reported', () => !c.error && c.problems.some((p) => /inside\/bigpart\.json draws the inside of "gone"/.test(p)));
+  assert.ok(!c.graph.nodes.some((n) => n.id === 'orphan' || n.id === 'big-rest'));
+
+  // The first map of a large project asks for the top level only, and says where the code is.
+  for (let f = 0; f < 5; f++) {
+    fs.mkdirSync(path.join(root, 'many', `group${f}`), { recursive: true });
+    for (let i = 0; i < 26; i++) fs.writeFileSync(path.join(root, 'many', `group${f}`, `m${i}.py`), 'pass\n');
+  }
+  await until('the large project is counted', () => c.sourceCount > 130);
+  const beforeLarge = logged();
+  await c.onMessage({ type: 'runAgent', task: 'map' });
+  await until('large map task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Map this project' && !c.snapshot().activity.running);
+  const largeLog = logged().slice(beforeLarge.length);
+  assert.match(largeLog, /--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas\. Read \.vibecanvas\/AGENT_GUIDE\.md first\. Then map this existing project, in layers\./);
+  assert.ok(largeLog.includes(`the canvas counted ${c.sourceCount} source files`) && largeLog.includes('draw the top level only'));
+  assert.ok(largeLog.includes('  many/  130\n    many/group0/  26\n'), 'the folders are named with how much code each holds');
+  c.agents.dismiss();
+
+  // Back to the small project the rest of this test works with.
+  fs.rmSync(path.join(root, 'many'), { recursive: true });
+  fs.rmSync(path.join(root, 'lib'), { recursive: true });
+  fs.rmSync(path.join(dir, 'inside'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'graph.json'), topBefore);
+  await until('the small map is back', () => c.graph.nodes.length === 11 && !c.problems.length && c.sourceCount < 20 && !c.places.bigpart);
+
+  // The next task of that size carries on the same conversation; a build task may try commands.
+  const mainPy = path.join(root, 'kept.py');
+  fs.writeFileSync(mainPy, 'x = 1\n');
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the alert block, slow' });
+  await until('second task running', () => c.snapshot().activity.running && c.snapshot().activity.steps.length === 1);
+  assert.strictEqual(c.snapshot().workingOn, 'camera', 'the block whose file the agent is reading is the one it is working on');
+  assert.match(logged(), /BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --resume conv-1 --settings \{"sandbox":\{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false\}\}\|This project uses VibeCanvas[\s\S]*Rename the alert block, slow/);
+  assert.strictEqual(c.snapshot().agentRunning, true);
+  const before = logged();
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  assert.strictEqual(logged(), before, 'a second task is refused while one is running');
+  await c.onMessage({ type: 'stopAgent' });
+  await until('stopped', () => !c.snapshot().activity.running);
+  assert.strictEqual(c.snapshot().activity.error, 'Stopped.');
+  assert.strictEqual(c.snapshot().workingOn, null, 'nothing is being worked on once the task has ended');
+  assert.strictEqual(c.snapshot().agentRunning, false);
+
+  // A restore point was saved before the task. What changed since can be undone and put back.
+  assert.deepStrictEqual(c.snapshot().lastChange, { title: 'Rename the alert block, slow', files: 0, blocks: [], undone: false });
+  const scratch = path.join(root, 'made_by_agent.py');
+  const original = fs.readFileSync(mainPy, 'utf8');
+  fs.writeFileSync(scratch, 'print(1)\n');
+  fs.writeFileSync(mainPy, original + '# changed\n');
+  await until('the change is noticed', () => c.snapshot().lastChange.files === 2);
+  await c.undoChange(true);
+  assert.strictEqual(fs.existsSync(scratch), false, 'a file the task added is gone');
+  assert.strictEqual(fs.readFileSync(mainPy, 'utf8'), original, 'a file it edited is back');
+  assert.strictEqual(c.snapshot().lastChange.undone, true);
+  await c.undoChange(true);
+  assert.strictEqual(fs.readFileSync(scratch, 'utf8'), 'print(1)\n', 'redo puts the work back');
+  assert.strictEqual(fs.readFileSync(mainPy, 'utf8'), original + '# changed\n');
+  assert.strictEqual(c.snapshot().lastChange.undone, false);
+  assert.strictEqual(fs.existsSync(path.join(root, '.git')), false, 'the project gets no git folder of its own');
+  fs.rmSync(scratch);
+  fs.rmSync(mainPy);
+
+  // Carrying on in a terminal resumes that conversation there, and later tasks are typed into it.
+  await c.onMessage({ type: 'continueInTerminal' });
+  await until('terminal resumed', () => /ARGS:--model sonnet --resume conv-1/.test(logged()));
+  assert.strictEqual(c.snapshot().activity, null);
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('typed into the resumed terminal', () => /LINE:.*back in step with the code/.test(logged()));
+  for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
+  await until('terminal closed', () => c.snapshot().agentRunning === false);
+  fs.writeFileSync(log, '');
+
+  // Terminal mode, for people who want to watch and approve each step.
+  await vscode.workspace.getConfiguration('vibecanvas').update('runAgentIn', 'terminal', vscode.ConfigurationTarget.Global);
+
+  // A complex task in the user's words: sized up first, then started on the user's default model.
+  await c.onMessage({ type: 'runAgent', task: 'build', text: '--add a report\nwith totals' });
+  await until('agent started with the task', () => /ARGS:--model opus This project uses VibeCanvas[\s\S]*--add a report\nwith totals/.test(logged()));
+  assert.match(logged(), /CLASSIFY:-p --model haiku --tools  --strict-mcp-config --system-prompt .*Task: --add a report/);
+  assert.strictEqual(c.snapshot().agentRunning, true);
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Claude Code (opus)']);
+
+  // Keeping the map in step is routine: it gets its own session on the balanced model.
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('map update started on the balanced model', () => /ARGS:--model sonnet This project uses VibeCanvas.*back in step with the code/.test(logged()));
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Claude Code (opus)', 'VibeCanvas: Claude Code (sonnet)']);
+  assert.strictEqual(c.snapshot().settings.bestModel, 'opus', 'complex tasks go to Opus unless the user says otherwise');
+
+  // Later tasks of the same size are typed into the session that is already open.
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('follow-up typed into the balanced session', () => /LINE:.*back in step with the code/.test(logged()));
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the alert block' });
+  await until('simple task typed into the balanced session', () => /LINE:Rename the alert block/.test(logged()));
+  await c.onMessage({ type: 'setItems', items: [{ id: 'z', type: 'note', text: 'Rework how decisions are made.', state: 'draft' }] });
+  await c.onMessage({ type: 'send', via: 'agent' });
+  await until('requests sent to the best session', () => /LINE:Apply the canvas feedback in \.vibecanvas\/feedback\.md/.test(logged()));
+  assert.ok(fs.readFileSync(path.join(dir, 'feedback.md'), 'utf8').includes('Rework how decisions are made.'));
+  assert.strictEqual(terminals().length, 2);
+
+  // Pinning a tier skips the sizing step.
+  const sized = logged().split('CLASSIFY:').length;
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'fast' });
+  assert.strictEqual(vscode.workspace.getConfiguration('vibecanvas').get('model'), 'fast', 'saved as a VS Code setting');
+  assert.strictEqual(c.snapshot().modelChoice, 'fast');
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add totals' });
+  await until('fast session started', () => /ARGS:--model haiku This project uses VibeCanvas[\s\S]*Add totals/.test(logged()));
+  assert.strictEqual(logged().split('CLASSIFY:').length, sized);
+  await c.onMessage({ type: 'setSetting', key: 'model', value: 'auto' });
+
+  // Settings from the canvas are checked before they are saved.
+  await c.onMessage({ type: 'setSetting', key: 'balancedModel', value: '--dangerously-skip-permissions' });
+  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'rm -rf' });
+  await c.onMessage({ type: 'setSetting', key: 'claudePath', value: '/bin/sh' });
+  assert.strictEqual(c.snapshot().settings.balancedModel, 'sonnet');
+  assert.strictEqual(c.snapshot().settings.agent, 'auto');
+  assert.strictEqual(vscode.workspace.getConfiguration('vibecanvas').get('claudePath'), fake, 'the canvas cannot change which program is run');
+  await c.onMessage({ type: 'setSetting', key: 'balancedModel', value: 'opus' });
+  assert.strictEqual(c.snapshot().settings.balancedModel, 'opus');
+  await c.onMessage({ type: 'setSetting', key: 'balancedModel', value: 'sonnet' });
+  // Choosing an agent that is not installed falls back to one that is.
+  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'codex' });
+  assert.strictEqual(c.snapshot().settings.agent, 'codex');
+  assert.strictEqual(c.snapshot().agent, 'claude');
+  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'auto' });
+
+  // A model setting that is not a plain model name is ignored rather than passed to the program.
+  await vscode.workspace.getConfiguration('vibecanvas').update('claude.balancedModel', '--dangerously-skip-permissions', vscode.ConfigurationTarget.Global);
+  assert.strictEqual(c.agents.model('balanced'), '');
+  await vscode.workspace.getConfiguration('vibecanvas').update('claude.balancedModel', undefined, vscode.ConfigurationTarget.Global);
+
+  // Closing the terminals ends the sessions.
+  for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
+  await until('sessions ended', () => c.snapshot().agentRunning === false);
+
+  // ---- closing the canvas gives its pane back ----
+  const panes = () => vscode.window.tabGroups.all.map((g) => `${g.viewColumn}:${g.tabs.map((t) => t.label).join(',')}`).join(' | ');
+  // (The file made for the earlier steps is gone by now; this one is still there.)
+  const extraPy = path.join(root, 'src', 'extra.py');
+  assert.ok(fs.existsSync(extraPy) && fs.existsSync(path.join(root, 'CLAUDE.md')));
+  const closeCode = async () => {
+    for (const g of vscode.window.tabGroups.all) for (const t of g.tabs) if (!(t.input instanceof vscode.TabInputWebview)) await vscode.window.tabGroups.close(t);
+  };
+  // Which pane a file's tab is in, once it is the tab shown there. Read from the tabs themselves: the editor
+  // that has the keyboard, which shownCode() reads, only follows a new pane while this test window is in front.
+  const paneShowing = (file) => {
+    for (const g of vscode.window.tabGroups.all) for (const t of g.tabs) if (t.isActive && t.input instanceof vscode.TabInputText && t.input.uri.fsPath === file) return g.viewColumn;
+    return null;
+  };
+  // Another tab shares the canvas's pane, and a second pane is in front when the canvas is closed.
+  await closeCode();
+  c.panel.reveal(c.panel.viewColumn, false);
+  await until('the canvas keeps its pane', () => c.panel.active && c.pane && c.pane.column === c.panel.viewColumn);
+  const sharedColumn = c.panel.viewColumn;
+  await vscode.window.showTextDocument(vscode.Uri.file(path.join(root, 'src', 'camera.py')), { viewColumn: sharedColumn, preview: false });
+  c.panel.reveal(sharedColumn, false);
+  await until('the canvas is in front of its neighbour', () => c.panel.active);
+  await openInVsCode(extraPy);
+  await until('a second pane is in front', () => shownCode() && shownCode().document.uri.fsPath === extraPy && shownCode().viewColumn !== sharedColumn, 8000).catch((err) => {
+    const e = shownCode();
+    throw new Error(`${err.message}; panes: ${panes()}; code shown: ${e ? e.document.uri.fsPath + '@' + e.viewColumn : 'none'}; expected ${extraPy}; pane in front ${vscode.window.tabGroups.activeTabGroup.viewColumn}; canvas active ${c.panel && c.panel.active} at ${c.panel && c.panel.viewColumn}`);
+  });
+  const besideColumn = shownCode().viewColumn;
+  const front = () => vscode.window.tabGroups.activeTabGroup.viewColumn;
+  const trail = [`before ${front()}`];
+  c.panel.dispose();
+  await until('the canvas is closed', () => !c.panel && !vscode.window.tabGroups.all.some((g) => g.tabs.some((t) => t.input instanceof vscode.TabInputWebview)));
+  trail.push(`closed ${front()}`);
+  await c.paneWork;
+  trail.push(`given back ${front()}`);
+  assert.strictEqual(c.pane, null);
+  await until('the pane the user was in is in front again', () => front() === besideColumn, 3000).catch((err) => {
+    throw new Error(`${err.message}: ${trail.join(', ')}, now ${front()}; panes ${panes()}`);
+  });
+  console.log('PANE GIVEN BACK: ' + trail.join(', '));
+  // The pane the canvas was in takes files again.
+  await vscode.commands.executeCommand(sharedColumn === 1 ? 'workbench.action.focusFirstEditorGroup' : 'workbench.action.focusSecondEditorGroup');
+  const rules = path.join(root, 'CLAUDE.md');
+  await openInVsCode(rules);
+  await until('a file opens and is shown', () => paneShowing(rules) !== null).catch((err) => {
+    throw new Error(`${err.message}; panes: ${panes()}; pane in front ${front()}; test window in front: ${vscode.window.state.focused}`);
+  });
+  assert.strictEqual(paneShowing(rules), sharedColumn, 'files open in the pane the canvas was in again: ' + panes());
+
+  // With the canvas as the only thing open, closing it leaves one ordinary pane, not a kept empty one.
+  await closeCode();
+  await vscode.commands.executeCommand('vibecanvas.open');
+  await until('the canvas is back and keeps its pane', () => c.panel && c.panel.active && c.pane && c.pane.column === c.panel.viewColumn);
+  assert.strictEqual(vscode.window.tabGroups.all.length, 1, panes());
+  c.panel.dispose();
+  await until('the canvas is closed again', () => !c.panel);
+  await c.paneWork;
+  await sleep(300);
+  await openInVsCode(extraPy);
+  await until('the file is open', () => paneShowing(extraPy) !== null);
+  assert.strictEqual(vscode.window.tabGroups.all.length, 1, 'the file opened in the pane the canvas left: ' + panes());
+  await vscode.commands.executeCommand('vibecanvas.open');
+  await until('the canvas is open for the rest', () => !!c.panel);
+
+  // Broken JSON keeps the last good map on screen and says so.
+  fs.writeFileSync(path.join(dir, 'graph.json'), '{ "nodes": [');
+  await until('error reported', () => !!c.error);
+  assert.strictEqual(c.graph.nodes.length, 11);
+
+  // ---- a project with nothing in it yet: words become a plan of the whole system before anything is built ----
+  fs.rmSync(path.join(dir, 'graph.json'));
+  fs.rmSync(path.join(dir, 'inside'), { recursive: true, force: true });
+  await until('there is no map any more', () => !c.hasGraph && !c.error && c.graph.nodes.length === 0);
+  // (Back to the usual way of running the agent, as a new user has it: in the background, with no terminal open.)
+  await vscode.workspace.getConfiguration('vibecanvas').update('runAgentIn', undefined, vscode.ConfigurationTarget.Global);
+  for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
+  await until('the terminals are closed', () => c.snapshot().agentRunning === false && !c.agents.has('claude', 'best'));
+  await c.onMessage({ type: 'setItems', items: [] });
+  c.agents.dismiss();
+  const beforeFresh = logged();
+  await c.onMessage({ type: 'plan', text: 'A diary for our allotment group', inside: null });
+  await until('plan of a new system finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Plan: A diary for our allotment group' && !c.snapshot().activity.running).catch((err) => {
+    const a = c.snapshot().activity;
+    throw new Error(`${err.message}; task shown: ${a ? JSON.stringify({ title: a.title, running: a.running, error: a.error }) : 'none'}; busy: ${c.agents.busy}; waiting on the canvas: ${JSON.stringify(c.snapshot().items.map((i) => [i.type, i.state]))}; map blocks: ${c.graph.nodes.length}`);
+  });
+  const freshLog = logged().slice(beforeFresh.length);
+  assert.match(freshLog, /--model opus [^|]*--tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas[^\n]*starting a new system[^\n]*SEE A PLAN/, 'the plan is made by the best model, which may read and write the plan only');
+  assert.match(freshLog, /"title"[\s\S]*What the user wrote:\nA diary for our allotment group/);
+  assert.strictEqual(c.snapshot().lastChange === null || c.snapshot().lastChange.title !== 'Plan: A diary for our allotment group', true, 'a plan is not a change to undo');
+  fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({
+    title: 'Allotment diary',
+    about: 'Members note what they did on the plot.',
+    summary: 'Two parts to start with.',
+    nodes: [{ id: 'sign-in', label: 'Sign in', kind: 'ui' }, { id: 'diary', label: 'Diary', kind: 'ui' }],
+    edges: [{ from: 'sign-in', to: 'diary', label: 'who is writing', main: true }],
+  }));
+  await until('the plan of the new system is shown', () => c.snapshot().proposal && c.snapshot().proposal.title === 'Allotment diary');
+  assert.strictEqual(c.snapshot().proposal.about, 'Members note what they did on the plot.');
+  assert.strictEqual(c.snapshot().hasGraph, false, 'there is still no map: nothing is built yet');
+  // Agreed to: it is built under the plan's own name.
+  c.agents.dismiss();
+  const beforeFreshBuild = logged();
+  await c.onMessage({ type: 'proposalAccept' });
+  await until('build of the new system finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Build: Allotment diary' && !c.snapshot().activity.running);
+  assert.match(logged().slice(beforeFreshBuild.length), /approved the plan in \.vibecanvas\/proposal\.json[^\n]*its title and about when it has them/);
+  assert.doesNotMatch(logged().slice(beforeFreshBuild.length), /also marked other changes/, 'nothing else was waiting, so nothing else is mentioned');
+
+  console.log('HOST TESTS PASSED');
+};

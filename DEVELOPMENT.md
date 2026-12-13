@@ -1,0 +1,69 @@
+# Working on VibeCanvas
+
+Needs Node.js 24 or later.
+
+```sh
+npm install
+npm run build       # bundle the extension and the canvas into dist/
+npm run watch       # rebuild on change; press F5 in VS Code to try it
+npm test            # type-check and unit-test the graph logic
+npm run test:ui     # drive the canvas in headless Chrome (needs Google Chrome)
+npm run test:host   # run inside a separate VS Code window with a throwaway profile
+npm run package     # build, write the third-party notices, run the release check, make the .vsix
+node test/preview.mjs <graph.json> <out.png> [level-id] [light|dark] [block-to-click]   # render any map to a picture
+```
+
+`npm run test:host` is written for macOS and looks for VS Code in `/Applications`. Set `VSCODE_BIN`
+to the program's path when it is somewhere else.
+
+## Where things are
+
+- `src/shared/` holds the logic used by both sides. `model.ts`: levels, layers, which block each
+  file belongs to, the request list and the feedback text. `layout.ts`: where blocks go (the main
+  row, and what hangs off it) and how lines are routed around them; plain geometry, no library.
+- `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
+- `src/webview/` is the canvas, built with React and React Flow.
+- `test/` holds the three test suites, with made-up projects to run them on.
+- `scripts/` holds the two steps `npm run package` adds to a build, described below.
+- `media/icon.svg` is the activity-bar icon. `media/icon.png` is the store icon: `media/icon-store.svg`
+  rendered at 256 pixels.
+- `docs/pictures/` holds the pictures the README shows.
+
+## Before a release
+
+`npm run package` does these in order, and stops at the first that fails:
+
+1. Builds the extension.
+2. `npm run notices` writes `THIRD-PARTY-NOTICES.md`: the licence of every library whose code is in
+   the build, read from the build itself.
+3. `npm run check:release` lists the files git holds and the files the package would hold, and
+   refuses when something private is among them: an agent's settings or instructions for this
+   folder, logs, keys, a home folder's path, an email address. Words of your own that must never be
+   published go one per line in `.git/info/private-words`, which stays on your computer.
+4. Makes the `.vsix`.
+
+To have the same check stand in front of every `git push`, save this as `.git/hooks/pre-push` and
+make it executable:
+
+```sh
+#!/bin/sh
+exec node scripts/release-check.mjs --quiet
+```
+
+## Trying it with the real agent
+
+The test suites use a stand-in for Claude Code. `test/trial/` holds small tools for trying the
+canvas's tasks against the real one, outside VS Code, on any project folder. They start Claude
+Code exactly as the extension does, so they use your Claude usage. `inside` with a block id is
+**Draw what is inside**, and `plan` is **Plan it**, read from the sketch saved in the project.
+`TRIAL_DRY=1` prints the task's words without running it, `TRIAL_NO_MCP=1` keeps your own connected
+services away from a project you downloaded, `TRIAL_FRESH=1` starts a conversation of its own
+instead of carrying on an earlier one, and `TRIAL_BUDGET=1.50` stops a run once it has used that
+much, counted in dollars at list prices.
+
+```
+node test/trial/trial.mjs <project> map|inside|sync|plain|check|propose|revise|plan|build|buildProposal|feedback ["words"] [blockId]
+node test/trial/check.mjs <project>        # is the map it wrote sound: files, levels, layers, wording
+node test/trial/checkplan.mjs <project>    # does a plan keep to the sketch it was made from
+node test/trial/feedback.mjs <project> '<items json>'   # writes the requests file as the canvas would
+```
