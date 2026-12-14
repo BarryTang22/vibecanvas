@@ -192,7 +192,7 @@
             "Haiku does every task: the fastest model.",
             "Every task is done by the model Claude Code itself is set to."
           ],
-          "description": "Which Claude Code model does the tasks the canvas starts. The Agent button on the canvas offers the same choice."
+          "description": "Which Claude Code model does the tasks the canvas starts. The same choice is offered on the canvas, under the box a request is typed in."
         },
         "vibecanvas.effort": {
           "type": "string",

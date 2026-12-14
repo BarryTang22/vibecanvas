@@ -26,15 +26,16 @@ to the program's path when it is somewhere else.
   `example` already names the sample map): reading what the agent wrote down, and walking it
   across a level of the map. `prose.ts`: reading the Markdown of an agent's answer into a small
   tree, and deciding where a link in it may lead. It never makes HTML: `src/webview/Reply.tsx`
-  draws the tree with React, so a tag in an answer comes out as text. `chat.ts`: the chat with
-  the agent as it is kept (each request and its answer, and Claude Code's own conversation for
-  each model), reading it back from its file, and the few lines a model is told of the requests
-  it took no part in.
+  draws the tree with React, so a tag in an answer comes out as text. `chat.ts`: the chats with
+  the agent as they are kept (each request and its answer, and for each chat Claude Code's own
+  conversation for each model), starting a new one, going back to an earlier one, reading them
+  back from their file, and the few lines a model is told of the requests it took no part in.
 - `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
-  `agents.ts` also keeps the chat: in `chat.json` in VS Code's storage for the workspace
-  (`context.storageUri`), never in the project folder. It reaches the canvas as a message of its
-  own, apart from the state, because the state is what a shared copy is made from.
-- `src/webview/` is the canvas, built with React and React Flow.
+  `agents.ts` also keeps the chats: in `chat.json` in VS Code's storage for the workspace
+  (`context.storageUri`), never in the project folder. They reach the canvas as a message of
+  their own, apart from the state, because the state is what a shared copy is made from.
+- `src/webview/` is the canvas, built with React and React Flow. `Pick.tsx` holds the three
+  lists under the box a request is typed in: the chat, the model and the effort.
 - `test/` holds the three test suites, with made-up projects to run them on.
 - `scripts/` holds the two steps `npm run package` adds to a build, described below.
 - `media/icon.svg` is the activity-bar icon. `media/icon.png` is the store icon: `media/icon-store.svg`

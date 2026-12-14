@@ -1,5 +1,5 @@
-// The chat between the user and the agent, as the canvas keeps it: what was asked and what was
-// answered, and what a model has to be told of the part it took no part in.
+// The chats between the user and the agent, as the canvas keeps them: what was asked and what was
+// answered in each, and what a model has to be told of the part it took no part in.
 import { MODEL_NAME } from './model.ts';
 
 /** One request to the agent and what came of it. */
@@ -39,26 +39,48 @@ export interface Held {
   seen: number;
 }
 
-/** Everything that is kept of a project's chat from one session of VS Code to the next. */
+/** Everything that is kept of a project's chats from one session of VS Code to the next. */
 export interface Kept {
+  /** The requests of every chat, in the order they were made. */
   turns: Turn[];
+  /** Claude Code's conversations of the chat under way, one for each model that took part in it. */
   held: Map<string, Held>;
+  /** The same for the other chats, by the chat's number: one that is picked again carries on where it stopped. */
+  shelved: Map<number, Map<string, Held>>;
   /** The number the next request gets. */
   next: number;
   /** The chat now under way: the number its first request has, or will get. */
   chat: number;
 }
 
-/** What the extension sends the canvas about the chat. It travels apart from the map, so a shared copy never carries it. */
-export interface ChatState {
-  type: 'chat';
-  turns: Turn[];
-  /** True when the next request starts a new chat. */
-  fresh: boolean;
+/** One chat, as the list to choose from shows it. */
+export interface ChatInfo {
+  id: number;
+  /** What it began with, in a few words. */
+  title: string;
+  /** When something was last asked in it. */
+  at: number;
+  /** How many requests it holds. */
+  count: number;
 }
 
-/** How many requests are kept. Older ones drop off the top. */
-export const KEPT_TURNS = 40;
+/** What the extension sends the canvas about the chats. It travels apart from the map, so a shared copy never carries it. */
+export interface ChatState {
+  type: 'chat';
+  /** The requests of the chat under way, oldest first. */
+  turns: Turn[];
+  /** True when nothing has been asked in it yet: the next request begins it. */
+  fresh: boolean;
+  /** The chat under way. */
+  chat: number;
+  /** Every chat there is something kept of, the one used last first. */
+  chats: ChatInfo[];
+}
+
+/** How many requests are kept, over all chats. Older ones drop off the top. */
+export const KEPT_TURNS = 200;
+/** And how much they may weigh together, in characters: a few endless answers must not make every save slow. */
+export const KEPT_CHARS = 3_000_000;
 const REPLY_MAX = 60_000;
 const WORDS_MAX = 8_000;
 const LINE_MAX = 300;
@@ -66,7 +88,7 @@ const LINES_MAX = 40;
 /** What a conversation id may look like: it is handed to Claude Code as a command-line argument. */
 export const CONVERSATION_ID = /^[A-Za-z0-9][\w.-]{0,99}$/;
 
-export const emptyKept = (): Kept => ({ turns: [], held: new Map(), next: 1, chat: 1 });
+export const emptyKept = (): Kept => ({ turns: [], held: new Map(), shelved: new Map(), next: 1, chat: 1 });
 
 const clip = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
 const text = (value: unknown, max: number) => (typeof value === 'string' ? clip(value, max) : '');
@@ -99,6 +121,34 @@ function tidy(from: Record<string, unknown>, id: number, chat: number): Turn {
   return turn;
 }
 
+/** The conversations of one chat as they were saved. Only what looks like the canvas's own record is taken. */
+function readHeld(raw: unknown, next: number): Map<string, Held> {
+  const held = new Map<string, Held>();
+  if (!raw || typeof raw !== 'object') return held;
+  for (const [model, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || (model && !MODEL_NAME.test(model))) continue;
+    const { id, seen } = value as Record<string, unknown>;
+    if (typeof id === 'string' && CONVERSATION_ID.test(id)) held.set(model, { id, seen: Math.min(whole(seen), next - 1) });
+  }
+  return held;
+}
+
+const weight = (t: Turn) =>
+  t.title.length + (t.words?.length ?? 0) + t.reply.length + t.error.length + t.steps.reduce((n, line) => n + line.length, 0) + t.denied.reduce((n, line) => n + line.length, 0);
+
+/** Lets the oldest requests go once there are too many, or too much, and with a chat that is gone whole, the conversations it had. */
+function trim(kept: Kept) {
+  let from = Math.max(0, kept.turns.length - KEPT_TURNS);
+  let size = 0;
+  for (let i = from; i < kept.turns.length; i++) size += weight(kept.turns[i]);
+  // The newest request stays, however long its answer.
+  while (size > KEPT_CHARS && from < kept.turns.length - 1) size -= weight(kept.turns[from++]);
+  if (from) kept.turns = kept.turns.slice(from);
+  if (!kept.shelved.size) return;
+  const there = new Set(kept.turns.map((t) => t.chat));
+  for (const chat of [...kept.shelved.keys()]) if (!there.has(chat) || chat === kept.chat) kept.shelved.delete(chat);
+}
+
 /** Reads what was saved. Whatever does not look like the canvas's own record is left out, so a damaged file costs the chat and nothing else. */
 export function readKept(raw: unknown): Kept {
   const kept = emptyKept();
@@ -114,43 +164,112 @@ export function readKept(raw: unknown): Kept {
     last = id;
     kept.turns.push(tidy(turn, id, Math.min(whole(turn.chat) || 1, id)));
   }
-  kept.turns = kept.turns.slice(-KEPT_TURNS);
   kept.next = Math.max(whole(from.next), last + 1);
   kept.chat = Math.min(whole(from.chat) || 1, kept.next);
-  const held = from.held && typeof from.held === 'object' ? Object.entries(from.held as Record<string, unknown>) : [];
-  for (const [model, value] of held) {
-    if (!value || typeof value !== 'object' || (model && !MODEL_NAME.test(model))) continue;
-    const { id, seen } = value as Record<string, unknown>;
-    if (typeof id === 'string' && CONVERSATION_ID.test(id)) kept.held.set(model, { id, seen: Math.min(whole(seen), kept.next - 1) });
+  kept.held = readHeld(from.held, kept.next);
+  const shelved = from.shelved && typeof from.shelved === 'object' && !Array.isArray(from.shelved) ? Object.entries(from.shelved as Record<string, unknown>) : [];
+  for (const [key, value] of shelved) {
+    const chat = /^[1-9]\d{0,14}$/.test(key) ? Number(key) : 0;
+    const held = chat ? readHeld(value, kept.next) : null;
+    if (held?.size) kept.shelved.set(chat, held);
   }
+  trim(kept);
   return kept;
 }
 
 /** The same, as it is written to the file. */
 export function keptToSave(kept: Kept): unknown {
-  return { version: 1, next: kept.next, chat: kept.chat, held: Object.fromEntries(kept.held), turns: kept.turns };
+  return {
+    version: 1,
+    next: kept.next,
+    chat: kept.chat,
+    held: Object.fromEntries(kept.held),
+    shelved: Object.fromEntries([...kept.shelved].map(([chat, held]) => [chat, Object.fromEntries(held)])),
+    turns: kept.turns,
+  };
 }
 
 /** Adds a request that has come to its end, and gives it its number. */
 export function addTurn(kept: Kept, made: Omit<Turn, 'id' | 'chat'>): Turn {
   const turn = tidy(made as unknown as Record<string, unknown>, kept.next, kept.chat);
-  kept.turns = [...kept.turns, turn].slice(-KEPT_TURNS);
+  kept.turns = [...kept.turns, turn];
   kept.next = turn.id + 1;
+  trim(kept);
   return turn;
 }
 
-/** True when nothing has been asked yet in the chat under way, while earlier chats are still there to read. */
-export const isNew = (kept: Kept): boolean => kept.turns.length > 0 && kept.turns[kept.turns.length - 1].chat !== kept.chat;
+/** True when nothing has been asked yet in the chat under way: the next request begins it. */
+export const isNew = (kept: Kept): boolean => !kept.turns.some((t) => t.chat === kept.chat);
+
+/** Puts the conversations of the chat under way aside, for when that chat is picked again. One with nothing asked in it cannot be picked, so it keeps none. */
+function shelve(kept: Kept) {
+  if (kept.held.size && !isNew(kept)) kept.shelved.set(kept.chat, kept.held);
+  kept.held = new Map();
+}
 
 /**
- * Starts a new chat: the agent's own conversations are let go, and what is asked next is the first
- * request of a chat of its own. What was said stays, to be read. False when there was nothing to start from.
+ * Starts a new chat: what is asked next is the first request of a chat of its own, and the agent
+ * begins it with nothing remembered. The chat that was under way stays, to be read and to be
+ * carried on when it is picked again. False when the chat under way is a new one already.
  */
 export function newChat(kept: Kept): boolean {
-  if (!kept.held.size && (!kept.turns.length || isNew(kept))) return false;
-  kept.held.clear();
+  if (isNew(kept) && !kept.held.size) return false;
+  shelve(kept);
   kept.chat = kept.next;
   return true;
+}
+
+/**
+ * Goes back to a chat that is kept: it is the one under way again, and the agent carries on the
+ * conversations it had in it. False when it is under way already, or nothing of it is kept.
+ */
+export function openChat(kept: Kept, chat: number): boolean {
+  if (chat === kept.chat || !kept.turns.some((t) => t.chat === chat)) return false;
+  shelve(kept);
+  kept.held = kept.shelved.get(chat) ?? new Map();
+  kept.shelved.delete(chat);
+  kept.chat = chat;
+  return true;
+}
+
+/** True when something is kept of this chat: a request, or a conversation of the agent's. */
+export const hasChat = (kept: Kept, chat: number): boolean => kept.turns.some((t) => t.chat === chat) || kept.shelved.has(chat) || (chat === kept.chat && kept.held.size > 0);
+
+/**
+ * Removes one chat: what was asked and answered in it, and the agent's conversations of it. When
+ * it was the one under way, a new chat takes its place. False when nothing of it was kept.
+ */
+export function dropChat(kept: Kept, chat: number): boolean {
+  const current = chat === kept.chat;
+  if (!hasChat(kept, chat)) return false;
+  kept.turns = kept.turns.filter((t) => t.chat !== chat);
+  kept.shelved.delete(chat);
+  if (current) {
+    kept.held = new Map();
+    kept.chat = kept.next;
+  }
+  return true;
+}
+
+/** What a chat is called in the list: the first thing asked in it, cut to one short line. */
+const named = (t: Turn) => clip((t.words ?? t.title).trim().split('\n')[0].trim(), 80);
+
+/** Every chat there is something kept of, the one used last first. */
+export function chatsOf(kept: Kept): ChatInfo[] {
+  const chats = new Map<number, ChatInfo & { last: number; own: boolean }>();
+  for (const t of kept.turns) {
+    let chat = chats.get(t.chat);
+    if (!chat) chats.set(t.chat, (chat = { id: t.chat, title: named(t), at: t.at, count: 0, last: t.id, own: !t.apart }));
+    // A chat is named after the first thing asked in it that was part of the conversation; a task that stood by itself names it only until then.
+    if (!chat.own && !t.apart) {
+      chat.title = named(t);
+      chat.own = true;
+    }
+    chat.count++;
+    chat.last = t.id;
+    if (t.at) chat.at = t.at;
+  }
+  return [...chats.values()].sort((a, b) => b.last - a.last).map(({ id, title, at, count }) => ({ id, title, at, count }));
 }
 
 /**

@@ -259,7 +259,7 @@ export interface CanvasState {
   agent: AgentId | null;
   /** True while that agent's session is open in the VibeCanvas terminal. */
   agentRunning: boolean;
-  /** The user's saved defaults, as shown in the agent settings panel. */
+  /** The user's saved defaults, as the bar below the map and the settings panel show them. */
   settings: AgentSettings;
   /** The task the agent is doing in the background, or the last one it finished. */
   activity: Activity | null;
@@ -535,11 +535,6 @@ export function modelPlan(s: Pick<AgentSettings, 'bestModel' | 'planModel' | 'ba
         : `${plans} plans; ${hard} draws the map and builds what is hard; ${rest} does the rest.`;
   return said[0].toUpperCase() + said.slice(1);
 }
-/** The few words on the Agent button that say what is set: "auto", "Opus", "auto · high". */
-export function agentChoice(s: Pick<AgentSettings, 'model' | 'effort'>): string {
-  const model = s.model === 'auto' || s.model === 'default' ? s.model : modelLabel(s.model);
-  return s.effort === 'auto' ? model : `${model} · ${EFFORT_LABEL[s.effort].toLowerCase()}`;
-}
 /** plain asks the agent to reword the map for someone who does not program. */
 /** check tries the system and marks each block as working or not; it does not change code. */
 /** trace follows one real example through the system and writes down what each block makes of it; it does not change code either. */
@@ -562,10 +557,12 @@ export type WebviewMessage =
   | { type: 'stopAgent' }
   | { type: 'continueInTerminal' }
   | { type: 'dismissActivity' }
-  /** The next request starts a chat of its own: the agent no longer carries what was said so far. */
+  /** The next request starts a chat of its own: the agent begins it with nothing remembered. */
   | { type: 'newChat' }
-  /** Removes everything that is kept of this project's chat, after asking. */
-  | { type: 'clearChat' }
+  /** Goes back to a chat that is kept: what is asked next carries it on. */
+  | { type: 'openChat'; chat: number }
+  /** Removes one chat, after asking. */
+  | { type: 'deleteChat'; chat: number }
   | { type: 'clearSent' }
   | { type: 'setupAgent' }
   | { type: 'createExample' }

@@ -10,6 +10,7 @@ import { post, ReadOnly, shared, vscode } from './vscode.ts';
 import { Canvas, inSight } from './Canvas.tsx';
 import { Details, FileLink, Requests } from './Side.tsx';
 import { ActivityCard, ChatPanel, activityState } from './Reply.tsx';
+import { ChatsMenu, OWN_SETTING, Pickers } from './Pick.tsx';
 
 export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
 
@@ -17,7 +18,7 @@ const NOTHING: Item[] = [];
 const NO_DRIFT: M.Drift = {};
 const NO_PLACES: Record<string, M.Place> = {};
 const NO_ALERTS: Record<string, string> = {};
-const NO_CHAT: ChatState = { type: 'chat', turns: [], fresh: false };
+const NO_CHAT: ChatState = { type: 'chat', turns: [], fresh: true, chat: 0, chats: [] };
 /** How many of the blocks and connections that were not found in the code are listed by name. */
 const GAPS_SHOWN = 30;
 /** The start of the sentence put ready in the bar under the map for naming the case of a real example. */
@@ -34,11 +35,11 @@ export function App() {
   const [layout, setLayout] = useState<Layout | null>(null);
   const [level, setLevel] = useState<string | null>(vscode.getState()?.level ?? null);
   const [sel, setSel] = useState<Selection>(null);
-  const [popover, setPopover] = useState<'problems' | 'unmapped' | 'tried' | 'proof' | 'agent' | 'add' | null>(null);
+  const [popover, setPopover] = useState<'problems' | 'unmapped' | 'tried' | 'proof' | 'settings' | 'add' | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const [fitKey, setFitKey] = useState(0);
   const [sideOpen, setSideOpen] = useState(false);
-  /** Everything asked of the agent in this project and what it answered, as the extension keeps it. */
+  /** The chat with the agent that is under way, and the list of the others, as the extension keeps them. */
   const [chat, setChat] = useState<ChatState>(NO_CHAT);
   /** True while the chat with the agent is read at the side, where there is room to lay it out, in place of the small card over the map. */
   const [reading, setReading] = useState(false);
@@ -76,7 +77,9 @@ export function App() {
     const onMessage = (event: MessageEvent) => {
       const msg = event.data as CanvasState | FileOpened | ChatState;
       if (msg?.type === 'opened') return setOpened((old) => ({ file: msg.file, node: msg.node, n: (old?.n ?? 0) + 1 }));
-      if (msg?.type === 'chat') return setChat({ type: 'chat', turns: Array.isArray(msg.turns) ? msg.turns : [], fresh: !!msg.fresh });
+      if (msg?.type === 'chat') {
+        return setChat({ type: 'chat', turns: Array.isArray(msg.turns) ? msg.turns : [], fresh: !!msg.fresh, chat: Number(msg.chat) || 0, chats: Array.isArray(msg.chats) ? msg.chats : [] });
+      }
       if (!msg || msg.type !== 'state') return;
 
       // Blocks that appeared or changed status since the last update get a short highlight.
@@ -445,8 +448,8 @@ export function App() {
     return () => document.removeEventListener('keydown', onKey);
   }, [popover, sel, view, goTo, tourStep]);
 
-  // With nothing said and nothing being done there is no chat to read at the side.
-  const hasChat = !!remote?.activity || chat.turns.length > 0;
+  // With nothing said and nothing being done there is no chat to read at the side, and none to choose.
+  const hasChat = !!remote?.activity || chat.chats.length > 0;
   useEffect(() => {
     if (!hasChat) setReading(false);
   }, [hasChat]);
@@ -502,7 +505,9 @@ export function App() {
   const empty = graph.nodes.length + view.nodes.length === 0;
   const rootLabel = graph.nodes.length ? graph.title : proposal?.title || (sketch ? 'Your sketch' : graph.title);
   const chain = [{ id: null as string | null, label: rootLabel }, ...view.crumbs];
-  const toggle = (name: 'problems' | 'unmapped' | 'tried' | 'proof' | 'agent' | 'add') => () => setPopover(popover === name ? null : name);
+  const toggle = (name: 'problems' | 'unmapped' | 'tried' | 'proof' | 'settings' | 'add') => () => setPopover(popover === name ? null : name);
+  /** The few settings that are made once and then left alone, reached from the list of models. */
+  const moreSettings = () => setPopover('settings');
   const agentName = remote.agents.find((a) => a.id === remote.agent)?.label ?? null;
   // The side panel stays out of the way until there is something to show in it.
   // With an agent connected a sketch is not a list of requests: it is on the canvas, and its bar is below it.
@@ -629,28 +634,15 @@ export function App() {
               {gaps.length ? `${M.count(gaps.length)} not found in the code` : 'Found in the code'}
             </button>
           )}
+          {/* With an agent, who does the work is picked where the request is typed. Without one there is no such place, so the header says what is missing. */}
+          {!agentName && !frozen && (
+            <button className="flag" type="button" aria-expanded={popover === 'settings'} onClick={toggle('settings')} title="The canvas works with Claude Code or Codex, and found neither on this computer">
+              No coding agent found
+            </button>
+          )}
         </div>
         <div id="tools">
           {shared && <span className="copy-note">A copy to look at, saved {remote.shared}</span>}
-          {!frozen && <button
-            type="button"
-            aria-expanded={popover === 'agent'}
-            onClick={toggle('agent')}
-            title="Choose the coding agent, its model and effort, and where it runs"
-          >
-            {agentName ? `Agent: ${agentName}${remote.modelChoice ? ` · ${M.agentChoice(remote.settings)}` : ''}` : 'Agent: none found'}
-          </button>}
-          {hasChat && !frozen && (
-            <button
-              type="button"
-              // Pressed while the chat is in sight. Open behind a block's tab, a press brings it back; it does not close what the user was looking for.
-              aria-pressed={showAnswer}
-              onClick={showAnswer ? closeChat : openChat}
-              title={`What you asked ${agentName ?? 'the agent'} and what it answered, from the start`}
-            >
-              Chat
-            </button>
-          )}
           {remote.hasGraph && agentName && (
             <button
               type="button"
@@ -731,7 +723,6 @@ export function App() {
         </div>
       )}
 
-      {popover === 'agent' && <AgentSettingsPanel state={remote} />}
       {popover === 'add' && (
         <AddPanel
           agentName={agentName!}
@@ -875,7 +866,7 @@ export function App() {
           </p>
         )}
         {empty ? (
-          <Empty state={remote} agentName={agentName} onSketch={addBlock} />
+          <Empty state={remote} agentName={agentName} onSketch={addBlock} onMore={moreSettings} />
         ) : (
           <Canvas
             view={view}
@@ -969,7 +960,7 @@ export function App() {
           />
         )}
         {!empty && !tourStep && !askTrace && proposal && (
-          <ProposalBar proposal={proposal} whole={graph.nodes.length === 0} busy={remote.agentRunning} canBuild={!!agentName} waiting={drafts} onShow={showProposal} />
+          <ProposalBar proposal={proposal} whole={graph.nodes.length === 0} busy={remote.agentRunning} canBuild={!!agentName} waiting={drafts} onShow={showProposal} state={remote} onMore={moreSettings} />
         )}
         {!empty && !tourStep && !askTrace && !proposal && agentName && sketch && (
           <SketchBar
@@ -977,6 +968,8 @@ export function App() {
             busy={remote.agentRunning}
             blocks={sketch.blocks.length}
             links={sketch.links.length}
+            state={remote}
+            onMore={moreSettings}
             onPlan={(text) => post({ type: 'plan', text, inside: level })}
             onDiscard={() => {
               setSel(null);
@@ -995,8 +988,13 @@ export function App() {
             onExample={makeTrace}
             seed={seed}
             onSeeded={() => setSeed(null)}
+            state={remote}
+            chat={hasChat ? chat : null}
+            onRead={openChat}
+            onMore={moreSettings}
           />
         )}
+        {popover === 'settings' && !frozen && <SettingsPanel state={remote} onClose={() => setPopover(null)} />}
       </main>
 
       {showSide && (
@@ -1016,7 +1014,10 @@ export function App() {
           {readingNow && (
             // It stays in place behind a block's tab, so that coming back finds the reader where they were.
             <ChatPanel
+              // Another chat is another thing to read: it starts at its newest request, with nothing opened.
+              key={chat.chat}
               hidden={!showAnswer}
+              chat={chat.chat}
               turns={chat.turns}
               fresh={chat.fresh}
               activity={remote.activity}
@@ -1060,18 +1061,21 @@ export function App() {
   );
 }
 
-function AgentSettingsPanel({ state }: { state: CanvasState }) {
+/**
+ * The settings that are made once and then left alone: which coding agent, which model does what
+ * while the model is picked automatically, where the agent works and whether it may try what it
+ * builds. The model and the effort themselves are picked where a request is typed.
+ */
+function SettingsPanel({ state, onClose }: { state: CanvasState; onClose(): void }) {
   const s = state.settings;
   const installed = (id: string) => state.agents.some((a) => a.id === id);
   const first = state.agents[0]?.label;
   const set = (key: SettingKey) => (e: { target: { value: string } }) => post({ type: 'setSetting', key, value: e.target.value });
   // Which model does which kind of task is one sentence until the user asks to change it.
   const [each, setEach] = useState(false);
-  // A terminal that is open was started with an effort, and keeps it.
-  const terminalOpen = state.agentRunning && !state.activity?.running;
   return (
-    <div id="popover" className="settings" role="dialog" aria-label="Agent settings">
-      <h3>Agent settings</h3>
+    <div id="popover" className="settings" role="dialog" aria-label="More settings">
+      <h3>More settings</h3>
       <p>Saved as your defaults for every project.</p>
 
       <label htmlFor="vc-set-agent">Coding agent</label>
@@ -1087,21 +1091,16 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
 
       {state.agent === 'claude' && (
         <>
-          <ModelSelect
-            id="vc-set-model"
-            label="Model"
-            value={s.model}
-            others={[{ value: 'auto', label: 'Automatic: a fitting model for each task' }]}
-            after={[{ value: 'default', label: OWN_SETTING }]}
-            onChange={set('model')}
-          />
           {s.model === 'auto' && (
-            <p className="hint">
-              {M.modelPlan(s)}{' '}
-              <button className="link" type="button" aria-expanded={each} onClick={() => setEach(!each)}>
-                {each ? 'Done' : 'Change'}
-              </button>
-            </p>
+            <>
+              <p className="label">While the model is Automatic</p>
+              <p className="hint">
+                {M.modelPlan(s)}{' '}
+                <button className="link" type="button" aria-expanded={each} onClick={() => setEach(!each)}>
+                  {each ? 'Done' : 'Change'}
+                </button>
+              </p>
+            </>
           )}
           {s.model === 'auto' && each && (
             <div className="each">
@@ -1111,17 +1110,6 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
               <ModelSelect id="vc-set-fast" label="Judging how hard a task is" value={s.fastModel} onChange={set('fastModel')} />
             </div>
           )}
-
-          <label htmlFor="vc-set-effort">Effort</label>
-          <select id="vc-set-effort" value={s.effort} onChange={set('effort')}>
-            {M.EFFORTS.map((level) => (
-              <option key={level} value={level}>
-                {level === 'auto' ? 'Default: as Claude Code is set' : M.EFFORT_LABEL[level]}
-              </option>
-            ))}
-          </select>
-          <p className="hint">More effort thinks longer: slower, and it uses more of your plan.</p>
-          {terminalOpen && <p className="hint">A terminal that is already open keeps the effort it started with.</p>}
 
           <label htmlFor="vc-set-run">Where Claude Code works</label>
           <select id="vc-set-run" value={s.runAgentIn} onChange={set('runAgentIn')}>
@@ -1136,20 +1124,20 @@ function AgentSettingsPanel({ state }: { state: CanvasState }) {
           </select>
         </>
       )}
-      {state.agent === 'codex' && <p className="note">Codex runs in a VS Code terminal with its own default model.</p>}
+      {state.agent === 'codex' && <p className="note">Codex works in a VS Code terminal, with the model it is set to itself.</p>}
       {!state.agent && <p className="note">Neither Claude Code nor Codex was found. Install one, or set its location in the VS Code settings.</p>}
 
       <div className="actions">
         <button className="link" type="button" onClick={() => post({ type: 'openSettings' })}>
           Open in VS Code settings
         </button>
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
       </div>
     </div>
   );
 }
-
-/** The choice that leaves the model or the effort alone: whatever the user set in Claude Code itself holds. */
-const OWN_SETTING = 'As Claude Code is set';
 
 interface Choice {
   value: string;
@@ -1190,7 +1178,10 @@ function ModelSelect(props: { id: string; label: string; value: string; others?:
   );
 }
 
-/** The one place to say what you want: about the selected block, or about the whole project. */
+/**
+ * The one place to say what you want: about the selected block, or about the whole project. Under
+ * the words stand the chat they go to, and who does the work: the model and how hard it thinks.
+ */
 function AskBar(props: {
   agentName: string;
   busy: boolean;
@@ -1202,6 +1193,12 @@ function AskBar(props: {
   /** The start of a request, put ready from elsewhere on the canvas for the user to finish. */
   seed: { text: string; n: number } | null;
   onSeeded(): void;
+  state: CanvasState;
+  /** The chats to choose from, once there is one. */
+  chat: ChatState | null;
+  /** Shows the chat under way at the side. */
+  onRead(): void;
+  onMore(): void;
 }) {
   const { agentName, busy, about, waiting, seed, onSeeded } = props;
   const [text, setText] = useState('');
@@ -1253,28 +1250,35 @@ function AskBar(props: {
           ))}
         </div>
       )}
-      {about && <span className="about">{about}</span>}
-      <textarea
-        ref={box}
-        rows={1}
-        value={text}
-        disabled={busy}
-        aria-label={about ? `Ask ${agentName} to change ${about}` : `Ask ${agentName} to build or change something`}
-        placeholder={busy ? `${agentName} is working…` : about ? 'What should change here?' : `Ask ${agentName} to build or change something`}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            send();
-          }
-        }}
-      />
-      {waiting > 0 && <span className="waiting">+ {plural(waiting, 'canvas change')}</span>}
-      <button className="primary" type="submit" disabled={!ready} aria-label="Send">
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" />
-        </svg>
-      </button>
+      <div className="words">
+        {about && <span className="about">{about}</span>}
+        <textarea
+          ref={box}
+          rows={1}
+          value={text}
+          disabled={busy}
+          aria-label={about ? `Ask ${agentName} to change ${about}` : `Ask ${agentName} to build or change something`}
+          placeholder={busy ? `${agentName} is working…` : about ? 'What should change here?' : `Ask ${agentName} to build or change something`}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        {waiting > 0 && <span className="waiting">+ {plural(waiting, 'canvas change')}</span>}
+      </div>
+      <div className="foot">
+        {props.chat && <ChatsMenu chat={props.chat} activity={props.state.activity} onRead={props.onRead} />}
+        <span className="gap" />
+        <Pickers state={props.state} onMore={props.onMore} />
+        <button className="primary send" type="submit" disabled={!ready} aria-label="Send">
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" />
+          </svg>
+        </button>
+      </div>
     </form>
   );
 }
@@ -1314,7 +1318,7 @@ function AddPanel(props: { agentName: string; busy: boolean; onSuggest(text: str
  * away. A sketch is never built as drawn: the agent first shows how it understood it. Blocks are
  * added with the toolbar's Add block, the one place for that.
  */
-function SketchBar(props: { agentName: string; busy: boolean; blocks: number; links: number; onPlan(text: string): void; onDiscard(): void }) {
+function SketchBar(props: { agentName: string; busy: boolean; blocks: number; links: number; onPlan(text: string): void; onDiscard(): void; state: CanvasState; onMore(): void }) {
   const { agentName, busy } = props;
   const [text, setText] = useState('');
   // Discarding throws away what the user drew, so it asks once more.
@@ -1333,7 +1337,13 @@ function SketchBar(props: { agentName: string; busy: boolean; blocks: number; li
   return (
     <section id="sketch" aria-label="Your sketch">
       <div className="words">
-        <strong>Your sketch: {parts.join(' and ')}</strong>
+        <div className="top">
+          <strong>Your sketch: {parts.join(' and ')}</strong>
+          {/* Who turns it into a plan is picked here, as it is under a request. */}
+          <div className="who">
+            <Pickers state={props.state} onMore={props.onMore} />
+          </div>
+        </div>
         <span>Add more with Add block; a name on each is enough. To connect two, drag from the dot on a block’s right edge to the other.</span>
       </div>
       <div className="row">
@@ -1369,7 +1379,7 @@ function SketchBar(props: { agentName: string; busy: boolean; blocks: number; li
 }
 
 /** The agent's suggestion, waiting for the user's answer: build it, change it or drop it. */
-function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolean; canBuild: boolean; waiting: number; onShow(): void }) {
+function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolean; canBuild: boolean; waiting: number; onShow(): void; state: CanvasState; onMore(): void }) {
   const { proposal: p, busy, whole } = props;
   const [text, setText] = useState('');
   // The agent's account of the plan keeps to three lines, however much it wrote, so the bar never
@@ -1397,9 +1407,17 @@ function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolea
   return (
     <section id="proposal" aria-label={whole ? 'The plan' : 'Suggestion'}>
       <div className="words">
-        <strong>
-          {whole ? 'The plan' : 'Suggested'}: {parts.join(' and ') || 'no new blocks'}
-        </strong>
+        <div className="top">
+          <strong>
+            {whole ? 'The plan' : 'Suggested'}: {parts.join(' and ') || 'no new blocks'}
+          </strong>
+          {/* Who builds it, or changes it, is picked here, as it is under a request. */}
+          {props.canBuild && (
+            <div className="who">
+              <Pickers state={props.state} onMore={props.onMore} />
+            </div>
+          )}
+        </div>
         {p.summary && (
           <p ref={words} className={open ? undefined : 'brief'}>
             {p.summary}
@@ -1810,7 +1828,7 @@ function Find({ nodes, onPick }: { nodes: M.GraphNode[]; onPick(node: M.GraphNod
   );
 }
 
-function Empty({ state, agentName, onSketch }: { state: CanvasState; agentName: string | null; onSketch(): void }) {
+function Empty({ state, agentName, onSketch, onMore }: { state: CanvasState; agentName: string | null; onSketch(): void; onMore(): void }) {
   const [task, setTask] = useState('');
   const hasCode = state.sourceCount > 0;
   const build = () => {
@@ -1896,6 +1914,9 @@ function Empty({ state, agentName, onSketch }: { state: CanvasState; agentName: 
               : 'For example: a model that tells cats from dogs in camera frames and opens the right pet door.'
           }
         />
+        <div className="who">
+          <Pickers state={state} onMore={onMore} />
+        </div>
         <div className="row">
           {!hasCode && (
             <button className="primary" type="button" disabled={!task.trim() || waiting} onClick={plan}>

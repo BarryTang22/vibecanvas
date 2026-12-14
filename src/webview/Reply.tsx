@@ -7,6 +7,7 @@ import type { Turn } from '../shared/chat.ts';
 import { linkTarget, parseProse, proseText } from '../shared/prose.ts';
 import type { Block, Inline } from '../shared/prose.ts';
 import { post, ReadOnly } from './vscode.ts';
+import { NEW_CHAT_TITLE } from './Pick.tsx';
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`;
 
@@ -350,16 +351,18 @@ const TurnView = memo(function TurnView({ said: t, canContinue = false, children
   );
 });
 
-const NEW_CHAT_TITLE = 'Starts again with nothing remembered: the agent will not know what was said so far. It all stays here for you to read.';
-
 /**
  * The chat at the side of the map, where there is room for it: everything that was asked and
- * answered in this project, oldest first, with the task the agent is on at the end. It is kept
- * from one day to the next, and the agent carries it on until a new chat is started.
+ * answered in the chat under way, oldest first, with the task the agent is on at the end. It is
+ * kept from one day to the next, and the agent carries it on. Another chat is picked, or a new one
+ * started, in the bar below the map.
  */
 export function ChatPanel(props: {
+  /** The chat under way. */
+  chat: number;
+  /** Its requests, oldest first. */
   turns: Turn[];
-  /** True when the next request starts a new chat. */
+  /** True when nothing has been asked in it yet. */
   fresh: boolean;
   /** The task the agent is on or has just finished: the one the card over the map is about. */
   activity: Activity | null;
@@ -434,12 +437,6 @@ export function ChatPanel(props: {
     else toNewest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answered]);
-  // A new chat begins at the end.
-  useEffect(() => {
-    const el = body.current;
-    if (el && fresh && !hidden) el.scrollTop = el.scrollHeight;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fresh]);
   // Back in sight: the reader is where they were, unless something arrived meanwhile; that is shown from its start, or from its latest step.
   useLayoutEffect(() => {
     const el = body.current;
@@ -454,18 +451,13 @@ export function ChatPanel(props: {
   const time = running && a!.startedAt ? M.duration(Math.max(0, now - a!.startedAt)) : '';
 
   const rows: ReactNode[] = [];
-  let lastChat: number | undefined;
   let lastDay = '';
-  list.forEach((t, i) => {
-    // A task that has just started belongs to the chat under way, or opens the new one that was asked for.
-    const chat = t.chat ?? (fresh ? -1 : lastChat);
+  for (const t of list) {
     const day = t.at ? dayLabel(t.at, now) : '';
-    const opens = i > 0 && chat !== lastChat;
-    const label = [opens ? 'New chat' : '', day && day !== lastDay ? day : ''].filter(Boolean).join(' · ');
-    if (label) {
+    if (day && day !== lastDay) {
       rows.push(
-        <div key={`before-${t.key}`} className={'sep' + (opens ? ' new' : '')} role="separator">
-          <span>{label}</span>
+        <div key={`before-${t.key}`} className="sep" role="separator">
+          <span>{day}</span>
         </div>
       );
     }
@@ -474,9 +466,8 @@ export function ChatPanel(props: {
         {t.key === latest && !t.running ? <Changed change={change} names={names} /> : null}
       </TurnView>
     );
-    lastChat = chat;
     lastDay = day;
-  });
+  }
 
   return (
     <section id="chat" hidden={hidden} className={a ? activityState(a) : 'idle'} aria-label={`Chat with ${agentName}`}>
@@ -508,25 +499,24 @@ export function ChatPanel(props: {
         {turns.length > 0 && (
           <p className="kept">
             Kept on this computer only.{' '}
-            <button className="link" type="button" disabled={running} onClick={() => post({ type: 'clearChat' })} title="Removes everything said so far from the canvas. Your code and the map are not touched.">
-              Clear
+            <button
+              className="link"
+              type="button"
+              disabled={running}
+              onClick={() => post({ type: 'deleteChat', chat: props.chat })}
+              title="Removes this chat from the canvas: what you asked in it, what was answered, and what the agent remembers of it. Your code and the map are not touched."
+            >
+              Delete this chat
             </button>
           </p>
         )}
         <div className="thread">
           {rows}
-          {fresh && !live && (
-            <>
-              <div className="sep new" role="separator">
-                <span>New chat</span>
-              </div>
-              <p className="hint">The agent starts again from here. It does not remember what is above.</p>
-            </>
-          )}
+          {fresh && !live && <p className="hint new">A new chat. The agent starts it with nothing remembered, and what you ask next begins it.</p>}
         </div>
       </div>
       <div className="foot">
-        <button type="button" disabled={running || (fresh && !live) || list.length === 0} onClick={() => post({ type: 'newChat' })} title={fresh && !live ? 'The next request starts a new chat' : NEW_CHAT_TITLE}>
+        <button type="button" disabled={running || (fresh && !live)} onClick={() => post({ type: 'newChat' })} title={fresh && !live ? 'This chat is new: what you ask next begins it' : NEW_CHAT_TITLE}>
           New chat
         </button>
         {a && !running && a.canContinue && (

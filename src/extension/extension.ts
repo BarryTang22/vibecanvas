@@ -1015,8 +1015,11 @@ export class CanvasController implements vscode.Disposable {
       case 'newChat':
         this.agents.newChat();
         break;
-      case 'clearChat':
-        await this.clearChat();
+      case 'openChat':
+        if (Number.isSafeInteger(msg.chat)) this.agents.openChat(msg.chat);
+        break;
+      case 'deleteChat':
+        if (Number.isSafeInteger(msg.chat)) await this.deleteChat(msg.chat);
         break;
       case 'setSetting':
         await this.setSetting(msg.key, msg.value);
@@ -1321,21 +1324,23 @@ export class CanvasController implements vscode.Disposable {
     await this.handToAgent(`Build: ${ask.split('\n')[0].slice(0, 80)}`, agentGuide.prompts.buildProposal + (more ? agentGuide.prompts.alongside : ''), tier, 'build');
   }
 
-  /** Removes everything that is kept of the chat, once the user has said so. */
-  async clearChat(confirmed = false) {
+  /** Removes one chat, once the user has said so. */
+  async deleteChat(chat: number, confirmed = false) {
+    // Nothing is asked about a chat there is nothing of.
+    if (!this.agents.knowsChat(chat)) return;
     if (this.agents.busy) {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working. Wait for it, or stop it on the canvas.');
       return;
     }
     if (!confirmed) {
       const picked = await vscode.window.showWarningMessage(
-        'Clear the chat?',
-        { modal: true, detail: 'Everything you asked and everything the agent answered is removed from the canvas, and the agent starts with nothing remembered. Your code and the map are not touched.' },
-        'Clear'
+        'Delete this chat?',
+        { modal: true, detail: 'What you asked in it and what the agent answered is removed from the canvas, and the agent no longer remembers it. Your other chats, your code and the map are not touched.' },
+        'Delete'
       );
-      if (picked !== 'Clear') return;
+      if (picked !== 'Delete') return;
     }
-    this.agents.clearChat();
+    this.agents.deleteChat(chat);
   }
 
   /**

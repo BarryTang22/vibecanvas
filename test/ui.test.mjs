@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core';
 import { graph as example, big, bigFiles, bigInside, bigOpened } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
 import { mergeLayers, normalizeGraph, places } from '../src/shared/model.ts';
+import { chatsOf } from '../src/shared/chat.ts';
 import { sharePage, sharedState } from '../src/shared/share.ts';
 import { checkProof } from '../src/shared/proof.ts';
 import { normalizeTrace } from '../src/shared/trace.ts';
@@ -55,6 +56,26 @@ let page;
 const shot = (name) => page.screenshot({ path: path.join(shots, name + '.png') });
 const sent = (type) => page.evaluate((t) => window.__sent.filter((m) => m.type === t), type);
 const block = (label) => page.locator('.vc-node', { hasText: label });
+/** One of the buttons under the words of a request: 'chats', 'model' or 'effort'. `bar` is where it stands. */
+const pick = (which, bar = '#ask') => page.locator(`${bar} .pick.${which} > button`);
+/** The list such a button opens. */
+const listOf = (which, bar = '#ask') => page.locator(`${bar} .pick.${which} .list`);
+/** What a list offers, each choice on one line. */
+const choices = async (list) => (await list.getByRole('menuitemradio').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+/** The choice that is ticked. */
+const ticked = async (list) => (await list.locator('[aria-checked="true"]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+/**
+ * Sends the chats as the extension does, apart from the state: the one under way in full, and of
+ * every chat enough to choose it. `all` is every request that is kept, `chat` the chat under way.
+ */
+const chats = (all, chat) =>
+  page.evaluate((m) => window.postMessage(m, '*'), {
+    type: 'chat',
+    turns: all.filter((t) => t.chat === chat),
+    fresh: !all.some((t) => t.chat === chat),
+    chat,
+    chats: chatsOf({ turns: all, held: new Map(), shelved: new Map(), next: 0, chat }),
+  });
 
 async function open(state) {
   const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-ui-'));
@@ -72,8 +93,6 @@ async function open(state) {
       state = { ...state, ...patch };
       window.postMessage(state, '*');
     };
-    // The chat travels apart from the state, as it does from the extension.
-    window.__chat = (turns, fresh = false) => window.postMessage({ type: 'chat', turns, fresh }, '*');
     window.acquireVsCodeApi = () => ({
       getState: () => undefined,
       setState() {},
@@ -81,6 +100,8 @@ async function open(state) {
         window.__sent.push(msg);
         if (msg.type === 'ready') window.__push({});
         if (msg.type === 'setItems') window.__push({ items: msg.items });
+        // A setting that is picked is saved by the extension and comes back with the next state.
+        if (msg.type === 'setSetting') window.__push({ settings: { ...state.settings, [msg.key]: msg.value } });
       },
     });
   }, state);
@@ -193,18 +214,48 @@ test('requests: prompt, connect, remove, send', async () => {
   await page.getByRole('button', { name: 'Update map' }).click();
   assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'sync' }]);
 
-  // Agent settings: one panel for the agent, its model, its effort and where it runs. Every choice is made from a list.
-  await page.getByRole('button', { name: 'Agent: Claude Code · auto' }).click();
-  const panel = page.getByRole('dialog', { name: 'Agent settings' });
+  // Who does the work is picked under the words of a request: the model, and how hard it thinks. Each is a short list.
+  assert.equal(await page.locator('#tools').getByRole('button', { name: /Agent/ }).count(), 0, 'the toolbar has no button for it');
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: Automatic');
+  assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Default');
+  assert.equal(await page.locator('#ask .pick input, #ask .pick textarea, #ask .pick select').count(), 0, 'there is nothing to type');
+  const MODELS = ['Fable most capable', 'Opus strong', 'Sonnet balanced', 'Haiku fastest'];
+  const PLAN = 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.';
+  await pick('model').click();
+  const models = listOf('model');
+  assert.deepEqual(await choices(models), ['Automatic a fitting model for each task', ...MODELS, 'As Claude Code is set']);
+  assert.deepEqual(await ticked(models), ['Automatic a fitting model for each task']);
+  // On Automatic one sentence says which model does what.
+  assert.equal(await models.locator('.note').innerText(), PLAN);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-checked')), 'true', 'the keyboard is on the choice that stands');
+  // The list stands above the bar, inside the map, and is no wider than the bar.
+  const bar = await page.locator('#ask').boundingBox();
+  const over = await models.boundingBox();
+  assert.ok(over.y + over.height <= bar.y && over.y >= 40 && over.x >= bar.x - 0.5 && over.x + over.width <= bar.x + bar.width + 0.5, 'the list is above the bar and inside it from side to side');
+  await page.waitForTimeout(200);
+  await shot('9-model-list');
+  // Escape closes the list and nothing else; the keyboard is back on its button.
+  await page.keyboard.press('Escape');
+  assert.equal(await models.count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Model: Automatic');
+  assert.match(await page.locator('#changes').innerText(), /Your changes, not sent yet/i, 'what was open at the side is still open');
+  // A press anywhere else closes it too.
+  await pick('model').click();
+  await models.waitFor();
+  await page.locator('#bar').click({ position: { x: 300, y: 8 } });
+  assert.equal(await models.count(), 0);
+
+  // The settings that are made once and then left alone are one step further: a card of lists, with nothing to type.
+  await pick('model').click();
+  await models.getByRole('menuitem', { name: 'More settings…' }).click();
+  const panel = page.getByRole('dialog', { name: 'More settings' });
   assert.ok(await panel.locator('option[value="codex"]').isDisabled(), 'an agent that is not installed cannot be chosen');
   assert.equal(await panel.locator('input, textarea').count(), 0, 'there is nothing to type');
-  const MODELS = ['Fable (most capable)', 'Opus (strong)', 'Sonnet (balanced)', 'Haiku (fastest)'];
-  assert.deepEqual(await panel.getByLabel('Model', { exact: true }).locator('option').allInnerTexts(), ['Automatic: a fitting model for each task', ...MODELS, 'As Claude Code is set']);
-  assert.deepEqual(await panel.getByLabel('Effort').locator('option').allInnerTexts(), ['Default: as Claude Code is set', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
-  // On Automatic one sentence says which model does what. The choices behind it open only when asked for.
-  assert.match(await panel.innerText(), /Opus plans, draws the map and builds what is hard; Sonnet does the rest\.\s+Change/);
+  assert.equal(await panel.getByLabel('Model', { exact: true }).count() + (await panel.getByLabel('Effort').count()), 0, 'the model and the effort are picked under the request, and only there');
+  // While the model is Automatic, the same sentence. The choices behind it open only when asked for.
+  assert.ok((await panel.innerText()).replace(/\s+/g, ' ').includes(`While the model is Automatic ${PLAN} Change`));
   assert.equal(await panel.getByLabel('Plans').count(), 0);
-  assert.equal(await panel.locator('select').count(), 5, 'five choices, each a list: agent, model, effort, where it works, may it try');
+  assert.equal(await panel.locator('select').count(), 3, 'three choices, each a list: the agent, where it works, may it try');
   for (const select of await panel.locator('select').all()) {
     const fits = await select.evaluate((el) => {
       const probe = document.createElement('span');
@@ -218,59 +269,102 @@ test('requests: prompt, connect, remove, send', async () => {
     assert.ok(fits, `what is chosen can be read whole: ${await select.locator('option:checked').innerText()}`);
   }
   await page.waitForTimeout(200);
-  await shot('9-agent-settings');
-  await panel.getByLabel('Model', { exact: true }).selectOption('sonnet');
-  await panel.getByLabel('Effort').selectOption('high');
+  await shot('9a-more-settings');
   await panel.getByLabel('Where Claude Code works').selectOption('terminal');
   await panel.getByRole('button', { name: 'Change' }).click();
-  assert.deepEqual(await panel.getByLabel('Plans').locator('option').allInnerTexts(), ['The same as for hard tasks', ...MODELS]);
-  assert.deepEqual(await panel.getByLabel('Hard tasks and drawing the map').locator('option').allInnerTexts(), [...MODELS, 'As Claude Code is set']);
-  assert.deepEqual(await panel.getByLabel('Simple tasks, map updates, examples').locator('option').allInnerTexts(), MODELS);
+  const NAMED = ['Fable (most capable)', 'Opus (strong)', 'Sonnet (balanced)', 'Haiku (fastest)'];
+  assert.deepEqual(await panel.getByLabel('Plans').locator('option').allInnerTexts(), ['The same as for hard tasks', ...NAMED]);
+  assert.deepEqual(await panel.getByLabel('Hard tasks and drawing the map').locator('option').allInnerTexts(), [...NAMED, 'As Claude Code is set']);
+  assert.deepEqual(await panel.getByLabel('Simple tasks, map updates, examples').locator('option').allInnerTexts(), NAMED);
   await panel.getByLabel('Plans').selectOption('fable');
   await panel.getByLabel('Hard tasks and drawing the map').selectOption('');
   await panel.getByLabel('Judging how hard a task is').selectOption('sonnet');
+  await panel.getByRole('button', { name: 'Open in VS Code settings' }).click();
+  assert.equal((await sent('openSettings')).length, 1);
+  await panel.getByRole('button', { name: 'Close' }).click();
+  assert.equal(await panel.count(), 0);
+
+  // One press on a choice and it holds: the button says so, and the list is gone.
+  await pick('model').click();
+  await models.getByRole('menuitemradio', { name: /^Sonnet/ }).click();
+  assert.equal(await models.count(), 0);
+  await page.locator('#ask .pick.model > button[aria-label="Model: Sonnet"]').waitFor();
+  assert.equal((await pick('model').innerText()).replace(/\s+/g, ' '), 'Model Sonnet');
+  await pick('effort').click();
+  const efforts = listOf('effort');
+  assert.deepEqual(await choices(efforts), ['Default as Claude Code is set', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+  assert.deepEqual(await ticked(efforts), ['Default as Claude Code is set']);
+  assert.equal(await efforts.locator('.note').innerText(), 'More effort thinks longer: slower, and it uses more of your plan.');
+  await page.waitForTimeout(200);
+  await shot('9b-effort-list');
+  // By keyboard: the arrows move through the list, Enter picks.
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.equal(await efforts.count(), 0);
+  await page.locator('#ask .pick.effort > button[aria-label="Effort: High"]').waitFor();
+  // With one model for everything the list has no sentence about which model does what.
+  await pick('model').click();
+  assert.deepEqual(await ticked(models), ['Sonnet balanced']);
+  assert.equal(await models.locator('.note').count(), 0);
+  await page.keyboard.press('Escape');
   assert.deepEqual(await sent('setSetting'), [
-    { type: 'setSetting', key: 'model', value: 'sonnet' },
-    { type: 'setSetting', key: 'effort', value: 'high' },
     { type: 'setSetting', key: 'runAgentIn', value: 'terminal' },
     { type: 'setSetting', key: 'planModel', value: 'fable' },
     { type: 'setSetting', key: 'bestModel', value: '' },
     { type: 'setSetting', key: 'fastModel', value: 'sonnet' },
+    { type: 'setSetting', key: 'model', value: 'sonnet' },
+    { type: 'setSetting', key: 'effort', value: 'high' },
   ]);
-  await panel.getByRole('button', { name: 'Open in VS Code settings' }).click();
-  assert.equal((await sent('openSettings')).length, 1);
   const items = (await sent('setItems')).at(-1).items;
   assert.deepEqual(items.map((i) => i.type).sort(), ['addEdge', 'note', 'removeNode']);
 });
 
-test('the model and the effort that are set show on the Agent button, in its panel and on a running task', async () => {
+test('the model and the effort that are set show under the request, in their lists and on a running task', async () => {
   const set = (settings) => ({ ...base, drift: {}, unmapped: [], settings: { ...base.settings, ...settings } });
   // One model for every task, and more effort than usual.
   await open(set({ model: 'opus', effort: 'xhigh' }));
   await page.waitForSelector('.vc-node');
-  await page.getByRole('button', { name: 'Agent: Claude Code · Opus · extra high' }).click();
-  const panel = page.getByRole('dialog', { name: 'Agent settings' });
-  assert.equal(await panel.getByLabel('Model', { exact: true }).inputValue(), 'opus');
-  assert.equal(await panel.getByLabel('Effort').inputValue(), 'xhigh');
-  assert.equal(await panel.getByRole('button', { name: 'Change' }).count(), 0, 'with one model for everything there is nothing to match');
-  assert.match(await panel.innerText(), /More effort thinks longer: slower, and it uses more of your plan\./);
-  assert.equal(await panel.getByText('A terminal that is already open').count(), 0);
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: Opus');
+  assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Extra high');
+  await pick('model').click();
+  assert.deepEqual(await ticked(listOf('model')), ['Opus strong']);
+  await page.keyboard.press('Escape');
+  await pick('effort').click();
+  const efforts = listOf('effort');
+  assert.deepEqual(await ticked(efforts), ['Extra high']);
+  assert.equal(await efforts.getByText('A terminal that is already open').count(), 0);
   await page.waitForTimeout(200);
-  await shot('9b-agent-settings-chosen');
-  // A terminal that is open was started with the effort set then, and the panel says so.
+  await shot('9c-picked');
+  // A terminal that is open was started with the effort set then, and the list says so.
   await page.evaluate(() => window.__push({ agentRunning: true }));
-  await panel.getByText('A terminal that is already open keeps the effort it started with.').waitFor();
+  await efforts.getByText('A terminal that is already open keeps the effort it started with.').waitFor();
   // A task that runs says which model it is on and, when one was set, at what effort.
   await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Update the map', model: 'opus', effort: 'xhigh', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
   await page.locator('#activity').getByText('Claude Code (opus, extra high effort) is working').waitFor();
-  assert.equal(await panel.getByText('A terminal that is already open').count(), 0, 'a task in the background is not a terminal');
+  assert.equal(await efforts.getByText('A terminal that is already open').count(), 0, 'a task in the background is not a terminal');
+  await page.keyboard.press('Escape');
+  // With one model for everything there is nothing to match to kinds of task.
+  await pick('model').click();
+  await listOf('model').getByRole('menuitem', { name: 'More settings…' }).click();
+  const one = page.getByRole('dialog', { name: 'More settings' });
+  await one.getByLabel('Coding agent').waitFor();
+  assert.equal(await one.getByRole('button', { name: 'Change' }).count(), 0);
+  assert.equal(await one.getByText('While the model is Automatic').count(), 0);
+  // Escape closes the card.
+  await page.keyboard.press('Escape');
+  assert.equal(await one.count(), 0);
   await page.close();
 
   // Automatic, with a planning model of its own and a model the list does not offer, typed into the VS Code settings.
   await open(set({ planModel: 'fable', bestModel: 'claude-opus-5-5', effort: 'low' }));
   await page.waitForSelector('.vc-node');
-  await page.getByRole('button', { name: 'Agent: Claude Code · auto · low' }).click();
-  const auto = page.getByRole('dialog', { name: 'Agent settings' });
+  assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Low');
+  await pick('model').click();
+  assert.equal(await listOf('model').locator('.note').innerText(), 'Fable plans; claude-opus-5-5 draws the map and builds what is hard; Sonnet does the rest.');
+  await listOf('model').getByRole('menuitem', { name: 'More settings…' }).click();
+  const auto = page.getByRole('dialog', { name: 'More settings' });
   assert.match(await auto.innerText(), /Fable plans; claude-opus-5-5 draws the map and builds what is hard; Sonnet does the rest\./);
   await auto.getByRole('button', { name: 'Change' }).click();
   assert.equal(await auto.getByLabel('Hard tasks and drawing the map').inputValue(), 'claude-opus-5-5');
@@ -283,26 +377,94 @@ test('the model and the effort that are set show on the Agent button, in its pan
   // Left as Claude Code itself is set (a choice saved by an earlier version can mean this).
   await open(set({ model: 'default' }));
   await page.waitForSelector('.vc-node');
-  await page.getByRole('button', { name: 'Agent: Claude Code · default' }).click();
-  const own = page.getByRole('dialog', { name: 'Agent settings' });
-  assert.equal(await own.getByLabel('Model', { exact: true }).locator('option:checked').innerText(), 'As Claude Code is set');
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: As Claude Code is set');
+  await pick('model').click();
+  assert.deepEqual(await ticked(listOf('model')), ['As Claude Code is set']);
   await page.close();
 
-  // The panel fits beside code: at 700 wide every list is inside the window.
+  // A full model name, typed into the VS Code settings, is shown as what is set and stays on the list.
+  await open(set({ model: 'claude-opus-5-5' }));
+  await page.waitForSelector('.vc-node');
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: claude-opus-5-5');
+  await pick('model').click();
+  assert.deepEqual(await ticked(listOf('model')), ['claude-opus-5-5']);
+  assert.equal((await choices(listOf('model'))).length, 7);
+  await page.close();
+
+  // Beside code, at 700 wide: the bar, its lists and the card of settings are all inside the window.
   await open(set({}));
   await page.setViewportSize({ width: 700, height: 760 });
   await page.waitForSelector('.vc-node');
-  await page.getByRole('button', { name: 'Agent: Claude Code · auto' }).click();
-  const narrow = page.getByRole('dialog', { name: 'Agent settings' });
+  const inside = async (what, name) => {
+    const b = await what.boundingBox();
+    assert.ok(b.x >= 0 && b.x + b.width <= 700 && b.y >= 0, `${name} is inside the window (${Math.round(b.x)} to ${Math.round(b.x + b.width)})`);
+    return b;
+  };
+  await inside(page.locator('#ask'), 'the bar');
+  for (const which of ['model', 'effort']) {
+    await pick(which).click();
+    await inside(listOf(which), `the ${which} list`);
+    await page.keyboard.press('Escape');
+  }
+  await pick('model').click();
+  await page.waitForTimeout(200);
+  await shot('9d-narrow');
+  await listOf('model').getByRole('menuitem', { name: 'More settings…' }).click();
+  const narrow = page.getByRole('dialog', { name: 'More settings' });
   await narrow.getByRole('button', { name: 'Change' }).click();
-  const box = await narrow.boundingBox();
-  assert.ok(box.x >= 0 && box.x + box.width <= 700, `the panel is inside the window (${Math.round(box.x)} to ${Math.round(box.x + box.width)})`);
+  const box = await inside(narrow, 'the card');
   for (const select of await narrow.locator('select').all()) {
     const b = await select.boundingBox();
-    assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width + 0.5, 'each list is inside the panel');
+    assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width + 0.5, 'each list is inside the card');
   }
   await page.waitForTimeout(200);
-  await shot('9c-agent-settings-narrow');
+  await shot('9e-more-settings-narrow');
+  await page.close();
+
+  // Much narrower still, as a slim column beside code: the words "Model" and "Effort" go, the choices stay.
+  await open(set({ model: 'sonnet', effort: 'high' }));
+  await page.setViewportSize({ width: 420, height: 700 });
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(300);
+  const slim = await page.locator('#ask').boundingBox();
+  assert.ok(slim.x >= 0 && slim.x + slim.width <= 420, 'the bar is inside the window');
+  assert.equal((await pick('model').innerText()).replace(/\s+/g, ' ').trim(), 'Sonnet');
+  assert.equal((await pick('effort').innerText()).replace(/\s+/g, ' ').trim(), 'High');
+  const send = await page.locator('#ask button.send').boundingBox();
+  assert.ok(send.x + send.width <= slim.x + slim.width, 'the button that sends is inside the bar');
+  await shot('9f-slim');
+  await page.close();
+
+  // The tightest it gets: a chat with a long name, and a model whose full name was typed into the VS Code settings.
+  // The name of the chat gives way first, then the model's; the effort stays whole and nothing leaves the bar.
+  await open(set({ model: 'us.anthropic.claude-sonnet-5-5-v1:0', effort: 'max' }));
+  await page.setViewportSize({ width: 500, height: 700 });
+  await page.waitForSelector('.vc-node');
+  await chats([{ id: 1, chat: 1, at: Date.now() - 3600e3, title: 'x', words: 'Keep a record of every decision the door makes, and tell me how to try it', model: 'opus', reply: 'Done.', error: '', steps: [], denied: [] }], 1);
+  await pick('chats').waitFor();
+  await page.waitForTimeout(300);
+  const tight = await page.locator('#ask').boundingBox();
+  const cut = (el) => el.scrollWidth > el.clientWidth;
+  assert.equal(await pick('effort').locator('b').innerText(), 'Max');
+  assert.equal(await pick('effort').locator('b').evaluate(cut), false, 'the effort is not cut short');
+  assert.equal(await pick('chats').locator('.name').evaluate(cut), true, 'the name of the chat is what gives way');
+  for (const which of ['chats', 'model', 'effort']) {
+    const b = await pick(which).boundingBox();
+    assert.ok(b.x >= tight.x && b.x + b.width <= tight.x + tight.width + 0.5, `the ${which} button is inside the bar`);
+    assert.ok(b.width >= 40, `the ${which} button is wide enough to press`);
+  }
+  const last = await page.locator('#ask button.send').boundingBox();
+  assert.ok(last.x + last.width <= tight.x + tight.width, 'the button that sends is inside the bar');
+  // The bar lights up for typing, not for the lists under it.
+  const edge = () => page.locator('#ask').evaluate((el) => getComputedStyle(el).borderTopColor);
+  const calm = await edge();
+  await pick('effort').click();
+  await listOf('effort').waitFor();
+  assert.equal(await edge(), calm, 'a list that is open does not light the bar up');
+  await page.keyboard.press('Escape');
+  await page.locator('#ask textarea').focus();
+  assert.notEqual(await edge(), calm, 'typing does');
+  await shot('9g-tight');
   await page.close();
 });
 
@@ -366,8 +528,9 @@ test('flags, errors and the empty state', async () => {
 
   // A new project: no code to map, and both agents to choose from.
   await open({ ...none, sourceCount: 0, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', modelChoice: null });
+  // Codex is set to its model by itself: where the model would be picked, one button says who does the work and leads to where that is changed.
+  assert.equal(await page.locator('#empty .pick').count(), 1, 'no model or effort to choose for Codex');
   await page.getByRole('button', { name: 'Agent: Codex' }).click();
-  assert.equal(await page.getByLabel('Model', { exact: true }).count() + (await page.getByLabel('Effort').count()), 0, 'no model or effort to choose for Codex');
   await page.getByLabel('What should the agent build').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Map this project' }).count(), 0);
   await page.getByLabel('Coding agent').selectOption('claude');
@@ -447,7 +610,7 @@ test('agent activity: progress, stop, result and commands it could not run', asy
   await page.evaluate(() => window.__push({ activity: null }));
   await card.waitFor({ state: 'detached' });
   assert.equal(await page.locator('#side').count(), 0);
-  assert.equal(await page.locator('#tools').getByRole('button', { name: 'Chat', exact: true }).count(), 0, 'with nothing said and nothing kept there is no chat to open');
+  assert.equal(await pick('chats').count(), 0, 'with nothing said and nothing kept there is no chat to choose');
 
   // A task that changed code says where, marks those blocks, and can be undone and redone.
   const change = { title: 'Ignore low confidence', files: 2, blocks: ['decide', 'head'], undone: false };
@@ -545,7 +708,8 @@ test('a long answer is read at the side, laid out, while the card over the map s
   // What was asked stands over the answer, as the user's own words; how long it took, quietly under it.
   assert.equal(await panel.locator('.ask').innerText(), 'Keep a record of every decision the door makes, and tell me how to try it');
   assert.match(await panel.locator('.did .when').innerText(), /took 2 min 37 s$/);
-  assert.equal(await page.locator('#tools').getByRole('button', { name: 'Chat', exact: true }).getAttribute('aria-pressed'), 'true');
+  // Under the request, the chat is named after what it began with.
+  assert.equal(await pick('chats').getAttribute('aria-label'), 'Chat: Keep a record of every decision the door makes, and tell me how to try it');
 
   // The answer as the agent meant it to be read.
   const prose = panel.locator('.prose');
@@ -594,13 +758,11 @@ test('a long answer is read at the side, laid out, while the card over the map s
   // (The reader had gone some way down the answer, and had opened its steps.)
   await panel.getByRole('button', { name: 'What it did (5 steps)' }).click();
   await panel.locator('.body').evaluate((el) => (el.scrollTop = 140));
-  const chatButton = page.locator('#tools').getByRole('button', { name: 'Chat', exact: true });
   await block('Decision rules').click();
   await page.locator('#details h2').waitFor();
   assert.equal(await page.locator('#details h2').innerText(), 'Decision rules');
   assert.ok(await panel.isHidden());
   assert.equal(await card.count(), 0, 'the answer stays at the side, behind its tab');
-  assert.equal(await chatButton.getAttribute('aria-pressed'), 'false', 'what is in sight is the block');
   assert.deepEqual(await page.getByRole('tab').allInnerTexts(), ['Chat', 'Decision rules']);
   assert.equal(await page.getByRole('tab', { name: 'Decision rules' }).getAttribute('aria-selected'), 'true');
   assert.equal((await page.locator('#side').boundingBox()).width, 440, 'the side keeps its width from one tab to the other');
@@ -617,13 +779,15 @@ test('a long answer is read at the side, laid out, while the card over the map s
   await block('Decision rules').click();
   await page.locator('#details h2').waitFor();
   assert.ok(await panel.isHidden());
-  // The Chat button in the toolbar brings the chat back too. It does not close what the reader was looking for, nor put the task away.
+  // The list of chats under the request brings the chat back too. It does not put the task away.
   await page.evaluate(() => (window.__sent.length = 0));
-  await chatButton.click();
+  await pick('chats').click();
+  assert.deepEqual(await ticked(listOf('chats')), ['Keep a record of every decision the door makes, and tell me how to try it Today']);
+  await listOf('chats').locator('[aria-checked="true"]').click();
   await panel.waitFor();
   assert.equal(await page.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected'), 'true');
-  assert.equal(await chatButton.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(await sent('dismissActivity'), []);
+  assert.deepEqual(await sent('openChat'), [], 'it is the chat under way already');
   assert.equal(await panel.locator('.body').evaluate((el) => el.scrollTop), 140);
   await panel.getByRole('button', { name: 'Hide the steps' }).click();
   await block('Decision rules').click();
@@ -689,7 +853,7 @@ test('a long answer is read at the side, laid out, while the card over the map s
   await shot('8f-answer-narrow');
 });
 
-test('the chat at the side keeps every request and its answer, carries on, and starts again when asked', async () => {
+test('chats are kept: one is read at the side and carried on, another is picked or a new one started under the request', async () => {
   // Times are counted from noon today, so that the days come out the same whenever this runs.
   const noon = new Date().setHours(12, 0, 0, 0);
   const day = 86_400_000;
@@ -700,11 +864,13 @@ test('the chat at the side keeps every request and its answer, carries on, and s
     { id: 4, chat: 4, at: noon - 3600e3, title: 'Keep a record of every decision', words: 'Keep a record of every decision the door makes', model: 'opus', reply: '## What I changed\n\nI added an **event log**.\n\n' + Array.from({ length: 30 }, (_, i) => `${i + 1}. step ${i + 1} of trying it`).join('\n'), error: '', steps: ['Read main.py', 'Wrote src/log.py'], denied: ['python3 main.py'], tookMs: 157000 },
     { id: 5, chat: 4, at: noon - 1800e3, title: 'Update the map', model: 'sonnet', reply: 'The map is back in step.', error: '', steps: ['Wrote .vibecanvas/graph.json'], denied: [], tookMs: 21000 },
   ];
+  const RECORD = 'Keep a record of every decision the door makes';
   await open(base);
   await page.waitForSelector('.vc-node');
   const card = page.locator('#activity');
   const panel = page.locator('#chat');
-  const toolbar = page.locator('#tools').getByRole('button', { name: 'Chat', exact: true });
+  const button = pick('chats');
+  const list = listOf('chats');
   const said = () => panel.locator('.turn');
   const lines = () => panel.locator('.sep').allInnerTexts();
   /** True when the newest request is where the reader is looking. */
@@ -716,63 +882,112 @@ test('the chat at the side keeps every request and its answer, carries on, and s
       return last.top >= box.top - 1 && last.top < box.bottom;
     });
 
-  // Nothing said yet: nothing to open. A chat kept from an earlier day is one press away, and nothing is laid over the map for it.
-  assert.equal(await toolbar.count(), 0);
-  await page.evaluate((t) => window.__chat(t), turns);
-  await toolbar.waitFor();
-  assert.equal(await toolbar.getAttribute('aria-pressed'), 'false');
+  // Nothing said yet: no chat to choose. Chats kept from earlier days are one press away, under the request, and nothing is laid over the map for them.
+  assert.equal(await button.count(), 0);
+  await chats(turns, 4);
+  await button.waitFor();
+  assert.equal(await button.getAttribute('aria-label'), `Chat: ${RECORD}`, 'the button names the chat the next request goes to');
   assert.equal((await card.count()) + (await page.locator('#side').count()), 0, 'the map is left as it was');
-  await toolbar.click();
+  assert.equal(await page.locator('#tools').getByRole('button', { name: 'Chat', exact: true }).count(), 0, 'the toolbar has no button for it');
+
+  // The list: a new chat first, then every chat that is kept, the one used last on top, each named after what it began with, and its day.
+  await button.click();
+  assert.deepEqual(await choices(list), ['New chat nothing remembered', `${RECORD} Today`, 'Map this project Yesterday']);
+  assert.deepEqual(await ticked(list), [`${RECORD} Today`], 'the chat under way is ticked');
+  const bar = await page.locator('#ask').boundingBox();
+  const over = await list.boundingBox();
+  assert.ok(over.y + over.height <= bar.y && over.x >= bar.x - 0.5 && over.x + over.width <= bar.x + bar.width + 0.5, 'the list is above the bar and inside it from side to side');
+  await page.waitForTimeout(200);
+  await shot('8f-chats-to-choose');
+  // Picking the chat under way shows it at the side.
+  await list.getByRole('menuitemradio', { name: new RegExp('^' + RECORD) }).click();
   await panel.waitFor();
-  assert.equal(await toolbar.getAttribute('aria-pressed'), 'true');
+  assert.equal(await list.count(), 0);
+  assert.deepEqual(await sent('openChat'), [], 'it is the chat under way already');
   assert.match(await panel.getAttribute('class'), /idle/);
   assert.equal(await panel.locator('.head').innerText(), 'Chat with Claude Code\n×');
   assert.equal((await page.locator('#side').boundingBox()).width, 440);
 
-  // Every request with its answer, oldest first; a line says which day, and where a new chat began.
-  assert.equal(await said().count(), 5);
-  const days = await lines();
-  assert.ok(/\d/.test(days[0]) && !/Today|Yesterday|New chat/.test(days[0]), days[0]);
-  assert.deepEqual(days.slice(1), ['Yesterday', 'New chat · Today']);
-  assert.deepEqual(await panel.locator('.ask .words').allInnerTexts(), ['Map this project', 'Keep a diary of every time the door opened,\nso I can look back at it.', 'Build: Keep a diary of the door', 'Keep a record of every decision the door makes', 'Update the map']);
-  assert.deepEqual(await panel.locator('.ask .kind').allInnerTexts(), ['Suggest where it fits'], 'what was to be done with the words, where it was not simply "do this"');
-  assert.deepEqual(await panel.locator('.prose strong').allInnerTexts(), ['six', 'Pet door', 'event log'], 'each answer laid out');
-  assert.equal(await said().nth(2).locator('.problem').innerText(), 'Stopped.');
-  assert.match(await said().nth(2).getAttribute('class'), /failed/);
-  assert.equal(await said().nth(2).locator('.moved').innerText(), 'Carried on in a terminal from here.');
-  assert.match(await said().nth(2).locator('.ask').getAttribute('title'), /^Yesterday, .*· opus · high effort$/);
-  assert.match(await said().nth(3).locator('.denied').innerText(), /could not run 1 command from here[\s\S]*python3 main\.py/);
-  assert.equal(await said().nth(3).locator('.denied p').innerText(), 'It could not run 1 command from here, so this may be unfinished or untested.', 'an earlier answer does not offer what only the last task can do');
-  assert.match(await said().nth(4).locator('.did .when').innerText(), /11[:.]30.* · took 21 s$/);
+  // That chat and no other: its requests with their answers, oldest first, under the day they were made.
+  assert.equal(await said().count(), 2);
+  assert.deepEqual(await lines(), ['Today']);
+  assert.deepEqual(await panel.locator('.ask .words').allInnerTexts(), [RECORD, 'Update the map']);
+  assert.deepEqual(await panel.locator('.prose strong').allInnerTexts(), ['event log'], 'each answer laid out');
+  assert.match(await said().nth(0).locator('.denied').innerText(), /could not run 1 command from here[\s\S]*python3 main\.py/);
+  assert.equal(await said().nth(0).locator('.denied p').innerText(), 'It could not run 1 command from here, so this may be unfinished or untested.', 'an earlier answer does not offer what only the last task can do');
+  assert.match(await said().nth(1).locator('.did .when').innerText(), /11[:.]30.* · took 21 s$/);
   // It opens where the reader left off: at the newest request.
   assert.ok(await newestInSight());
   await page.waitForTimeout(300);
   await shot('8g-chat-at-the-side');
 
   // The steps behind each answer are one press away, each answer's own.
-  await said().nth(4).getByRole('button', { name: 'What it did (1 step)' }).click();
+  await said().nth(1).getByRole('button', { name: 'What it did (1 step)' }).click();
   assert.equal(await panel.locator('.steps').count(), 1);
-  assert.deepEqual(await said().nth(4).locator('.steps li').allInnerTexts(), ['Wrote .vibecanvas/graph.json']);
-  assert.equal(await said().nth(2).locator('.did .link').count(), 0, 'a task that did nothing has no steps to show');
+  assert.deepEqual(await said().nth(1).locator('.steps li').allInnerTexts(), ['Wrote .vibecanvas/graph.json']);
 
   // At the very top: where the chat is kept, and the way to remove it.
   await panel.locator('.body').evaluate((el) => (el.scrollTop = 0));
-  assert.match(await panel.locator('.kept').innerText(), /^Kept on this computer only\.\s+Clear$/);
+  assert.match(await panel.locator('.kept').innerText(), /^Kept on this computer only\.\s+Delete this chat$/);
   await page.waitForTimeout(200);
   await shot('8h-chat-from-the-top');
-  await panel.getByRole('button', { name: 'Clear' }).click();
-  assert.deepEqual(await sent('clearChat'), [{ type: 'clearChat' }], 'the extension asks before it removes anything');
+  await panel.getByRole('button', { name: 'Delete this chat' }).click();
+  assert.deepEqual(await sent('deleteChat'), [{ type: 'deleteChat', chat: 4 }], 'the extension asks before it removes anything');
+
+  // Going back to an earlier chat: picked from the list, it is the one read at the side, and the one the next request goes to.
+  await button.click();
+  await list.getByRole('menuitemradio', { name: /^Map this project/ }).click();
+  assert.deepEqual(await sent('openChat'), [{ type: 'openChat', chat: 1 }]);
+  await chats(turns, 1);
+  await panel.getByText('It fits at the end').waitFor();
+  assert.equal(await button.getAttribute('aria-label'), 'Chat: Map this project');
+  assert.equal(await said().count(), 3);
+  const days = await lines();
+  assert.ok(/\d/.test(days[0]) && !/Today|Yesterday/.test(days[0]), days[0]);
+  assert.deepEqual(days.slice(1), ['Yesterday']);
+  assert.deepEqual(await panel.locator('.ask .words').allInnerTexts(), ['Map this project', 'Keep a diary of every time the door opened,\nso I can look back at it.', 'Build: Keep a diary of the door']);
+  assert.deepEqual(await panel.locator('.ask .kind').allInnerTexts(), ['Suggest where it fits'], 'what was to be done with the words, where it was not simply "do this"');
+  assert.deepEqual(await panel.locator('.prose strong').allInnerTexts(), ['six', 'Pet door']);
+  assert.equal(await said().nth(2).locator('.problem').innerText(), 'Stopped.');
+  assert.match(await said().nth(2).getAttribute('class'), /failed/);
+  assert.equal(await said().nth(2).locator('.moved').innerText(), 'Carried on in a terminal from here.');
+  assert.match(await said().nth(2).locator('.ask').getAttribute('title'), /^Yesterday, .*· opus · high effort$/);
+  assert.equal(await said().nth(2).locator('.did .link').count(), 0, 'a task that did nothing has no steps to show');
+  assert.equal(await panel.locator('.steps').count(), 0, 'another chat opens with nothing unfolded');
+  assert.ok(await newestInSight(), 'and at its newest request');
+  await button.click();
+  assert.deepEqual(await ticked(list), ['Map this project Yesterday']);
+  // Escape closes the list and nothing else: the chat stays open at the side.
+  await page.keyboard.press('Escape');
+  assert.equal(await list.count(), 0);
+  assert.equal(await panel.count(), 1);
+  await page.waitForTimeout(200);
+  await shot('8h2-an-earlier-chat');
+  // And back to today's.
+  await button.click();
+  await list.getByRole('menuitemradio', { name: new RegExp('^' + RECORD) }).click();
+  assert.deepEqual(await sent('openChat'), [{ type: 'openChat', chat: 1 }, { type: 'openChat', chat: 4 }]);
+  await chats(turns, 4);
+  await panel.getByText('The map is back in step.').waitFor();
+  assert.equal(await said().count(), 2);
 
   // A new request joins the chat at the end, in the user's own words, with what the agent is doing under it.
   const next = { title: 'Make the door wait longer before it closes, say five s', words: 'Make the door wait longer before it closes, say five seconds.\nAnd tell me where you changed it.', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a }), next);
   await panel.getByText('Claude Code (sonnet) is working').waitFor();
-  assert.equal(await said().count(), 6, 'what was said before is still there');
+  assert.equal(await said().count(), 3, 'what was said before is still there');
   assert.equal(await said().last().locator('.ask .words').innerText(), next.words);
   assert.deepEqual(await said().last().locator('.steps li').allInnerTexts(), ['Read src/door.py']);
   assert.ok(await newestInSight(), 'the reader is taken to it');
   assert.equal(await card.count(), 0);
   assert.ok(await panel.getByRole('button', { name: 'New chat' }).isDisabled(), 'not in the middle of a task');
+  // While the agent works its chat stays the one under way: no other can be picked, and no new one started.
+  await button.click();
+  assert.ok(await list.getByRole('menuitemradio', { name: /^New chat/ }).isDisabled());
+  assert.ok(await list.getByRole('menuitemradio', { name: /^Map this project/ }).isDisabled());
+  assert.ok(await list.getByRole('menuitemradio', { name: new RegExp('^' + RECORD) }).isEnabled());
+  assert.equal(await list.locator('.note').innerText(), 'The chat can be changed once the agent has finished.');
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
   await shot('8i-chat-new-request');
   // Closing the chat while the agent works leaves the small card, with its progress and its Stop.
@@ -780,9 +995,10 @@ test('the chat at the side keeps every request and its answer, carries on, and s
   await card.getByText('Claude Code (sonnet) is working').waitFor();
   assert.equal(await panel.count(), 0);
   assert.deepEqual(await sent('dismissActivity'), [], 'a running task is not put away');
-  await toolbar.click();
+  await button.click();
+  await list.locator('[aria-checked="true"]').click();
   await panel.waitFor();
-  assert.equal(await said().count(), 6);
+  assert.equal(await said().count(), 3);
 
   // The answer arrives in the same place, and stays one request when the extension has kept it.
   const answer = 'The door now waits **five** seconds.\n\nI changed it in `src/door.py`.';
@@ -792,9 +1008,9 @@ test('the chat at the side keeps every request and its answer, carries on, and s
   assert.match(await panel.getAttribute('class'), /done/);
   await said().last().getByRole('button', { name: 'What it did (2 steps)' }).click();
   const kept = { id: 6, chat: 4, at: next.startedAt, title: next.title, words: next.words, model: 'sonnet', reply: answer, error: '', steps: [...next.steps, 'Wrote src/door.py'], denied: [], tookMs: 14000 };
-  await page.evaluate((t) => window.__chat(t), [...turns, kept]);
+  await chats([...turns, kept], 4);
   await page.waitForTimeout(200);
-  assert.equal(await said().count(), 6, 'the task and its kept record are one and the same request');
+  assert.equal(await said().count(), 3, 'the task and its kept record are one and the same request');
   assert.deepEqual(await said().last().locator('.steps li').allInnerTexts(), kept.steps, 'what the reader had opened stays open');
   // Only the newest answer has the way back: undoing is about the last change.
   assert.equal(await panel.getByText('Changed 1 file in Pet door.').count(), 1);
@@ -803,49 +1019,72 @@ test('the chat at the side keeps every request and its answer, carries on, and s
   await page.waitForTimeout(200);
   await shot('8j-chat-answered');
 
-  // A new chat: asked for with one press, shown as a line across the chat, and what was said stays to be read.
+  // A new chat: asked for with one press. It is empty and says what it is; what was said before waits in the list.
   await page.evaluate(() => (window.__sent.length = 0));
   await panel.getByRole('button', { name: 'New chat' }).click();
   assert.deepEqual(await sent('newChat'), [{ type: 'newChat' }]);
-  await page.evaluate((t) => window.__chat(t, true), [...turns, kept]);
+  // (The extension puts the last task away with the chat it belonged to.)
+  await page.evaluate(() => window.__push({ activity: null }));
+  await chats([...turns, kept], 7);
   await panel.locator('.hint').waitFor();
-  assert.equal(await panel.locator('.hint').innerText(), 'The agent starts again from here. It does not remember what is above.');
-  assert.deepEqual((await lines()).slice(-2), ['New chat · Today', 'New chat']);
+  assert.equal(await panel.locator('.hint').innerText(), 'A new chat. The agent starts it with nothing remembered, and what you ask next begins it.');
+  assert.equal(await said().count(), 0);
+  assert.deepEqual(await lines(), []);
+  assert.equal(await panel.locator('.kept').count(), 0, 'nothing in it to delete');
   assert.ok(await panel.getByRole('button', { name: 'New chat' }).isDisabled(), 'it is new already');
-  assert.equal(await said().count(), 6);
-  assert.ok(await panel.locator('.hint').evaluate((el) => el.getBoundingClientRect().bottom <= el.closest('.body').getBoundingClientRect().bottom + 1), 'the line is brought into sight');
+  assert.equal(await button.getAttribute('aria-label'), 'Chat: New chat');
+  await button.click();
+  assert.deepEqual(await choices(list), ['New chat', `${RECORD} Today`, 'Map this project Yesterday']);
+  assert.deepEqual(await ticked(list), ['New chat']);
   await page.waitForTimeout(200);
   await shot('8k-new-chat');
-  // The first request of the new chat follows that line.
+  await page.keyboard.press('Escape');
+  // The first request of the new chat gives it its name, from the moment it is sent.
   const first = { title: 'Add a sound when the door opens', words: 'Add a sound when the door opens', model: 'opus', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() + 5 };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, lastChange: null }), first);
   await panel.getByText('Starting…').waitFor();
   assert.equal(await panel.locator('.hint').count(), 0);
-  assert.deepEqual((await lines()).slice(-2), ['New chat · Today', 'New chat']);
-  assert.equal(await said().count(), 7);
+  assert.equal(await said().count(), 1);
+  assert.equal(await button.getAttribute('aria-label'), 'Chat: Add a sound when the door opens');
+  await button.click();
+  assert.deepEqual(await choices(list), ['New chat nothing remembered', 'Add a sound when the door opens Today', `${RECORD} Today`, 'Map this project Yesterday']);
+  assert.deepEqual(await ticked(list), ['Add a sound when the door opens Today']);
+  await page.keyboard.press('Escape');
   const firstKept = { id: 7, chat: 7, at: first.startedAt, title: first.title, words: first.words, model: 'opus', reply: 'It chirps now.', error: '', steps: [], denied: [], tookMs: 3000 };
-  await page.evaluate(([a, t]) => { window.__push({ agentRunning: false, activity: { ...a, running: false, reply: 'It chirps now.', tookMs: 3000 } }); window.__chat(t, false); }, [first, [...turns, kept, firstKept]]);
+  await page.evaluate((a) => window.__push({ agentRunning: false, activity: { ...a, running: false, reply: 'It chirps now.', tookMs: 3000 } }), first);
+  await chats([...turns, kept, firstKept], 7);
   await panel.getByText('It chirps now.').waitFor();
-  assert.deepEqual((await lines()).slice(-2), ['New chat · Today', 'New chat']);
+  assert.equal(await said().count(), 1);
   assert.ok(await panel.getByRole('button', { name: 'New chat' }).isEnabled());
+  await button.click();
+  assert.deepEqual(await choices(list), ['New chat nothing remembered', 'Add a sound when the door opens Today', `${RECORD} Today`, 'Map this project Yesterday'], 'the newest chat is on top');
+  await page.keyboard.press('Escape');
 
   // Carried on in a terminal: the card is gone, the chat stays open and says where the conversation went.
-  await page.evaluate((t) => { window.__push({ activity: null }); window.__chat(t, false); }, [...turns, kept, { ...firstKept, moved: true }]);
+  await page.evaluate(() => window.__push({ activity: null }));
+  await chats([...turns, kept, { ...firstKept, moved: true }], 7);
   await said().last().locator('.moved').waitFor();
   assert.equal(await panel.count(), 1, 'the chat is there without a task');
   assert.match(await panel.getAttribute('class'), /idle/);
   assert.equal(await panel.getByRole('button', { name: 'Continue in terminal' }).count(), 0);
 
-  // Whatever was typed or answered comes out as words. Something long that was pasted in is cut to its start.
+  // Whatever was typed or answered comes out as words, in the chat and in the list. Something long that was pasted in is cut to its start.
   const pasted = Array.from({ length: 40 }, (_, i) => `line ${i + 1} of a log that was pasted in`).join('\n');
+  const HOSTILE = '<img src=x onerror="window.__hacked=1"> <script>window.__hacked=2</script>';
   const odd = [
-    { id: 8, chat: 7, at: Date.now() + 10, title: '<img src=x onerror="window.__hacked=1">', kind: '<b>kind</b>', words: '<img src=x onerror="window.__hacked=1"> <script>window.__hacked=2</script>', model: 'opus', reply: 'Fine.', error: '', steps: ['<i>step</i>'], denied: ['<u>rm</u>'], tookMs: 1 },
+    { id: 8, chat: 7, at: Date.now() + 10, title: '<img src=x onerror="window.__hacked=1">', kind: '<b>kind</b>', words: HOSTILE, model: 'opus', reply: 'Fine.', error: '', steps: ['<i>step</i>'], denied: ['<u>rm</u>'], tookMs: 1 },
     { id: 9, chat: 7, at: Date.now() + 20, title: 'line 1 of a log', words: pasted, model: 'opus', reply: 'Read.', error: '', steps: [], denied: [], tookMs: 1 },
+    { id: 10, chat: 10, at: Date.now() + 30, title: '<img src=x onerror="window.__hacked=4">', words: '<img src=x onerror="window.__hacked=4"> as the name of a chat', model: 'opus', reply: 'Named.', error: '', steps: [], denied: [], tookMs: 1 },
   ];
-  await page.evaluate((t) => window.__chat(t, false), [...turns, kept, firstKept, ...odd]);
+  await chats([...turns, kept, firstKept, ...odd], 7);
   await panel.getByText('Read.').waitFor();
   assert.equal(await panel.locator('img, script, b, i, u').count(), 0);
-  assert.equal(await said().nth(7).locator('.ask').innerText(), '<b>kind</b>\n<img src=x onerror="window.__hacked=1"> <script>window.__hacked=2</script>');
+  assert.equal(await said().nth(1).locator('.ask').innerText(), '<b>kind</b>\n' + HOSTILE);
+  await button.click();
+  assert.equal(await list.locator('img, script').count(), 0);
+  assert.equal((await choices(list))[1], '<img src=x onerror="window.__hacked=4"> as the name of a chat Today');
+  assert.ok(await list.evaluate((el) => el.scrollWidth <= el.clientWidth), 'a long name is cut, the list is not made wider');
+  await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => window.__hacked), undefined);
   const long = said().last().locator('.ask');
   assert.match(await long.getAttribute('class'), /cut/);
@@ -857,22 +1096,37 @@ test('the chat at the side keeps every request and its answer, carries on, and s
   assert.match(await long.getAttribute('class'), /cut/);
   assert.ok(await panel.locator('.body').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing in the chat is wider than the panel');
 
-  // Closed with nothing going on, the map has its whole width again and the chat waits behind its button.
+  // Closed with nothing going on, the map has its whole width again and the chat waits in the list under the request.
   await page.evaluate(() => (window.__sent.length = 0));
-  await toolbar.click();
+  await panel.getByRole('button', { name: 'Close the chat' }).click();
   await panel.waitFor({ state: 'detached' });
   assert.equal(await page.locator('#side').count(), 0);
   assert.deepEqual(await sent('dismissActivity'), [], 'there was no task to put away');
-  assert.equal(await toolbar.getAttribute('aria-pressed'), 'false');
+  await button.waitFor();
 
-  // Cleared: with nothing kept, the button goes too.
-  await page.evaluate(() => window.__chat([], false));
-  await toolbar.waitFor({ state: 'detached' });
+  // Many chats: the list scrolls inside the room there is above the bar, and never leaves the map.
+  const many = Array.from({ length: 40 }, (_, i) => ({ id: 20 + i, chat: 20 + i, at: noon - i * 60000, title: `Chat number ${i + 1}`, model: 'opus', reply: 'Yes.', error: '', steps: [], denied: [] }));
+  await chats(many, 59);
+  await button.click();
+  assert.equal((await choices(list)).length, 41);
+  const tall = await list.boundingBox();
+  const stage = await page.locator('#stage').boundingBox();
+  assert.ok(tall.y >= stage.y && tall.y + tall.height <= (await page.locator('#ask').boundingBox()).y, `the list stays between the top of the map and the bar (${Math.round(tall.y)} to ${Math.round(tall.y + tall.height)})`);
+  assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight), 'and scrolls');
+  await page.waitForTimeout(200);
+  await shot('8l-many-chats');
+  await page.keyboard.press('Escape');
+
+  // Every chat deleted: with nothing kept, the button goes too.
+  await chats([], 60);
+  await button.waitFor({ state: 'detached' });
 
   // A record that has lost its times, as a file changed by hand might, still shows each request once, and no day is made up for it.
   const bare = (id, title, reply) => ({ id, chat: 1, at: 0, title, model: '', reply, error: '', steps: [], denied: [] });
-  await page.evaluate((t) => window.__chat(t, false), [bare(1, 'First', 'One.'), bare(2, 'Second', 'Two.')]);
-  await toolbar.click();
+  await chats([bare(1, 'First', 'One.'), bare(2, 'Second', 'Two.')], 1);
+  await button.click();
+  assert.deepEqual(await choices(list), ['New chat nothing remembered', 'First']);
+  await list.getByRole('menuitemradio', { name: 'First' }).click();
   await panel.waitFor();
   assert.deepEqual(await panel.locator('.ask .words').allInnerTexts(), ['First', 'Second']);
   assert.deepEqual(await panel.locator('.prose').allInnerTexts(), ['One.', 'Two.']);

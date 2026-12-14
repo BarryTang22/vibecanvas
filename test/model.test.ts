@@ -1736,14 +1736,6 @@ test('the model and the effort are picked from short lists, and what is set is s
   assert.equal(M.modelLabel('Haiku'), 'Haiku');
   assert.equal(M.modelLabel('claude-opus-5-5'), 'claude-opus-5-5', 'a full name is shown as it was typed');
 
-  // On the Agent button.
-  assert.equal(M.agentChoice({ model: 'auto', effort: 'auto' }), 'auto');
-  assert.equal(M.agentChoice({ model: 'opus', effort: 'auto' }), 'Opus');
-  assert.equal(M.agentChoice({ model: 'auto', effort: 'high' }), 'auto · high');
-  assert.equal(M.agentChoice({ model: 'sonnet', effort: 'xhigh' }), 'Sonnet · extra high');
-  assert.equal(M.agentChoice({ model: 'default', effort: 'max' }), 'default · max');
-  assert.equal(M.agentChoice({ model: 'claude-opus-5-5', effort: 'low' }), 'claude-opus-5-5 · low');
-
   // Which model does what while tasks are matched to models, in one sentence.
   const plan = (bestModel: string, planModel: string, balancedModel: string) => M.modelPlan({ bestModel, planModel, balancedModel });
   assert.equal(plan('opus', '', 'sonnet'), 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.');
@@ -1922,12 +1914,25 @@ test('the chat keeps every request and its answer, numbered, and lets the oldest
   assert.equal(big.words!.length, 8_000);
   assert.deepEqual([big.steps.length, big.steps[0], big.steps[39]], [40, 'step 60', 'step 99']);
 
-  for (let i = 0; i < 50; i++) C.addTurn(kept, done('More ' + i));
+  for (let i = 0; i < C.KEPT_TURNS + 10; i++) C.addTurn(kept, done('More ' + i));
   assert.equal(kept.turns.length, C.KEPT_TURNS);
-  assert.deepEqual([kept.turns[0].id, kept.turns[C.KEPT_TURNS - 1].id, kept.next], [14, 53, 54], 'the numbers go on; the oldest requests are let go');
+  assert.deepEqual([kept.turns[0].id, kept.turns[C.KEPT_TURNS - 1].id, kept.next], [14, C.KEPT_TURNS + 13, C.KEPT_TURNS + 14], 'the numbers go on; the oldest requests are let go');
+
+  // Nor more than is worth writing to the file on every change: many endless answers push the oldest out sooner.
+  const heavy = C.emptyKept();
+  for (let i = 0; i < 80; i++) C.addTurn(heavy, done('Long ' + i, { reply: 'x'.repeat(60_000) }));
+  const size = heavy.turns.reduce((n, t) => n + t.reply.length, 0);
+  assert.ok(size <= C.KEPT_CHARS && size > C.KEPT_CHARS - 70_000, `as much as is allowed and no more: ${size}`);
+  assert.deepEqual([heavy.turns[0].title, heavy.turns[heavy.turns.length - 1].title], ['Long 31', 'Long 79']);
+  // The newest request is kept, whatever it weighs.
+  const one = C.emptyKept();
+  C.addTurn(one, done('Small'));
+  const huge = { ...done('Huge'), steps: Array.from({ length: 40 }, () => 's'.repeat(300)), denied: Array.from({ length: 40 }, () => 'd'.repeat(300)), reply: 'r'.repeat(60_000), words: 'w'.repeat(8_000) };
+  for (let i = 0; i < 40; i++) C.addTurn(one, huge);
+  assert.ok(one.turns.length >= 1 && one.turns[one.turns.length - 1].id === 41);
 });
 
-test('a new chat starts with nothing remembered, and what was said before it stays to be read', () => {
+test('a new chat starts with nothing remembered, and the one before it stays, to be read and to be carried on', () => {
   const kept = C.emptyKept();
   assert.equal(C.newChat(kept), false, 'nothing to start again from');
   C.addTurn(kept, done('One'));
@@ -1937,10 +1942,10 @@ test('a new chat starts with nothing remembered, and what was said before it sta
   assert.deepEqual(C.missed(kept, 1).map((t) => t.title), ['Two']);
 
   assert.equal(C.newChat(kept), true);
-  assert.equal(kept.held.size, 0, "the agent's own conversations are let go");
+  assert.equal(kept.held.size, 0, 'the new chat has no conversation with the agent yet');
   assert.equal(C.isNew(kept), true);
   assert.equal(kept.turns.length, 2, 'what was said is still there');
-  assert.deepEqual(C.missed(kept, 0), [], 'and none of it is told to the agent again');
+  assert.deepEqual(C.missed(kept, 0), [], 'and none of it is told to the agent in the new chat');
   assert.equal(C.newChat(kept), false, 'asked twice, it is still one new chat');
 
   const third = C.addTurn(kept, done('Three'));
@@ -1950,6 +1955,93 @@ test('a new chat starts with nothing remembered, and what was said before it sta
   C.addTurn(kept, done('Five'));
   assert.deepEqual(C.missed(kept, 0).map((t) => t.title), ['Three', 'Five'], 'only this chat, and not a task that stood by itself');
   assert.deepEqual(C.missed(kept, 3).map((t) => t.title), ['Five']);
+
+  // Going back to the first chat: the conversations the agent had in it are the ones carried on, and the other chat's wait their turn.
+  kept.held.set('opus', { id: 'conv-c', seen: 5 });
+  assert.equal(C.openChat(kept, 1), true);
+  assert.deepEqual([kept.chat, C.isNew(kept)], [1, false]);
+  assert.deepEqual([...kept.held], [['opus', { id: 'conv-a', seen: 2 }], ['sonnet', { id: 'conv-b', seen: 1 }]]);
+  assert.deepEqual(C.missed(kept, 1).map((t) => t.title), ['Two'], 'what a model missed is counted in this chat only');
+  const sixth = C.addTurn(kept, done('Six'));
+  assert.deepEqual([sixth.id, sixth.chat], [6, 1], 'what is asked now belongs to the chat that was picked');
+  assert.deepEqual(C.missed(kept, 2).map((t) => t.title), ['Six']);
+  assert.equal(C.openChat(kept, 1), false, 'it is under way already');
+  assert.equal(C.openChat(kept, 99), false, 'nothing is kept of such a chat');
+  assert.equal(C.openChat(kept, 3), true);
+  assert.deepEqual([...kept.held], [['opus', { id: 'conv-c', seen: 5 }]]);
+  assert.deepEqual([...kept.shelved.keys()], [1]);
+  assert.deepEqual(C.missed(kept, 5), [], 'nothing was said in this chat meanwhile');
+
+  // A new chat that is left before anything was asked in it leaves nothing behind.
+  assert.equal(C.newChat(kept), true);
+  assert.deepEqual([kept.chat, C.isNew(kept)], [7, true]);
+  assert.equal(C.openChat(kept, 1), true);
+  assert.deepEqual([...kept.shelved.keys()], [3]);
+  assert.equal(kept.held.get('sonnet')?.id, 'conv-b');
+  // A chat the agent holds no conversation of is carried on by telling it what was said: everything in it is "missed".
+  C.newChat(kept);
+  C.addTurn(kept, done('Seven'));
+  C.newChat(kept);
+  assert.equal(C.openChat(kept, 7), true);
+  assert.equal(kept.held.size, 0);
+  assert.deepEqual(C.missed(kept, 0).map((t) => t.title), ['Seven']);
+});
+
+test('every chat can be found again: named after what it began with, the one used last first', () => {
+  const kept = C.emptyKept();
+  assert.deepEqual(C.chatsOf(kept), []);
+  C.addTurn(kept, done('Inside the model', { apart: true, at: 100 }));
+  assert.deepEqual(C.chatsOf(kept), [{ id: 1, title: 'Inside the model', at: 100, count: 1 }], 'a task that stood by itself names the chat until something is asked in it');
+  C.addTurn(kept, done('Suggest where it fits: Keep a diary', { kind: 'Suggest where it fits', words: '  Keep a diary of the door  \nso I can look back at it', at: 200 }));
+  C.addTurn(kept, done('Update the map', { at: 300 }));
+  C.newChat(kept);
+  assert.equal(C.chatsOf(kept).length, 1, 'a chat nothing was asked in is not listed');
+  C.addTurn(kept, done('x'.repeat(200), { at: 400 }));
+  assert.deepEqual(C.chatsOf(kept), [
+    { id: 4, title: 'x'.repeat(79) + '…', at: 400, count: 1 },
+    { id: 1, title: 'Keep a diary of the door', at: 300, count: 3 },
+  ]);
+  // Carried on, the older chat is the one used last.
+  C.openChat(kept, 1);
+  C.addTurn(kept, done('More', { at: 0 }));
+  assert.deepEqual(C.chatsOf(kept).map((c) => [c.id, c.at, c.count]), [[1, 300, 4], [4, 400, 1]], 'a request that lost its time does not take the day away');
+});
+
+test('a chat that is deleted is gone whole: what was said in it, and what the agent remembers of it', () => {
+  const kept = C.emptyKept();
+  C.addTurn(kept, done('One'));
+  kept.held.set('opus', { id: 'conv-a', seen: 1 });
+  C.newChat(kept);
+  C.addTurn(kept, done('Two'));
+  C.addTurn(kept, done('Three'));
+  kept.held.set('opus', { id: 'conv-b', seen: 3 });
+  assert.deepEqual([...kept.shelved.keys()], [1]);
+
+  // Another chat than the one under way: that one is left as it is.
+  assert.equal(C.dropChat(kept, 1), true);
+  assert.deepEqual(kept.turns.map((t) => t.title), ['Two', 'Three']);
+  assert.equal(kept.shelved.size, 0);
+  assert.deepEqual([kept.chat, kept.held.get('opus')?.id, C.isNew(kept)], [2, 'conv-b', false]);
+  assert.equal(C.dropChat(kept, 1), false, 'nothing is left of it');
+  assert.equal(C.dropChat(kept, 99), false);
+  assert.deepEqual([C.hasChat(kept, 1), C.hasChat(kept, 2), C.hasChat(kept, 99)], [false, true, false]);
+
+  // The chat under way: a new one takes its place.
+  assert.equal(C.dropChat(kept, 2), true);
+  assert.deepEqual([kept.turns.length, kept.held.size, kept.chat, kept.next, C.isNew(kept)], [0, 0, 4, 4, true]);
+  assert.deepEqual(C.chatsOf(kept), []);
+  assert.equal(C.dropChat(kept, 4), false, 'a new chat has nothing to delete');
+  const again = C.addTurn(kept, done('Four'));
+  assert.deepEqual([again.id, again.chat], [4, 4], 'the numbers go on: nothing new is ever taken for something that was deleted');
+
+  // When the oldest requests are let go, a chat that is gone whole takes its conversations with it.
+  const full = C.emptyKept();
+  C.addTurn(full, done('Old'));
+  full.held.set('opus', { id: 'conv-old', seen: 1 });
+  C.newChat(full);
+  assert.equal(full.shelved.has(1), true);
+  for (let i = 0; i < C.KEPT_TURNS; i++) C.addTurn(full, done('New ' + i));
+  assert.deepEqual([full.turns[0].title, full.shelved.size], ['New 0', 0]);
 });
 
 test('a model is told what it missed of the chat: what was asked and what was answered, in short', () => {
@@ -2004,10 +2096,18 @@ test('the chat is read back from its file, and a damaged file costs the chat and
   kept.turns[1].moved = true;
   kept.held.set('opus', { id: '0c7f9a1e-1111-4222-8333-444455556666', seen: 2 });
   kept.held.set('', { id: 'conv-1', seen: 1 });
-  const back = C.readKept(JSON.parse(JSON.stringify(C.keptToSave(kept))));
+  // The first chat's conversations wait for it to be picked again.
+  kept.shelved.set(1, new Map([['sonnet', { id: 'conv-old', seen: 1 }], ['opus', { id: 'conv-older', seen: 1 }]]));
+  const saved = JSON.parse(JSON.stringify(C.keptToSave(kept)));
+  const back = C.readKept(saved);
   assert.deepEqual(back.turns, kept.turns);
   assert.deepEqual([...back.held], [...kept.held]);
+  assert.deepEqual([...back.shelved].map(([chat, held]) => [chat, [...held]]), [[1, [['sonnet', { id: 'conv-old', seen: 1 }], ['opus', { id: 'conv-older', seen: 1 }]]]]);
   assert.deepEqual([back.next, back.chat], [kept.next, kept.chat]);
+  assert.deepEqual(C.keptToSave(back), C.keptToSave(kept), 'read and written again, it is the same file');
+  // A file written before chats could be picked again has no such conversations, and reads as it always did.
+  const { shelved: _, ...older } = saved;
+  assert.deepEqual([C.readKept(older).shelved.size, C.readKept(older).turns.length, C.readKept(older).held.size], [0, 2, 2]);
 
   for (const bad of [null, 'text', 7, [], {}, { turns: 'no' }, { turns: [null, 3, { id: 'x' }, { id: 1 }] }]) {
     assert.deepEqual(C.readKept(bad), C.emptyKept(), JSON.stringify(bad));
@@ -2029,6 +2129,16 @@ test('the chat is read back from its file, and a damaged file costs the chat and
       fable: 'conv-3',
       constructor: { id: 'conv-4', seen: 1 },
     },
+    shelved: {
+      5: { opus: { id: 'conv-5', seen: 900 }, sonnet: { id: '--resume', seen: 1 } },
+      1: { 'bad model': { id: 'conv-6', seen: 1 } },
+      3: { opus: { id: 'conv-7', seen: 1 } },
+      7: { opus: { id: 'conv-8', seen: 1 } },
+      x: { opus: { id: 'conv-9', seen: 1 } },
+      '05': { opus: { id: 'conv-10', seen: 1 } },
+      '-5': { opus: { id: 'conv-11', seen: 1 } },
+      6: 'conv-12',
+    },
   });
   assert.deepEqual(odd.turns[0], { id: 5, chat: 5, at: 0, title: 'Kept', model: '', reply: '', error: '', steps: ['a', 'b'], denied: [] });
   assert.deepEqual(odd.turns.map((t) => t.id), [5, 6]);
@@ -2036,6 +2146,9 @@ test('the chat is read back from its file, and a damaged file costs the chat and
   assert.deepEqual([odd.next, odd.chat], [7, 7], 'the numbers never go back');
   // A conversation's name goes to Claude Code as a command-line argument: only a name that looks like one is kept.
   assert.deepEqual([...odd.held], [['opus', { id: 'conv-1', seen: 6 }], ['constructor', { id: 'conv-4', seen: 1 }]]);
+  // Of the other chats' conversations only those are kept that belong to a chat there still is something of, and not to the one under way.
+  assert.deepEqual([...odd.shelved].map(([chat, held]) => [chat, [...held]]), [[5, [['opus', { id: 'conv-5', seen: 6 }]]]]);
+  assert.deepEqual(C.readKept({ turns: [{ id: 1, title: 'One' }], shelved: [{ opus: { id: 'conv-1', seen: 1 } }] }).shelved.size, 0, 'a list is not a record of chats');
   assert.equal(C.emptyKept().held.get('constructor'), undefined, 'a model may have any name without finding something that was never kept');
 });
 

@@ -27,6 +27,11 @@ the map and keeps it up to date as it works. You read it, and steer.
 
 ![Play: the current block is lit up and a caption says what it does](docs/pictures/play.png)
 
+**You ask** in one bar under the map. Under your words, three short lists pick the chat the
+request goes to, the model that does the work and how hard it thinks:
+
+![The bar under the map with a request typed in it and the list of chats open: a new chat, and three earlier ones to go back to](docs/pictures/ask.png)
+
 **A real example** follows one case through your own code, and shows what came out of each block:
 
 ![A real example: the photo travels along the line into the next block, and the card shows what that block made of it](docs/pictures/example.png)
@@ -105,11 +110,12 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   picks a typical case, with nothing for you to type, and the example plays when it is ready,
   usually within a minute. From then on the tab reads **A real example** and plays the one you have.
 - **To change the design:** select a block and write what should change, use **Add block**, or drag
-  from the dot on a block's right edge to another block. Then click **Send to Claude Code**.
+  from the dot on a block's right edge to another block. Then press send in the bar under the map.
   Blocks you add by hand are a sketch: **Plan it** turns them into a plan before anything is built.
 - **When the map falls behind the code:** click **Update map**.
-- **To read what the agent answered, today or last week:** click **Chat**. Everything you asked
-  and everything it answered is there, and the agent carries the conversation on from it.
+- **To read what the agent answered, today or last week:** open the list of chats under the box
+  you type in, and pick one. It opens at the side, and the agent carries it on from there.
+- **To choose who does the work:** the lists **Model** and **Effort**, under the same box.
 
 **Try the example map** shows a sample system if you want to look around first.
 
@@ -157,18 +163,22 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
+- **One bar for a request.** Under the box you type in stand the three things that go with a
+  request: the chat it belongs to, the **Model** that does the work, and the **Effort** it puts
+  in. Each is a short list to pick from.
 - **The chat at the side.** The card over the map shows the first lines of what the agent
-  answered, and stays small. Press them, or **Chat** in the toolbar, and the chat opens at the
-  side of the map: everything you asked and everything the agent answered, oldest first, each
-  answer laid out to be read, with its headings, lists and tables, and one press from every step
-  the agent took. The map makes room beside it. Pick a block and two tabs go between the block
-  and the chat, which keeps its place while you look at the block.
-- **It remembers.** The chat is kept for each project from one day to the next, and the agent
-  carries the conversation on, so "do the same for the other block" means what you think it
-  means, also after VS Code was closed. **New chat**, at the foot of the chat, starts again with
-  nothing remembered, for when you move on to something else; what was said stays above the line
-  to be read. **Clear**, at the very top, removes it all. The chat is kept on your computer only,
-  outside the project folder.
+  answered, and stays small. Press them and the chat opens at the side of the map: everything
+  you asked in it and everything the agent answered, oldest first, each answer laid out to be
+  read, with its headings, lists and tables, and one press from every step the agent took. The
+  map makes room beside it. Pick a block and two tabs go between the block and the chat, which
+  keeps its place while you look at the block.
+- **It remembers.** Chats are kept for each project from one day to the next, and the agent
+  carries a chat on, so "do the same for the other block" means what you think it means, also
+  after VS Code was closed. The button at the left under the box names the chat your next request
+  goes to and opens the list of them. **New chat** starts one with nothing remembered, for when
+  you move on to something else. Any earlier chat can be picked again, to be read and carried on
+  where it stopped. **Delete this chat**, at the very top of a chat, removes it. Chats are kept on
+  your computer only, outside the project folder.
 - **Undo.** Before the agent changes code, the canvas saves a restore point. When the task is done
   it says how many files changed and in which blocks, marks those blocks on the map, and offers
   **Undo** (then **Redo**) on the result card and in the toolbar.
@@ -291,8 +301,10 @@ asks whether you trust the folder; answer there.
 
 ### Which model does the work
 
-With Claude Code, the **Agent** button on the canvas has two lists, **Model** and **Effort**.
-Nothing is typed.
+With Claude Code, two lists stand under the box you type a request in: **Model** and **Effort**.
+Nothing is typed, and what you pick holds for every task the canvas starts from then on.
+
+![The Model list open under a request: Automatic, Fable, Opus, Sonnet, Haiku and As Claude Code is set, with More settings at its foot](docs/pictures/model.png)
 
 **Model** starts on **Automatic**, which gives each task a fitting model:
 
@@ -303,9 +315,10 @@ Nothing is typed.
 | Plan it, Plan it first, a suggestion for Add block | Opus, unless you pick another model for plans |
 | Build, or requests sent from the canvas | Haiku reads the task and answers "simple" or "complex"; simple goes to Sonnet, complex to Opus |
 
-One sentence under the list says which model does what, and **Change** beside it opens a list for
-each of those four lines. Planning decides what gets built, so plans can be given a stronger model
-of their own, for example Fable; building, mapping and checking stay as they were.
+On Automatic, one sentence at the foot of the list says which model does what. **More settings…**
+under it opens a card where **Change** opens a list for each of those four lines. Planning decides
+what gets built, so plans can be given a stronger model of their own, for example Fable; building,
+mapping and checking stay as they were.
 
 Pick **Fable**, **Opus**, **Sonnet** or **Haiku** instead and that one model does every task, with
 no task sized up first. **As Claude Code is set** leaves the model to your own Claude Code setting.
@@ -319,8 +332,8 @@ is not changed.
 A real example is something you wait for, and the map already tells the agent where each block's
 code is, so on Automatic it goes to the quicker model.
 
-Each model keeps its own conversation with Claude Code, and later tasks for that model carry it
-on, also after VS Code was closed and opened again. A task for one model is first told, in a few
+In each chat, each model keeps its own conversation with Claude Code, and later tasks for that
+model in that chat carry it on, also after VS Code was closed and opened again. A task for one model is first told, in a few
 lines, what you asked the others since it last took part and what they answered, so a request
 can refer to what went before whichever model did it. If Claude Code no longer has a conversation
 (it keeps them for some weeks), the task starts a new one and is told the latest of the chat the
@@ -333,14 +346,16 @@ background takes what is set at that moment, also when it carries on an earlier 
 terminal that is already open keeps the effort it started with. Codex always uses its own default
 model.
 
-### Agent settings
+### More settings
 
-The **Agent** button in the canvas toolbar opens one panel for every choice: which agent to use,
-its model and effort, whether Claude Code works in the background or a terminal, and whether it
-may try what it builds. Every choice is a list, and the button itself shows the model and effort
-that are set. Changes are saved as your VS Code user settings, so they are your defaults in every
-project. The same settings are under **Settings → VibeCanvas**, along with the location of each
-agent's program if it is not found automatically. A model the lists do not offer can be named
+**More settings…**, at the foot of the **Model** list, opens a card for the choices that are made
+once and then left alone: which agent to use, which model does which kind of task on Automatic,
+whether Claude Code works in the background or a terminal, and whether it may try what it builds.
+Every choice is a list. With Codex, which is set to its model by itself, one button under the box
+says **Agent Codex** and opens the same card. Like the model and the effort, these choices are
+saved as your VS Code user settings, so they are your defaults in every project. The same
+settings are under **Settings → VibeCanvas**, along with the location of each agent's program if
+it is not found automatically. A model the lists do not offer can be named
 there, by its full name, for each kind of task. A family name typed there with a slip in it, such
 as `fabel`, is read as the family that was meant. If Claude Code cannot use a model, because it
 does not exist or your plan does not include it, the task's card says so and nothing is changed.
@@ -447,11 +462,15 @@ How it behaves:
   bold, lists, tables, code, quotes and links. A picture in an answer is shown as a link to it,
   and anything written as HTML is shown as typed. A link to a web address opens in your browser
   and a link to a file of the project opens that file; any other link is shown as plain words.
-- The chat keeps a project's last 40 requests; older ones drop off the top. It holds what Claude
-  Code did in the background. What goes on in a terminal (Codex, Claude Code set to a terminal,
-  or a task carried on there) is not part of it. A terminal left open from before a **New chat**
-  stays open, and the canvas no longer types into it. The chat belongs to the folder as VS Code
-  knows it: move or rename the project folder and the chat starts empty.
+- A project's chats keep its last 200 requests between them; older ones drop off, the oldest
+  first. They hold what Claude Code did in the background. What goes on in a terminal (Codex,
+  Claude Code set to a terminal, or a task carried on there) is not part of them. A terminal left
+  open from before a **New chat**, or from before another chat was picked, stays open, and the
+  canvas no longer types into it. The chats belong to the folder as VS Code knows it: move or
+  rename the project folder and they start empty.
+- While the agent works, its chat stays the one under way: another can be picked, or a new one
+  started, once it has finished. Deleting a chat removes it from the canvas. Claude Code's own
+  record of that conversation is not touched; it stays for as long as Claude Code keeps it.
 - The longer a chat, the more the agent carries along with every task, so tasks get slower and
   use more of your plan. Start a **New chat** when you turn to something else. What a model is
   told of requests it took no part in is short: the newest eight, each cut to its start and its

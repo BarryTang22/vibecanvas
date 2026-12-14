@@ -552,12 +552,12 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 #chat .body:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 #side #chat .kept { margin: 8px 0 0; font-size: 11.5px; color: var(--muted); text-align: center; }
 #app #chat .kept .link { font-size: inherit; }
-/* A line across the chat: the day, and where a new chat began. */
+/* A line across the chat: the day. */
 #chat .sep { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; font-size: 11.5px; color: var(--muted); }
 #chat .sep::before, #chat .sep::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
-#chat .sep.new { color: var(--fg); }
-#chat .sep.new::before, #chat .sep.new::after { border-top-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
 #side #chat .hint { margin: 0; text-align: center; }
+/* A chat nothing has been asked in yet says so, in the middle of where its requests will stand. */
+#side #chat .hint.new { margin: 28px 12px 0; line-height: 1.5; }
 #chat .turn + .turn { margin-top: 18px; }
 /* What the user asked: their own words, set to the right, as in any chat. */
 #chat .ask {
@@ -615,16 +615,17 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 #chat .prose th { font-weight: 600; white-space: nowrap; }
 #chat .prose td code { overflow-wrap: normal; }
 
-/* ---- agent settings ---- */
-#popover.settings { right: 12px; width: 330px; max-height: calc(100vh - 60px); }
+/* ---- more settings: what is set once and then left alone, on a card in the middle of the map ---- */
+#popover.settings { top: 50%; right: auto; left: 50%; transform: translate(-50%, -50%); z-index: 30; width: min(330px, calc(100% - 24px)); max-height: calc(100% - 24px); }
 #popover.settings select { width: 100%; box-sizing: border-box; padding: 4px 6px; }
 #popover.settings .note { margin: 10px 0 0; }
+#popover.settings p.label { margin: 8px 0 3px; font-size: 12px; color: var(--muted); }
 /* A line under a choice that says what it means, and the choices that open under it. */
 #popover.settings .hint { margin: 4px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 #popover.settings .hint .link { font-size: inherit; }
 #popover.settings .each { margin: 6px 0 0; padding: 0 0 2px 10px; border-left: 2px solid var(--line); }
 #popover.settings .each label:first-child { margin-top: 2px; }
-#popover.settings .actions { margin-top: 12px; }
+#popover.settings .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 
 /* ---- ask bar: the one place to say what you want ---- */
 
@@ -636,15 +637,27 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
   z-index: 6;
   width: min(560px, calc(100% - 120px));
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 12px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 7px 6px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--panel);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  /* What stands in its foot is cut shorter where the bar itself is narrow. */
+  container: ask / inline-size;
 }
-#ask:focus-within { border-color: var(--accent); }
+/* The bar lights up while words are typed into it, not while one of its lists is used. */
+#ask:has(textarea:focus) { border-color: var(--accent); }
+/* The words of the request, with what they are about in front of them. */
+#ask .words { display: flex; align-items: center; gap: 8px; padding-right: 5px; }
+/* Under the words: the chat they go to on the left; who does the work, and the button that sends them, on the right. */
+#ask .foot { display: flex; align-items: center; gap: 2px; margin-left: -7px; min-width: 0; }
+#ask .foot .gap { flex: 1; }
+/* Where there is not room for all of it, the name of the chat is cut first, then a long model name. The effort is always whole. */
+#ask .foot .pick.chats { flex: 0 1000 auto; min-width: 64px; }
+#ask .foot .pick.model { flex: 0 1 auto; }
+#ask .foot .pick.effort { flex: none; }
 #ask textarea {
   flex: 1;
   min-width: 0;
@@ -674,8 +687,94 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 }
 #ask .waiting { color: var(--muted); background: color-mix(in srgb, var(--fg) 10%, transparent); }
 #proposal .waiting { flex: none; padding: 2px 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; color: var(--muted); background: color-mix(in srgb, var(--fg) 10%, transparent); }
-#ask button { flex: none; width: 28px; height: 28px; padding: 7px; border-radius: 8px; display: flex; }
-#ask button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#ask button.send { flex: none; width: 28px; height: 28px; margin-left: 4px; padding: 7px; border-radius: 8px; display: flex; }
+#ask button.send svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- what is picked under a request: the chat, the model and the effort ---- */
+
+/* The list opens above the bar the button stands in, from that bar's edge, so it is never wider than the bar. */
+.pick { display: inline-flex; min-width: 0; }
+/* These buttons and lists look the same in every bar they stand in, whatever that bar does with its own buttons and words. */
+#app :is(#ask, #sketch, #proposal, #empty) .pick > button.quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+#app :is(#ask, #sketch, #proposal, #empty) .pick > button.quiet:is(:hover, [aria-expanded="true"]) { filter: none; background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
+.pick > button b { font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+.pick > button .name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+.pick > button svg { flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.pick > button .icon { width: 13px; height: 13px; stroke-width: 1.3; }
+.pick > button .chevron { width: 9px; height: 9px; stroke-width: 1.5; opacity: 0.8; }
+.pick .list {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 230px;
+  max-width: 100%;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  text-align: left;
+}
+.pick .list.left { left: 0; }
+.pick .list.right { right: 0; }
+.pick.chats .list { width: 340px; }
+#app :is(#ask, #sketch, #proposal, #empty) .pick .list button {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex: none;
+  width: 100%;
+  padding: 5px 8px 5px 26px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--fg);
+  font-size: 13px;
+  text-align: left;
+}
+#app :is(#ask, #sketch, #proposal, #empty) .pick .list button:is(:hover:not(:disabled), :focus-visible) { filter: none; background: color-mix(in srgb, var(--fg) 12%, transparent); outline: 0; }
+/* The tick is for the eye; that a choice is the one that stands is said to a screen reader by the choice itself. */
+.pick .list button[aria-checked="true"]::before { content: '✓' / ''; position: absolute; left: 8px; color: var(--accent); }
+.pick .list .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick .list .hint { margin-left: auto; flex: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+#app :is(#ask, #sketch, #proposal, #empty) .pick .list button.more { color: var(--muted); }
+/* A note under the choices wraps to the width they have; it does not make the list wider. */
+#app :is(#ask, #sketch, #proposal, #empty) .pick .list .note { contain: inline-size; max-width: none; margin: 4px 8px 4px 26px; color: var(--muted); font-size: 11.5px; line-height: 1.4; text-align: left; white-space: normal; }
+.pick .list hr { flex: none; width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+/* In a narrow bar the words "Model" and "Effort" go, and the name of the chat is cut shorter. */
+@container ask (max-width: 430px) {
+  .pick .cap { display: none; }
+  .pick > button .name { max-width: 110px; }
+}
+@container ask (max-width: 300px) {
+  .pick > button .name { display: none; }
+  #ask .foot .pick.chats { min-width: 0; }
+}
+@container plan (max-width: 600px) {
+  .pick .cap { display: none; }
+}
+/* Where a task is started from another bar, who does it is picked there too: beside that bar's heading, or under the words on an empty canvas. */
+:is(#sketch, #proposal) .words .top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 12px; }
+:is(#sketch, #proposal, #empty .build) .who { display: flex; justify-content: flex-end; gap: 2px; }
+:is(#sketch, #proposal) .who { margin: -2px -6px -2px auto; }
+/* On an empty canvas the lists open right above their own line. */
+#empty .build .who { position: relative; margin: -4px -6px -2px 0; }
 
 /* ---- what the last task changed ---- */
 
@@ -889,6 +988,8 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
   border-radius: 12px;
   background: var(--panel);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  /* What stands beside its heading is cut shorter where the bar itself is narrow. */
+  container: plan / inline-size;
 }
 #proposal .words strong, #sketch .words strong { display: block; font-size: 14px; }
 #proposal .words p { margin: 3px 0 4px; line-height: 1.45; }

@@ -135,12 +135,12 @@ export const SANDBOX = JSON.stringify({ sandbox: { enabled: true, autoAllowBashI
 function explain(said: string): string | null {
   // A Claude Code from before effort could be set refuses the option outright.
   if (/unknown option '?--effort/.test(said)) {
-    return 'This version of Claude Code has no effort setting. Update Claude Code, or set Effort back to Default in the Agent settings.';
+    return 'This version of Claude Code has no effort setting. Update Claude Code, or set Effort back to Default in the bar below the map.';
   }
   // A model it does not know, or one the user's plan does not include. Its own advice is to "run --model".
   const refused = /issue with the selected model \(([^)]{1,80})\)/.exec(said);
   if (refused) {
-    return `Claude Code cannot use the model "${refused[1]}": there may be no model of that name, or your plan may not include it. Pick another model in the Agent settings.`;
+    return `Claude Code cannot use the model "${refused[1]}": there may be no model of that name, or your plan may not include it. Pick another model in the bar below the map.`;
   }
   return null;
 }
@@ -250,35 +250,49 @@ export class AgentRunner implements vscode.Disposable {
     this.chatChanges++;
   }
 
-  /** What the canvas shows of the chat. */
+  /** What the canvas shows of the chats: the one under way in full, and of the others enough to choose one. */
   get chat(): C.ChatState {
-    return { type: 'chat', turns: this.kept.turns, fresh: C.isNew(this.kept) };
+    const chat = this.kept.chat;
+    return { type: 'chat', turns: this.kept.turns.filter((t) => t.chat === chat), fresh: C.isNew(this.kept), chat, chats: C.chatsOf(this.kept) };
   }
 
-  /** From here on the agent starts with nothing remembered. What was said stays, to be read. */
+  /** From here on the agent starts with nothing remembered. The chat that was under way stays, to be read and to be picked again. */
   newChat() {
     if (this.job || !C.newChat(this.kept)) return;
-    this.leaveTerminals();
-    this.chatChanged();
+    this.leaveChat();
   }
 
-  /** Removes everything that is kept of the chat, and with it the last answer, which is part of it. */
-  clearChat() {
+  /** Goes back to a chat that is kept: what is asked next carries it on. */
+  openChat(chat: number) {
+    if (this.job || !C.openChat(this.kept, chat)) return;
+    this.leaveChat();
+  }
+
+  /** True when there is something of this chat to remove. */
+  knowsChat(chat: number): boolean {
+    return C.hasChat(this.kept, chat);
+  }
+
+  /** Removes one chat: what was asked and answered in it, and what the agent remembers of it. */
+  deleteChat(chat: number) {
     if (this.job) return;
-    this.kept = C.emptyKept();
-    this.activity = null;
-    this.lastConversation = null;
-    this.leaveTerminals();
-    this.chatChanged();
+    const current = chat === this.kept.chat;
+    if (!C.dropChat(this.kept, chat)) return;
+    if (current) this.leaveChat();
+    else this.chatChanged();
   }
 
   /**
-   * A terminal Claude Code is open in holds the conversation that ends here. It is left open, for
-   * the user to finish what they were doing there, and the canvas no longer types into it: the
-   * next task starts with nothing remembered, as it was asked to.
+   * The chat under way is another one from here on. The last answer belongs to the chat that was
+   * left, so its card goes with it. A terminal Claude Code is open in holds that chat's
+   * conversation: it is left open, for the user to finish what they were doing there, and the
+   * canvas no longer types into it.
    */
-  private leaveTerminals() {
+  private leaveChat() {
+    this.activity = null;
+    this.lastConversation = null;
     for (const key of [...this.sessions.keys()]) if (key.startsWith('claude:')) this.sessions.delete(key);
+    this.chatChanged();
   }
 
   private chatChanged() {
