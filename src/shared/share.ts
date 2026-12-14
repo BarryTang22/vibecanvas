@@ -14,9 +14,12 @@ const unquoted = <T extends { proof?: ProofPlace[] }>(part: T): T => (part.proof
  * none of the project's data.
  */
 export function sharedState(state: CanvasState, when: string): CanvasState {
+  const graph = { ...state.graph, nodes: state.graph.nodes.map(unquoted), edges: state.graph.edges.map(unquoted) };
+  // The run buttons are for working on the project in VS Code: a copy has nothing to run them in.
+  delete graph.run;
   return {
     ...state,
-    graph: { ...state.graph, nodes: state.graph.nodes.map(unquoted), edges: state.graph.edges.map(unquoted) },
+    graph,
     shared: when,
     problems: [],
     error: null,
@@ -36,6 +39,7 @@ export function sharedState(state: CanvasState, when: string): CanvasState {
     proposal: null,
     // A real example holds the project's own data (a photo, a customer's record), so a copy does not carry it.
     trace: null,
+    runs: [],
   };
 }
 

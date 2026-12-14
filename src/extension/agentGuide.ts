@@ -19,6 +19,8 @@ it honest and update it in the same turn as the code it describes.
   closing message that it is untried.
 - **Whenever the structure changes:** a component is added, removed, split, merged or rewired,
   or files move.
+- **When how it is run changes:** the project can be run for the first time, or a way to start,
+  try or package it is added or changed. Keep \`run\` in step; see "Ways to run it" below.
 
 When you change a map file, rewrite that whole file, as valid JSON, with your file-writing tool
 rather than a command.
@@ -53,6 +55,11 @@ rather than a command.
         { "file": "src/door.py", "line": 31, "quote": "label = model.predict(tidy)",
           "note": "Here the tidy photo is handed over to be judged." }
       ] }
+  ],
+  "run": [
+    { "name": "Start the pet door", "command": "python src/door.py",
+      "about": "Starts watching at the door; stop it to keep the door shut." },
+    { "name": "Run the checks", "command": "pytest" }
   ]
 }
 \`\`\`
@@ -150,7 +157,31 @@ code shows it:
 
 When asked to map existing code, read enough of it to know how the parts really connect (entry
 points, imports, what calls what) before writing the map. Describe what is there, not what a
-project like this usually has. Mark blocks whose code exists as \`built\`.
+project like this usually has. Mark blocks whose code exists as \`built\`. Write the ways to run
+it as well, as the next section says.
+
+## Ways to run it
+
+The canvas shows the ways to run the project as buttons above the map, so the user never has to
+remember a command: one press runs it in a terminal, and they can change its words first. List
+them in \`run\` at the top of \`graph.json\`, never in the files of a map kept in layers.
+
+- Two to five, the ones the user will want most: start the program or open what it makes, try it
+  with its checks, make it ready to hand over. When it needs something installed before it can
+  run, make that a button of its own ("Get what it needs"). Never a command that deletes the
+  user's data, publishes, deploys, pushes, or spends money.
+- \`name\`: what pressing it does, in two to five everyday words, such as "Start the website".
+  The canvas keeps the user's own change to a command under its name, so keep the name of a
+  button the user knows unless what it does has changed.
+- \`command\`: one line, as typed in a terminal in the project folder. \`folder\`: the folder
+  inside the project to run it in, when it is not the project folder.
+- \`about\` (optional): one everyday sentence on what happens when it runs.
+- \`at\` (optional): the id of the block where the run starts. The canvas lights that block while
+  the user points at the button.
+- \`opens\` (optional): for a program that shows pages, the address to open in a browser while it
+  runs, such as \`http://localhost:5173\`.
+- List only commands that work as the project stands, and keep the list in step with the code
+  like the rest of the map. When there is nothing to run, write \`"run": []\`.
 
 ## Large projects: the map in layers
 
@@ -159,7 +190,7 @@ folder names and guesses would mislead the user. The top level is drawn first. T
 block is drawn later, when the user opens that block on the canvas and you are asked for it. The
 map is then kept in several small files, so that drawing one block never means rewriting the others:
 
-- \`.vibecanvas/graph.json\` holds the title, \`about\` and the top level, as described above.
+- \`.vibecanvas/graph.json\` holds the title, \`about\`, \`run\` and the top level, as described above.
 - \`.vibecanvas/inside/<block id>.json\` holds the inside of one block:
 
   \`\`\`json
@@ -235,7 +266,8 @@ map, block by block.
 The canvas shows the user your last message on a small card, and they may never have programmed.
 Keep it to a few short lines in everyday words: what now exists or changed, how to use it, and
 anything that does not work yet or that you could not try. Leave out file names, commands and
-how you went about it, unless the user has to type or open something themselves.
+how you went about it, unless the user has to type or open something themselves. To tell them how
+to run it, name its button above the map ("press Start the website"), not its command.
 `;
 
 /** What the agent follows when the user wants to watch one real case go through the system. Kept apart from the guide, so only that task reads it. */
@@ -384,13 +416,14 @@ export const prompts = {
   /** The first map of a project. A large one gets its top level only; `project` says how large it is and where its code sits. */
   map: (project?: { files: number; overview: string }) =>
     !project || project.files <= BIG_PROJECT
-      ? `${READ_GUIDE} Then map this existing project: explore the code and write .vibecanvas/graph.json so it describes the system as it is built today. Do not change any code; only write the map.`
+      ? `${READ_GUIDE} Then map this existing project: explore the code and write .vibecanvas/graph.json so it describes the system as it is built today, with the ways to run it. Do not change any code; only write the map.`
       : `${READ_GUIDE} Then map this existing project, in layers. Do not change any code; only write the map.
 
 This project is large: the canvas counted ${count(project.files)} source files, far more than can be read in one go. So follow the guide's section "Large projects: the map in layers", and for now draw the top level only:
 
 - Write .vibecanvas/graph.json with the four to eight main parts of the whole system and the connections between them. Draw nothing inside them yet.
 - Give each part the folders that hold its code, so that between them the parts cover the whole project.
+- Write the ways to run it, as the guide's section "Ways to run it" says.
 - Set "deeper": true on every part that covers more than about a dozen source files. The user opens such a part on the canvas to see inside it, and you are then asked to draw just that part.
 - Do not try to read everything. Read what shows how the main parts really fit together: the README and other documents, where the system starts, the top of each main folder, and what uses what. Say only what you saw in the code or its documents.
 
@@ -433,7 +466,7 @@ The block is "${block.label}" (id "${block.id}"), written in .vibecanvas/${block
   plain: `${READ_GUIDE} Then rewrite the words in .vibecanvas/graph.json (and in the files in .vibecanvas/inside/, when the map is kept in layers) for someone who has never programmed, following the section "The words are for someone who has never programmed": every label, summary, input, output, connection label and proof note, and add "about" and a "story" for every block. Keep every id, parent, status, file list and connection exactly as it is, and in every proof its file, line and quote. Do not change any code; only reword the map.`,
   check: `${READ_GUIDE} Then check this system for the user, who cannot read code. Do not change any code. Do two things.
 
-1. Try it. If you can run commands, run the project's own checks if it has any, and try each lowest-level block of the map in the simplest honest way (run it, call it, start it). Do not install anything and do not use the internet; a part that needs either counts as "untried". Remove any files your trying leaves behind. If you cannot run commands at all, every block is "untried".
+1. Try it. If you can run commands, run the project's own checks if it has any (the map's "run" list says how the project is started and tried, when it has one), and try each lowest-level block of the map in the simplest honest way (run it, call it, start it). Do not install anything and do not use the internet; a part that needs either counts as "untried". Remove any files your trying leaves behind. If you cannot run commands at all, every block is "untried".
 
 2. Compare the map with the code. For every connection in the map, look for it in the code (an import, a call, a file or message passed along). List the ones you cannot find.
 
@@ -455,7 +488,9 @@ In the map files change one thing only: the "status" of a lowest-level block you
     }`,
   /** Brings a lagging map up to date. `noticed` is what the canvas already knows is out of step. */
   sync: (noticed = '') =>
-    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says. Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
+    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says, and that the ways to run it in "run" still fit the project (when the map has none, write them, as the guide's section "Ways to run it" says). Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
+  /** Has the map say how the project is run, for the buttons above it. */
+  run: `${READ_GUIDE} Then write the ways to run this project into "run" in .vibecanvas/graph.json, as the guide's section "Ways to run it" says. Find them in what the project says about itself: its read-me, its package or project files and the scripts in them, and where the program starts. Do not change any code, and leave everything else in the map as it is.`,
   feedback: 'Apply the canvas feedback in .vibecanvas/feedback.md, then follow the steps at the top of that file.',
   build: (task: string) =>
     `${READ_GUIDE} Before writing code, add the blocks you plan to build to the map with status "planned" (in .vibecanvas/graph.json, or in the file under .vibecanvas/inside/ that holds that level when the map is kept in layers), then update the map as each part is built.\n\nThe task:\n${task}`,

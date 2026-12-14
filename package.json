@@ -2,7 +2,7 @@
   "name": "vibecanvas",
   "displayName": "VibeCanvas",
   "description": "For people who do not program: see what Claude Code or Codex is building for you as a live block diagram in everyday words. Ask for changes by pointing at it, plan before anything is built, and check that it works.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "BarryTang",
   "private": true,
   "license": "Apache-2.0",
@@ -267,7 +267,21 @@
           "order": 12
         }
       }
-    }
+    },
+    "taskDefinitions": [
+      {
+        "type": "vibecanvas",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The run button above the map that started this task."
+          }
+        }
+      }
+    ]
   },
   "scripts": {
     "build": "node esbuild.mjs",

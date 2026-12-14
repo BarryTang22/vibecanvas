@@ -34,8 +34,13 @@ to the program's path when it is somewhere else.
   `agents.ts` also keeps the chats: in `chat.json` in VS Code's storage for the workspace
   (`context.storageUri`), never in the project folder. They reach the canvas as a message of
   their own, apart from the state, because the state is what a shared copy is made from.
+  `runs.ts` runs the commands of the run buttons, the `run` list of `graph.json`, as VS Code
+  tasks of the kind `vibecanvas` that `package.json` declares, one terminal for each button, and
+  follows how each run ends. The user's own changes to a command are kept in `workspaceState`,
+  with the command they were a change to, and dropped when the map's command changes.
 - `src/webview/` is the canvas, built with React and React Flow. `Pick.tsx` holds the three
-  lists under the box a request is typed in: the chat, the model and the effort.
+  lists under the box a request is typed in: the chat, the model and the effort. `Run.tsx` holds
+  the run buttons along the top of the map and the card that shows a button's command.
 - `test/` holds the three test suites, with made-up projects to run them on.
 - `scripts/` holds the two steps `npm run package` adds to a build, described below.
 - `media/icon.svg` is the activity-bar icon. `media/icon.png` is the store icon: `media/icon-store.svg`

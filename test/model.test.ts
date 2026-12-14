@@ -524,7 +524,7 @@ test('the hook script blocks once when code is newer than the map', { skip: proc
 test('agent prompts are safe to pass as a single argument', () => {
   const big = prompts.map({ files: 5000, overview: '-x/  5000' });
   const inside = prompts.inside({ id: '-x', label: '-x', file: 'graph.json', layer: 'inside/-x.json', files: ['-x'], count: 0, overview: '' });
-  for (const p of [prompts.map(), big, inside, prompts.sync(), prompts.sync('-x'), prompts.feedback, prompts.build('-x --help'), prompts.trace(), prompts.trace('-x --help')]) {
+  for (const p of [prompts.map(), big, inside, prompts.sync(), prompts.sync('-x'), prompts.feedback, prompts.build('-x --help'), prompts.trace(), prompts.trace('-x --help'), prompts.run]) {
     assert.ok(!p.startsWith('-'), 'cannot be mistaken for a command-line flag');
     assert.match(p, /\.vibecanvas\//);
   }
@@ -970,6 +970,8 @@ test('a big part with nothing drawn inside it can be opened further, and looking
       { id: 'cli', label: 'Commands', status: 'built', files: ['src/cli.py'] },
     ],
     edges: [],
+    // It says how it is run, so the steps here are about looking inside.
+    run: [],
   }).graph;
   const where = { core: { path: 'src/core', folder: true, files: 321 }, models: { path: 'src/models', folder: true, files: 3036 }, cli: { path: 'src/cli.py', folder: false, files: 1 } };
   // Most of the map is big unopened parts: trying each one says little, so looking inside comes instead.
@@ -2165,3 +2167,102 @@ test('a day in the chat is named the way a person would name it', () => {
   assert.match(C.clock(new Date(2026, 11, 14, 9, 5).getTime()), /^0?9[:.]05/);
 });
 
+
+test('the ways to run it: tidied as the map is read, offered once for code, and kept out of a shared copy', () => {
+  const nodes = [
+    { id: 'door', label: 'Pet door', status: 'built', files: ['src/door.py'] },
+    { id: 'tests', label: 'Checks', status: 'built', files: ['tests'] },
+  ];
+  // A map that does not say has no list; one that says there is nothing to run has an empty one.
+  assert.equal(M.normalizeGraph({ nodes, edges: [] }).graph.run, undefined);
+  assert.equal(M.normalizeGraph({ nodes, edges: [], run: null }).graph.run, undefined);
+  assert.deepEqual(M.normalizeGraph({ nodes, edges: [], run: [] }).graph.run, []);
+  const { graph, problems } = M.normalizeGraph({
+    nodes,
+    edges: [],
+    run: [
+      { name: '  Start   the door ', command: ' python src/door.py ', about: 'Starts watching at the door.', at: 'door' },
+      { name: 'Run the checks', command: 'pytest\t-q', at: 'nowhere' },
+      { name: 'Show the page', command: 'npm run dev', folder: './web/', opens: 'http://localhost:5173' },
+      { name: 'Open it', command: 'npm start', opens: 'javascript:alert(1)' },
+      { name: 'run the checks', command: 'pytest -x' },
+      { name: 'Two lines', command: 'npm install\nnpm start' },
+      { name: 'A bell', command: 'echo \u0007' },
+      { name: 'Elsewhere', command: 'ls', folder: '../other' },
+      { name: 'From the top', command: 'ls', folder: '/etc' },
+      { name: 'Nameless' },
+      'not a button',
+      { name: 'Build it', command: 'npm run build', folder: '.' },
+      { name: 'Tidy', command: 'npm run lint' },
+      { name: 'One too many', command: 'npm run more' },
+      { name: 'Two too many', command: 'npm run more' },
+    ],
+  });
+  assert.deepEqual(graph.run, [
+    { name: 'Start the door', command: 'python src/door.py', about: 'Starts watching at the door.', at: 'door' },
+    { name: 'Run the checks', command: 'pytest -q', about: '' },
+    { name: 'Show the page', command: 'npm run dev', about: '', folder: 'web', opens: 'http://localhost:5173' },
+    { name: 'Open it', command: 'npm start', about: '' },
+    { name: 'Build it', command: 'npm run build', about: '' },
+    { name: 'Tidy', command: 'npm run lint', about: '' },
+  ]);
+  assert.equal(graph.run.length, M.RUN_MAX);
+  assert.deepEqual(problems, [
+    'The run button "Run the checks" names a block "nowhere" that is not on the map.',
+    'The run button "Open it" opens "javascript:alert(1)", which is not a web address.',
+    'Two run buttons are called "run the checks"; the second was left out.',
+    'The run button "Two lines" is more than one line and was left out.',
+    'The run button "A bell" has a command that cannot be typed as it is and was left out.',
+    'The run button "Elsewhere" runs in a folder outside the project and was left out.',
+    'The run button "From the top" runs in a folder outside the project and was left out.',
+    'A run button has no "name" or no "command" and was left out.',
+    'A run button has no "name" or no "command" and was left out.',
+    'Only the first 6 run buttons are shown.',
+  ]);
+  assert.deepEqual(M.normalizeGraph({ nodes, edges: [], run: { name: 'x' } }).problems, ['"run" must be a list of run buttons; it was left out.']);
+  // A map kept in layers keeps its list at the top.
+  assert.deepEqual(M.normalizeGraph(M.mergeLayers({ nodes, edges: [], run: [{ name: 'Go', command: 'make' }] }, [{ name: 'door.json', raw: { of: 'door', nodes: [{ id: 'lock', label: 'Lock' }] } }]).raw).graph.run, [{ name: 'Go', command: 'make', about: '' }]);
+
+  // Offered for a map of code that is there and does not say how it is run, and only then.
+  const where = { door: { path: 'src/door.py', folder: false, files: 1 }, tests: { path: 'tests', folder: true, files: 4 } };
+  const bare = M.normalizeGraph({ nodes, edges: [] }).graph;
+  assert.deepEqual(M.nextSteps(bare, null, {}, false, where)[0], { label: M.RUN_STEP, task: 'run' });
+  assert.ok(!M.nextSteps(bare, null, {}, false, {}).some((s) => s.task === 'run'), 'no code there, as in the example: nothing to run');
+  assert.ok(!M.nextSteps(graph, null, {}, false, where).some((s) => s.task === 'run'), 'it has its list');
+  assert.ok(!M.nextSteps(M.normalizeGraph({ nodes, edges: [], run: [] }).graph, null, {}, false, where).some((s) => s.task === 'run'), 'nothing to run');
+  // Updating the map writes the list too, so the two are not offered together.
+  assert.deepEqual(M.nextSteps(bare, null, {}, true, where).map((s) => s.label).slice(0, 1), ['Update the map']);
+  assert.ok(!M.nextSteps(bare, null, {}, true, where).some((s) => s.task === 'run'));
+  assert.ok(!M.nextSteps(bare, null, {}, false, where, undefined, true).some((s) => s.task === 'run'));
+
+  // A run that ended with a problem is handed to the agent with what it ran, where, and how it ended.
+  const button = (b: Partial<M.RunButton>): M.RunButton => ({ name: 'Start the website', command: 'npm run dev', original: 'npm run dev', about: '', state: 'failed', ...b });
+  assert.equal(
+    M.runFixRequest(button({ code: 1, folder: 'web' })),
+    'Fix “Start the website”. It runs npm run dev in the folder web, and that stopped with exit code 1. Run it yourself to see what goes wrong, and fix the project so the button works.'
+  );
+  assert.equal(
+    M.runFixRequest(button({ command: 'npm run dev -- --port 3001' })),
+    'Fix “Start the website”. It runs npm run dev -- --port 3001 (the user changed it from npm run dev), and that stopped with a problem. Run it yourself to see what goes wrong, and fix the project so the button works.'
+  );
+
+  // A copy to look at has nothing to run them in.
+  const state = { type: 'state', graph, runs: [button({})] } as unknown as M.CanvasState;
+  const copy = sharedState(state, '14 December 2026');
+  assert.deepEqual([copy.runs, 'run' in copy.graph], [[], false]);
+  assert.ok(!JSON.stringify(copy).includes('npm run'));
+  assert.equal(state.graph.run?.length, M.RUN_MAX, 'the canvas keeps its own');
+
+  // The agent is told where the list goes and what may never be on it, and is asked for it with one press.
+  assert.match(guide, /## Ways to run it/);
+  assert.match(guide, /Never a command that deletes the\s+user's data, publishes, deploys,\s+pushes, or spends money/);
+  assert.match(guide, /"run": \[\]/);
+  assert.match(prompts.run, /Ways to run it/);
+  assert.match(prompts.run, /Do not change any code/);
+  assert.match(prompts.sync(), /ways to run it/);
+  assert.match(prompts.map(), /with the ways to run it/);
+  // The sample in the guide is a map the canvas reads without a problem.
+  const sample = JSON.parse(guide.match(/```json\n([\s\S]*?)```/)![1]);
+  const read = M.normalizeGraph(sample);
+  assert.deepEqual([read.problems.filter((p) => /run/.test(p)), read.graph.run?.map((r) => r.name)], [[], ['Start the pet door', 'Run the checks']]);
+});

@@ -1589,9 +1589,12 @@ test('Share saves the map as one page that opens in a plain browser, to look at 
     lastChange: { title: 'Secret task', files: 2, blocks: ['camera'], undone: false },
     checks: { summary: 'Works.', blocks: [{ id: 'camera', result: 'works', note: 'Took a photo.' }], doubts: [] },
     trace: { title: 'A photo of our own tabby', steps: [{ at: 'camera', says: 'The camera takes this photo.', shows: { text: 'taken at our door' }, ran: true, problem: '' }, { at: 'crop', says: 'Cut down.', shows: null, ran: true, problem: '' }] },
+    runs: [{ name: 'Start the secret door', command: 'python secret_door.py', original: 'python secret_door.py', about: '', state: 'running' }],
   };
+  working.graph.run = [{ name: 'Start the secret door', command: 'python secret_door.py', about: '' }];
   const html = sharePage(sharedState(working, '12 December 2026'), readFileSync(path.join(root, 'dist/webview.css'), 'utf8'), readFileSync(path.join(root, 'dist/webview.js'), 'utf8'));
   assert.ok(!html.includes('Secret task') && !html.includes('Use a better camera'), 'work in progress stays out of the copy');
+  assert.ok(!html.includes('secret_door') && !html.includes('Start the secret door'), 'and so do the ways to run it: there is nothing to run them in');
   assert.ok(!html.includes('our own tabby') && !html.includes('taken at our door'), 'and so does a real example, which is the project\'s own data');
   assert.ok(!html.includes('sourceMappingURL'));
   const dir = mkdtempSync(path.join(tmpdir(), 'vibecanvas-share-'));
@@ -1611,6 +1614,7 @@ test('Share saves the map as one page that opens in a plain browser, to look at 
   }
   assert.equal(await copy.locator('#ask').count(), 0);
   assert.equal(await copy.locator('#activity').count(), 0);
+  assert.equal(await copy.locator('#runs').count(), 0);
   assert.equal(await copy.locator('.vc-node').first().locator('.vc-port').isVisible(), false);
   assert.equal(await copy.locator('.vc-node', { hasText: 'Camera input' }).getByLabel('Tried, and it works').count(), 1, 'how it did when tried travels with the copy');
 
@@ -1744,8 +1748,9 @@ test('a large project shows its main parts first; the inside of a part is drawn 
   assert.equal(await block('Model chooser').locator('.more').count(), 0, 'a small part is an ordinary block');
   assert.equal(await block('Online model library').locator('.more').count(), 0);
   assert.match(await page.locator('#legend').innerText(), /More inside, not drawn yet/);
-  // With most of the map still unopened, looking inside the biggest part is what is offered next.
-  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Look inside “The models”']);
+  // With most of the map still unopened, looking inside the biggest part is what is offered next, once the
+  // map says how the project is run (it does not yet).
+  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Add ways to run it', 'Look inside “The models”']);
   await shot('26-large-project-top');
 
   await block('The models').hover();
@@ -1805,7 +1810,7 @@ test('a large project shows its main parts first; the inside of a part is drawn 
   // One layer down the same offer is made for what is still unopened, in the details and as the next step.
   await page.evaluate(() => window.__push({ activity: null }));
   await page.locator('#next').getByRole('button').first().waitFor();
-  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Look inside “The other 575 models”']);
+  assert.deepEqual(await page.locator('#next').getByRole('button').allInnerTexts(), ['Add ways to run it', 'Look inside “The other 575 models”']);
   await page.locator('#next').getByRole('button', { name: 'Look inside “The other 575 models”' }).click();
   assert.deepEqual((await sent('mapInside')).at(-1), { type: 'mapInside', node: 'other-models' });
   await others.click();
@@ -3014,3 +3019,142 @@ test('a real example is made with one press, with nothing to type, and plays whe
   await page.close();
 });
 
+
+test('the ways to run it are buttons along the top of the map: one press runs one, and its command can be changed first', async () => {
+  const graph = normalizeGraph({
+    ...example,
+    run: [
+      { name: 'Start the pet door', command: 'python src/door.py', about: 'Starts watching at the door; stop it to keep the door shut.', at: 'camera' },
+      { name: 'Run the checks', command: 'pytest' },
+      { name: 'Show the door page', command: 'python -m http.server 8000', folder: 'web', opens: 'http://localhost:8000' },
+    ],
+  }).graph;
+  const buttons = (as = {}) => graph.run.map((r) => ({ ...r, original: r.command, state: 'idle', ...as[r.name] }));
+  const push = (patch) => page.evaluate((p) => window.__push(p), patch);
+  await open({ ...base, graph, drift: {}, unmapped: [], runs: buttons() });
+  const bar = page.locator('#runs');
+  await bar.waitFor();
+  await page.waitForSelector('.vc-node');
+  await page.waitForTimeout(400);
+  assert.deepEqual(await bar.locator('.go .name').allInnerTexts(), ['Start the pet door', 'Run the checks', 'Show the door page']);
+  // The map is fitted below them: no block lies under the buttons.
+  const barBox = await bar.boundingBox();
+  for (const top of await page.locator('.vc-node').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))) {
+    assert.ok(top > barBox.y + barBox.height, 'no block under the run buttons');
+  }
+
+  // Pointing at one lights the block where it starts, and names what it runs.
+  const first = bar.locator('.run').first();
+  await first.hover();
+  await page.waitForFunction(() => document.querySelector('.vc-node.lit')?.textContent.includes('Camera input'));
+  assert.equal(await page.locator('.vc-node.lit').count(), 1);
+  assert.equal(await first.locator('.go').getAttribute('title'), 'Starts watching at the door; stop it to keep the door shut.\nRuns: python src/door.py');
+  await page.mouse.move(640, 420);
+  await page.waitForFunction(() => !document.querySelector('.vc-node.lit'));
+
+  // One press runs it.
+  await page.getByRole('button', { name: 'Run “Start the pet door”' }).click();
+  assert.deepEqual(await sent('run'), [{ type: 'run', name: 'Start the pet door' }]);
+  // While it runs, the same button stops it; one for a program that shows pages opens them as well.
+  await push({ runs: buttons({ 'Start the pet door': { state: 'running' }, 'Show the door page': { state: 'running' } }) });
+  await page.getByRole('button', { name: 'Stop “Start the pet door”, running now' }).click();
+  assert.deepEqual(await sent('stopRun'), [{ type: 'stopRun', name: 'Start the pet door' }]);
+  assert.equal(await page.getByRole('button', { name: /^Open what/ }).count(), 1, 'only for a program that shows pages, and only while it runs');
+  await page.getByRole('button', { name: 'Open what “Show the door page” shows' }).click();
+  assert.deepEqual(await sent('openRun'), [{ type: 'openRun', name: 'Show the door page' }]);
+  // The agent's progress card stands below them.
+  await push({ agentRunning: true, activity: { title: 'Rename the alert', model: 'opus', running: true, steps: ['Read src/alert.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 4000 } });
+  await page.locator('#activity').waitFor();
+  const below = await page.locator('#activity').boundingBox();
+  assert.ok(below.y >= barBox.y + barBox.height + 6, 'the card is below the buttons');
+  await page.waitForTimeout(300);
+  await shot('22-run-buttons');
+  await push({ agentRunning: false, activity: null });
+
+  // A run that ended with a problem is marked, and its card says so and offers it to the agent.
+  await push({ runs: buttons({ 'Run the checks': { state: 'failed', code: 2 }, 'Start the pet door': { state: 'done' } }) });
+  await page.getByRole('button', { name: 'Run “Start the pet door”, ran without a problem last time' }).waitFor();
+  const more = page.getByRole('button', { name: 'See or change the command of “Run the checks”' });
+  await more.click();
+  const card = page.locator('.run-card');
+  assert.match(await card.innerText(), /stopped with a problem \(exit code 2\)/);
+  // A press on the card's own words leaves it open.
+  await card.locator('.problem').click();
+  assert.equal(await card.count(), 1, 'the card stays open when its words are pressed');
+  await page.getByRole('textbox', { name: 'The command it runs' }).focus();
+  const input = page.getByRole('textbox', { name: 'The command it runs' });
+  assert.equal(await input.inputValue(), 'pytest');
+  assert.equal(await page.evaluate(() => document.activeElement?.className), 'command', 'the keyboard is in the command, ready to change it');
+  await page.waitForTimeout(200);
+  await shot('22b-run-card');
+  await card.getByRole('button', { name: 'Ask the agent to fix it' }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), {
+    type: 'runAgent',
+    task: 'build',
+    text: 'Fix “Run the checks”. It runs pytest, and that stopped with exit code 2. Run it yourself to see what goes wrong, and fix the project so the button works.',
+  });
+  assert.equal(await card.count(), 0);
+
+  // Its words can be changed first: Enter runs what was typed, and the card closes.
+  await more.click();
+  await input.fill('pytest -x');
+  await input.press('Enter');
+  assert.deepEqual((await sent('run')).at(-1), { type: 'run', name: 'Run the checks', command: 'pytest -x' });
+  assert.equal(await card.count(), 0);
+  // Words changed and not run are kept when the card closes, for the next press.
+  await more.click();
+  await input.fill('pytest -k door');
+  await input.press('Escape');
+  assert.deepEqual(await sent('editRun'), [{ type: 'editRun', name: 'Run the checks', command: 'pytest -k door' }]);
+  assert.equal(await card.count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'See or change the command of “Run the checks”', 'the keyboard is back on the arrow');
+  // Closed with its own arrow, or by the keyboard moving on past it, the card keeps them too.
+  await more.click();
+  await input.fill('pytest -k cat');
+  await more.click();
+  assert.equal(await card.count(), 0);
+  assert.deepEqual((await sent('editRun')).at(-1), { type: 'editRun', name: 'Run the checks', command: 'pytest -k cat' });
+  await more.click();
+  await input.fill('pytest -k dog');
+  for (let i = 0; i < 6 && (await card.count()); i++) await page.keyboard.press('Tab');
+  assert.equal(await card.count(), 0);
+  assert.deepEqual((await sent('editRun')).at(-1), { type: 'editRun', name: 'Run the checks', command: 'pytest -k dog' });
+  // The extension keeps the change: the button runs it from then on, and the original can be had back.
+  await push({ runs: buttons({ 'Run the checks': { command: 'pytest -k door' } }) });
+  await page.waitForFunction(() => document.querySelector('#runs .run:nth-child(2) .go')?.title === 'Runs: pytest -k door');
+  await more.click();
+  assert.equal(await input.inputValue(), 'pytest -k door');
+  await card.getByRole('button', { name: 'Back to the original' }).click();
+  assert.deepEqual(await sent('resetRun'), [{ type: 'resetRun', name: 'Run the checks' }]);
+  assert.equal(await input.inputValue(), 'pytest');
+  // Pressing the button with its card open runs the words in the card.
+  await input.fill('pytest -q');
+  await page.getByRole('button', { name: 'Run “Run the checks”' }).click();
+  assert.deepEqual((await sent('run')).at(-1), { type: 'run', name: 'Run the checks', command: 'pytest -q' });
+  assert.equal(await card.count(), 0);
+  assert.equal((await sent('editRun')).length, 3, 'what was run is not kept a second time');
+
+  // In a narrow window the buttons wrap, and an open card stays inside the map, under all of them.
+  await page.setViewportSize({ width: 500, height: 700 });
+  await page.waitForTimeout(400);
+  const stage = await page.locator('#stage').boundingBox();
+  const boxes = await bar.locator('.run').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+  for (const b of boxes) assert.ok(b.left >= stage.x && b.right <= stage.x + stage.width, 'each button is inside the map');
+  await page.getByRole('button', { name: 'See or change the command of “Show the door page”' }).click();
+  const placed = await card.boundingBox();
+  assert.ok(placed.x >= stage.x && placed.x + placed.width <= stage.x + stage.width, 'the card is inside the map');
+  assert.ok(placed.y >= Math.max(...boxes.map((b) => b.bottom)), 'and hides none of the buttons');
+  assert.match(await card.innerText(), /Runs in the folder web/);
+  await page.waitForTimeout(200);
+  await shot('22c-run-narrow');
+  await page.keyboard.press('Escape');
+
+  // A map with none has no bar, and leaves no room for one.
+  await push({ runs: [] });
+  await page.waitForFunction(() => !document.querySelector('#runs'));
+  assert.equal(await page.evaluate(() => document.getElementById('stage').style.getPropertyValue('--runs')), '');
+  // A map of code that does not say how it is run offers, with one press, to have the agent add the buttons.
+  await push({ graph: base.graph, places: { camera: { path: 'src/camera.py', folder: false, files: 1 } } });
+  await page.locator('#next').getByRole('button', { name: 'Add ways to run it' }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'run' });
+});

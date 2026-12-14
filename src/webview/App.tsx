@@ -11,6 +11,7 @@ import { Canvas, inSight } from './Canvas.tsx';
 import { Details, FileLink, Requests } from './Side.tsx';
 import { ActivityCard, ChatPanel, activityState } from './Reply.tsx';
 import { ChatsMenu, OWN_SETTING, Pickers } from './Pick.tsx';
+import { RunBar } from './Run.tsx';
 
 export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
 
@@ -19,6 +20,7 @@ const NO_DRIFT: M.Drift = {};
 const NO_PLACES: Record<string, M.Place> = {};
 const NO_ALERTS: Record<string, string> = {};
 const NO_CHAT: ChatState = { type: 'chat', turns: [], fresh: true, chat: 0, chats: [] };
+const NO_RUNS: M.RunButton[] = [];
 /** How many of the blocks and connections that were not found in the code are listed by name. */
 const GAPS_SHOWN = 30;
 /** The start of the sentence put ready in the bar under the map for naming the case of a real example. */
@@ -66,6 +68,8 @@ export function App() {
   const [opened, setOpened] = useState<{ file: string; node: string | null; n: number } | null>(null);
   /** The short line that says where the opened file sits on the map. */
   const [openedNote, setOpenedNote] = useState<{ file: string; block: string | null } | null>(null);
+  /** The block where a run starts, while its button above the map is pointed at. */
+  const [runAt, setRunAt] = useState<string | null>(null);
 
   /** Lights a block up for a few seconds, to draw the eye to it. */
   const flash = useCallback((ids: string[]) => {
@@ -315,6 +319,7 @@ export function App() {
   const freshHere = useMemo(() => lift(fresh), [fresh, index, view]);
   const touchedHere = useMemo(() => lift(change && !change.undone ? change.blocks : []), [change, index, view]);
   const workingHere = useMemo(() => lift(remote?.workingOn ? [remote.workingOn] : []), [remote?.workingOn, index, view]);
+  const litHere = useMemo(() => lift(runAt ? [runAt] : []), [runAt, index, view]);
 
   const setItems = useCallback((next: Item[]) => {
     setRemote((old) => (old ? { ...old, items: next } : old));
@@ -509,6 +514,8 @@ export function App() {
   /** The few settings that are made once and then left alone, reached from the list of models. */
   const moreSettings = () => setPopover('settings');
   const agentName = remote.agents.find((a) => a.id === remote.agent)?.label ?? null;
+  // The ways to run the project, along the top of the map. A shared copy has nothing to run them in.
+  const runs = !empty && !frozen ? remote.runs ?? NO_RUNS : NO_RUNS;
   // The side panel stays out of the way until there is something to show in it.
   // With an agent connected a sketch is not a list of requests: it is on the canvas, and its bar is below it.
   const unlisted = new Set(agentName ? items.filter((i) => sketched.has(i.id) || i.state === 'planned').map((i) => i.id) : []);
@@ -843,6 +850,13 @@ export function App() {
       )}
 
       <main id="stage">
+        {runs.length > 0 && (
+          <RunBar
+            runs={runs}
+            onPoint={setRunAt}
+            onFix={agentName && !remote.agentRunning ? (b) => post({ type: 'runAgent', task: 'build', text: M.runFixRequest(b) }) : null}
+          />
+        )}
         {remote.activity && !readingNow && (
           <ActivityCard
             activity={remote.activity}
@@ -883,12 +897,14 @@ export function App() {
             places={places}
             alerts={alerts}
             working={workingHere}
+            lit={litHere}
             play={play}
             locked={!!proposal}
             drawnAs={proposal ? 'Suggested, not built yet' : sketch ? 'Your sketch, not built yet' : 'Requested by you'}
             fitKey={fitKey}
-            // The bars under the map differ in height, so the map is fitted again when one takes another's place.
-            softFitKey={(showSide ? 1 : 0) + (readingNow ? 8 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0)}
+            // The bars under the map differ in height, so the map is fitted again when one takes another's place,
+            // and when run buttons come to lie along its top.
+            softFitKey={(showSide ? 1 : 0) + (readingNow ? 8 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0) + (runs.length ? 16 : 0)}
             labels={labels}
             onSelect={(next) => {
               setSel(next);

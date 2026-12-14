@@ -12,6 +12,7 @@ import type { How, Tier } from './agents.ts';
 import * as agentGuide from './agentGuide.ts';
 import * as example from './example.ts';
 import { Snapshots } from './snapshots.ts';
+import { Runs } from './runs.ts';
 import type { FileChange } from './snapshots.ts';
 
 const DIR = '.vibecanvas';
@@ -123,6 +124,8 @@ export class CanvasController implements vscode.Disposable {
   private closing = false;
   sourceCount = 0;
   readonly agents: AgentRunner;
+  /** The run buttons above the map: what each one's last run did, and the user's own changes to their commands. */
+  readonly runs: Runs;
   readonly ready: Promise<void>;
   private disposables: vscode.Disposable[] = [];
   private timers: Record<string, NodeJS.Timeout> = {};
@@ -212,7 +215,8 @@ export class CanvasController implements vscode.Disposable {
     const onEditor = vscode.window.onDidChangeActiveTextEditor((editor) => this.fileOpened(editor?.document.uri));
     const onTabs = vscode.window.tabGroups.onDidChangeTabs(() => this.keepPane());
     const onPanes = vscode.window.tabGroups.onDidChangeTabGroups(() => this.keepPane());
-    this.disposables.push(mapWatcher, codeWatcher, onSettings, onEditor, onTabs, onPanes, this.agents);
+    this.runs = new Runs(root, context.workspaceState, () => this.post());
+    this.disposables.push(mapWatcher, codeWatcher, onSettings, onEditor, onTabs, onPanes, this.agents, this.runs);
     // The chat is read before any agent is looked for: no task can start until one is found, so none can start without it.
     this.ready = this.agents.load().then(() => this.agents.detect()).then(() => this.reload());
   }
@@ -280,6 +284,7 @@ export class CanvasController implements vscode.Disposable {
       this.graph = result.graph;
       this.where = merged.where;
       this.problems = raw === undefined ? [] : [...merged.problems, ...result.problems];
+      await this.runs.prune(this.graph.run);
     }
     // In a terminal the canvas cannot see the agent finish; the inside arriving is the sign.
     if (this.drawing && !this.agents.busy && this.graph.nodes.some((n) => n.parent === this.drawing)) this.drawing = null;
@@ -593,6 +598,7 @@ export class CanvasController implements vscode.Disposable {
         (this.agents.busy ? this.drawing : null),
       introduce: this.hasGraph && this.graph.nodes.length > 0 && !this.context.workspaceState.get<boolean>('vibecanvas.introduced'),
       lastChange: this.change && { title: this.change.title, files: this.change.files.length, blocks: this.change.blocks, undone: this.change.undone },
+      runs: this.runs.buttons(this.graph.run),
     };
   }
 
@@ -744,7 +750,8 @@ export class CanvasController implements vscode.Disposable {
     if (this.modelChoice !== 'auto') return 'chosen';
     // A real example is asked for with one press and waited for, so it goes to the quicker model:
     // the map already says where each block's code is, and the example says which steps were run.
-    if (task === 'sync' || task === 'plain' || task === 'check' || task === 'trace') return 'balanced';
+    // So do the ways to run it: they are found in what the project says about itself.
+    if (task === 'sync' || task === 'plain' || task === 'check' || task === 'trace' || task === 'run') return 'balanced';
     if (task === 'map') return 'best';
     const verdict = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'VibeCanvas: sizing up the task' },
@@ -997,6 +1004,32 @@ export class CanvasController implements vscode.Disposable {
       case 'runAgent':
         await this.runAgent(msg.task, msg.text);
         break;
+      case 'run': {
+        const r = this.runCommand(msg.name);
+        if (!r) break;
+        if (typeof msg.command === 'string') await this.runs.edit(r, msg.command);
+        await this.runs.run(r, this.runs.buttons([r])[0].command);
+        break;
+      }
+      case 'stopRun':
+        if (this.runCommand(msg.name)) await this.runs.stop(msg.name);
+        break;
+      case 'editRun': {
+        const r = this.runCommand(msg.name);
+        if (r && typeof msg.command === 'string') await this.runs.edit(r, msg.command);
+        break;
+      }
+      case 'resetRun': {
+        const r = this.runCommand(msg.name);
+        if (r) await this.runs.edit(r, r.command);
+        break;
+      }
+      case 'openRun': {
+        // Only an address the map gives for that button, and only one for web pages.
+        const address = this.runCommand(msg.name)?.opens;
+        if (address && /^https?:\/\//i.test(address)) await vscode.env.openExternal(vscode.Uri.parse(address));
+        break;
+      }
       case 'mapInside':
         await this.mapInside(msg.node);
         break;
@@ -1169,6 +1202,11 @@ export class CanvasController implements vscode.Disposable {
     return file;
   }
 
+  /** The run button of that name on the map as it stands: the canvas runs only what the map lists. */
+  private runCommand(name: unknown): M.RunCommand | undefined {
+    return typeof name === 'string' ? this.graph.run?.find((r) => r.name === name) : undefined;
+  }
+
   /** Starts the chosen agent on a task, or types the task into its session if one is open. */
   async runAgent(task: AgentTask, text = '') {
     const words = text.trim();
@@ -1179,7 +1217,7 @@ export class CanvasController implements vscode.Disposable {
     }
     await this.setupAgent(true);
     const tier = await this.route(task, words);
-    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: M.TRACE_STEP, build: words.split('\n')[0].slice(0, 90) }[task];
+    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: M.TRACE_STEP, run: M.RUN_STEP, build: words.split('\n')[0].slice(0, 90) }[task];
     // Setting up has just looked through the project, so its size and what is out of step are current.
     const prompt =
       task === 'build' ? agentGuide.prompts.build(words)
@@ -1189,7 +1227,7 @@ export class CanvasController implements vscode.Disposable {
       : agentGuide.prompts[task];
     // Trying the system needs commands, like a build task; the restore point shows if it changed anything after all.
     // A real example changes neither code nor map, so the reminder about the map is kept out of it.
-    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' ? 'map' : 'build', {
+    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' || task === 'run' ? 'map' : 'build', {
       ...(task === 'build' ? { followUp: words, words } : {}),
       // A real example may name its case; the chat then shows those words under what was asked for.
       ...(task === 'trace' ? { leaveMap: true, ...(words ? { words, kind: title } : {}) } : {}),

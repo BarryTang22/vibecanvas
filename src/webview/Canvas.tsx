@@ -19,7 +19,7 @@ import * as M from '../shared/model.ts';
 import type { Box, CheckMark, Layout, LevelView, Place, Point, Route, Stub, ViewEdge, ViewNode } from '../shared/model.ts';
 import type { Selection } from './App.tsx';
 
-type BlockNode = Node<{ node: ViewNode; fresh: boolean; touched: boolean; working: boolean; tipAbove: boolean }, 'block'>;
+type BlockNode = Node<{ node: ViewNode; fresh: boolean; touched: boolean; working: boolean; lit: boolean; tipAbove: boolean }, 'block'>;
 type StubNode = Node<{ stub: Stub }, 'stub'>;
 /** A block opened in place, drawn as a frame around the blocks inside it. */
 type FrameNode = Node<{ node: ViewNode }, 'frame'>;
@@ -48,6 +48,8 @@ interface Props {
   alerts: Record<string, string>;
   /** Blocks the agent is reading or writing right now. */
   working: ReadonlySet<string>;
+  /** The block where a run starts, while its button above the map is pointed at. */
+  lit: ReadonlySet<string>;
   /** The walk-through step to show, or null. */
   play: Playing | null;
   /** True while blocks are placed automatically and cannot be dragged. */
@@ -86,7 +88,19 @@ function roomBelow(pane: DOMRect): number {
   return Number.isFinite(top) && top > pane.top + pane.height / 2 ? Math.round(pane.bottom - top) + 12 : 40;
 }
 
-/** True when a block is wholly on screen, clear of the bar along the bottom. */
+/** How far down the run buttons along the top of the map reach, from the top of the map; 0 when there are none. */
+function runsBottom(pane: DOMRect): number {
+  const r = document.getElementById('runs')?.getBoundingClientRect();
+  return r && r.height > 0 ? Math.max(0, Math.round(r.bottom - pane.top)) : 0;
+}
+
+/** How much of the top of the map is kept clear when the diagram is fitted: more when the run buttons lie over it. */
+function roomAbove(pane: DOMRect): number {
+  const bottom = runsBottom(pane);
+  return bottom ? bottom + 16 : 40;
+}
+
+/** True when a block is wholly on screen, clear of the bars along the top and the bottom. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function inSight(flow: ReactFlowInstance<any, any>, id: string): boolean {
   const pane = document.querySelector('.react-flow')?.getBoundingClientRect();
@@ -95,7 +109,7 @@ export function inSight(flow: ReactFlowInstance<any, any>, id: string): boolean 
   const at = flow.getViewport();
   const left = box.x * at.zoom + at.x;
   const top = box.y * at.zoom + at.y;
-  return left >= 0 && top >= 0 && left + box.width * at.zoom <= pane.width && top + box.height * at.zoom <= pane.height - roomBelow(pane) + 12;
+  return left >= 0 && top >= runsBottom(pane) && left + box.width * at.zoom <= pane.width && top + box.height * at.zoom <= pane.height - roomBelow(pane) + 12;
 }
 
 const SelectEdge = createContext<(id: string) => void>(() => {});
@@ -243,6 +257,7 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
   if (data.fresh) classes.push('fresh');
   if (data.touched) classes.push('touched');
   if (data.working) classes.push('working');
+  if (data.lit) classes.push('lit');
   const mark = useContext(Marks)[id];
   if (mark?.result === 'broken') classes.push('check-broken');
   // A big part with nothing drawn inside it yet: it can be opened further.
@@ -528,7 +543,7 @@ function useColorMode(): ColorMode {
   return mode;
 }
 
-export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, marks, places, alerts, working, play, locked, drawnAs, fitKey, softFitKey, fitTo, labels, onSelect, onExpand, onOpen, onMove, onConnect }: Props) {
+export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, marks, places, alerts, working, lit, play, locked, drawnAs, fitKey, softFitKey, fitTo, labels, onSelect, onExpand, onOpen, onMove, onConnect }: Props) {
   const flow = useReactFlow<FlowNode, FlowEdge>();
   const colorMode = useColorMode();
 
@@ -571,7 +586,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
           id: n.id,
           type: 'block',
           position: pos[n.id],
-          data: { node: n, fresh: fresh.has(n.id), touched: touched.has(n.id), working: working.has(n.id), tipAbove: tipAbove.has(n.id) },
+          data: { node: n, fresh: fresh.has(n.id), touched: touched.has(n.id), working: working.has(n.id), lit: lit.has(n.id), tipAbove: tipAbove.has(n.id) },
           width: M.NODE_W,
           height: M.NODE_H,
           draggable: !anyOpen,
@@ -591,7 +606,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
         })
       ),
     ],
-    [view, pos, frames, sel, fresh, touched, working, anyOpen, tipAbove]
+    [view, pos, frames, sel, fresh, touched, working, lit, anyOpen, tipAbove]
   );
 
   // React Flow owns positions while a block is being dragged; everything else comes from props.
@@ -633,15 +648,16 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
     if (playingRef.current && !force) return;
     const target = fitToRef.current;
     const pane = document.querySelector('.react-flow')?.getBoundingClientRect();
-    // The bar along the bottom lies over the map; the middle of what can be seen is that much higher.
+    // The bar along the bottom lies over the map, and the run buttons along the top: the middle of what can be seen moves with them.
     const below = pane ? roomBelow(pane) : 40;
-    const lift = (below - 40) / 2;
+    const above = pane ? roomAbove(pane) : 40;
+    const lift = (below - above) / 2;
     const all = flow.getNodesBounds(flow.getNodes());
-    const zoomForAll = pane && all.width ? Math.min((pane.width - 80) / all.width, (pane.height - 40 - below) / all.height) : 1;
+    const zoomForAll = pane && all.width ? Math.min((pane.width - 80) / all.width, (pane.height - above - below) / all.height) : 1;
     if (target && flow.getNode(target) && zoomForAll < READABLE_ZOOM) {
       // Centred on the opened block, at a zoom that still shows what is around it.
       const box = flow.getNodesBounds([target]);
-      const zoom = Math.min(0.8, Math.max(READABLE_ZOOM, Math.min(1, (pane!.width - 80) / box.width, (pane!.height - 40 - below) / box.height) * 0.7));
+      const zoom = Math.min(0.8, Math.max(READABLE_ZOOM, Math.min(1, (pane!.width - 80) / box.width, (pane!.height - above - below) / box.height) * 0.7));
       flow.setCenter(box.x + box.width / 2, box.y + box.height / 2 + lift / zoom, { zoom, duration: 200 });
     } else if (zoomForAll < CROWDED_ZOOM && drawnRef.current.some((id) => flow.getNode(id))) {
       // Too big to read as a whole, and the user is drawing blocks of their own here: the view stays with
@@ -649,7 +665,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
       // that reads, the one drawn last when they do not.
       const drawn = drawnRef.current.filter((id) => flow.getNode(id));
       let box = flow.getNodesBounds(drawn);
-      if (box.width * READABLE_ZOOM > pane!.width - 80 || box.height * READABLE_ZOOM > pane!.height - 40 - below) box = flow.getNodesBounds([drawn[drawn.length - 1]]);
+      if (box.width * READABLE_ZOOM > pane!.width - 80 || box.height * READABLE_ZOOM > pane!.height - above - below) box = flow.getNodesBounds([drawn[drawn.length - 1]]);
       flow.setCenter(box.x + box.width / 2, box.y + box.height / 2 + lift / READABLE_ZOOM, { zoom: READABLE_ZOOM, duration: 150 });
     } else if (zoomForAll < CROWDED_ZOOM) {
       // Too big to read as a whole: start at the left end of the main row, where the story begins, at a
@@ -661,7 +677,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
         { duration: 150 }
       );
     } else {
-      flow.fitView({ padding: { top: '40px', right: '40px', bottom: `${below}px`, left: '40px' }, maxZoom: 1, duration: 150 });
+      flow.fitView({ padding: { top: `${above}px`, right: '40px', bottom: `${below}px`, left: '40px' }, maxZoom: 1, duration: 150 });
     }
     setCrowded(zoomForAll < CROWDED_ZOOM);
   };
@@ -688,7 +704,7 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
         const box = flow.getNodesBounds([id]);
         const zoom = flow.getZoom();
         const rect = pane.getBoundingClientRect();
-        flow.setCenter(box.x + box.width / 2, box.y + box.height / 2 + (roomBelow(rect) - 40) / 2 / zoom, { zoom, duration: 200 });
+        flow.setCenter(box.x + box.width / 2, box.y + box.height / 2 + (roomBelow(rect) - roomAbove(rect)) / 2 / zoom, { zoom, duration: 200 });
       }, 120);
     });
     watch.observe(pane);
@@ -752,7 +768,10 @@ export function Canvas({ view, pos, routes, frames, row, sel, fresh, touched, ma
     const w = node.measured.width ?? M.NODE_W;
     const h = node.measured.height ?? M.NODE_H;
     const zoom = Math.min(1.15, Math.max(0.95, flow.getZoom()));
-    flow.setCenter(node.internals.positionAbsolute.x + w / 2, node.internals.positionAbsolute.y + h / 2 + 45 / zoom, { zoom, duration: 650 });
+    // The run buttons along the top take some of the room above it, so it sits that much lower.
+    const pane = document.querySelector('.react-flow')?.getBoundingClientRect();
+    const lower = pane ? (roomAbove(pane) - 40) / 2 : 0;
+    flow.setCenter(node.internals.positionAbsolute.x + w / 2, node.internals.positionAbsolute.y + h / 2 + (45 - lower) / zoom, { zoom, duration: 650 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playNode, flow]);
   const frameActions = useMemo(() => ({ collapse: (id: string) => onExpand(id, false), open: onOpen }), [onExpand, onOpen]);

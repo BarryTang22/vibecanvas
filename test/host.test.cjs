@@ -211,6 +211,8 @@ if [ "$1" = "-p" ]; then
   exit 0
 fi
 printf 'ARGS:%s\\n' "$*" >> '${log}'
+# Like Claude Code, it takes what is typed a key at a time: a long request is not cut off at the terminal's line limit of 1024 letters.
+stty -icanon 2>/dev/null
 while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
 `,
     { mode: 0o755 }
@@ -1340,6 +1342,73 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   closed = JSON.parse(fs.readFileSync(chatFile, 'utf8'));
   assert.deepStrictEqual(closed.turns.map((t) => [t.id, t.title, t.error, t.steps]).slice(-1), [[numbered + 2, 'Rename the alert block, slow', 'Stopped: the window was closed before it finished.', ['Read src/camera.py']]]);
   assert.deepStrictEqual(closed.held, { sonnet: { id: 'conv-1', seen: numbered + 2 } });
+
+  // The run buttons above the map. Each runs its command as a task of its own, in the project folder or in the
+  // folder it names, and the canvas follows how the run goes: finished, failed with the number it gave, or stopped.
+  // (The map was taken away earlier on: one of its own is written for this, and taken away again after.)
+  const hadMap = fs.existsSync(path.join(dir, 'graph.json'));
+  const runMap = hadMap ? JSON.parse(fs.readFileSync(path.join(dir, 'graph.json'), 'utf8')) : { title: 'Run buttons', nodes: [{ id: 'camera', label: 'Camera', status: 'built' }], edges: [] };
+  fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
+  runMap.run = [
+    { name: 'Say hello', command: 'echo hello > said.txt', at: 'camera' },
+    { name: 'Fail on purpose', command: 'exit 3' },
+    { name: 'Keep going', command: 'sleep 30' },
+    { name: 'Where am I', command: 'pwd > where.txt', folder: 'sub' },
+  ];
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(runMap));
+  await until('the run buttons', () => (c.snapshot().runs || []).length === 4);
+  const runOf = (name) => c.snapshot().runs.find((b) => b.name === name);
+  const going = (name) => vscode.tasks.taskExecutions.filter((t) => t.task.definition.type === 'vibecanvas' && t.task.definition.name === name).length;
+  const said = () => (fs.existsSync(path.join(root, 'said.txt')) ? fs.readFileSync(path.join(root, 'said.txt'), 'utf8').trim() : '');
+  assert.deepStrictEqual(runOf('Say hello'), { name: 'Say hello', command: 'echo hello > said.txt', about: '', at: 'camera', original: 'echo hello > said.txt', state: 'idle' });
+  await c.onMessage({ type: 'run', name: 'Say hello' });
+  await until('a run that finishes', () => runOf('Say hello').state === 'done', 20000);
+  assert.strictEqual(said(), 'hello');
+  await c.onMessage({ type: 'run', name: 'Where am I' });
+  await until('a run in its own folder', () => runOf('Where am I').state === 'done', 20000);
+  assert.strictEqual(fs.realpathSync(fs.readFileSync(path.join(root, 'sub', 'where.txt'), 'utf8').trim()), fs.realpathSync(path.join(root, 'sub')));
+  await c.onMessage({ type: 'run', name: 'Fail on purpose' });
+  await until('a run that fails', () => runOf('Fail on purpose').state === 'failed', 20000);
+  assert.strictEqual(runOf('Fail on purpose').code, 3, 'with the number it ended with');
+  await c.onMessage({ type: 'run', name: 'Keep going' });
+  await until('a run that keeps going', () => runOf('Keep going').state === 'running' && going('Keep going') === 1, 20000);
+  await c.onMessage({ type: 'stopRun', name: 'Keep going' });
+  await until('stopped', () => runOf('Keep going').state === 'idle' && going('Keep going') === 0, 20000);
+  assert.strictEqual(runOf('Keep going').code, undefined, 'a stop is not a problem');
+  // Run again while it runs: the run before is stopped first, and one goes on.
+  await c.onMessage({ type: 'run', name: 'Keep going' });
+  await until('running', () => runOf('Keep going').state === 'running' && going('Keep going') === 1, 20000);
+  await c.onMessage({ type: 'run', name: 'Keep going' });
+  await until('running again', () => runOf('Keep going').state === 'running' && going('Keep going') === 1, 20000);
+  await sleep(1000);
+  assert.deepStrictEqual([runOf('Keep going').state, going('Keep going')], ['running', 1], 'and keeps going');
+  await c.onMessage({ type: 'stopRun', name: 'Keep going' });
+  await until('stopped again', () => runOf('Keep going').state === 'idle' && going('Keep going') === 0, 20000);
+
+  // The user's own words: run, and kept for the next press; Back to the original undoes that.
+  await c.onMessage({ type: 'run', name: 'Say hello', command: 'echo changed > said.txt' });
+  await until('the changed words run', () => runOf('Say hello').state === 'done' && said() === 'changed', 20000);
+  assert.deepStrictEqual([runOf('Say hello').command, runOf('Say hello').original], ['echo changed > said.txt', 'echo hello > said.txt']);
+  await c.onMessage({ type: 'resetRun', name: 'Say hello' });
+  assert.strictEqual(runOf('Say hello').command, 'echo hello > said.txt');
+  // Words kept without running them go when the map's own command is rewritten: they were a change to the old one.
+  await c.onMessage({ type: 'editRun', name: 'Say hello', command: 'echo kept > said.txt' });
+  assert.strictEqual(runOf('Say hello').command, 'echo kept > said.txt');
+  runMap.run[0].command = 'echo hello again > said.txt';
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(runMap));
+  await until('the rewritten command', () => runOf('Say hello').original === 'echo hello again > said.txt');
+  assert.strictEqual(runOf('Say hello').command, 'echo hello again > said.txt');
+  // Only what the map lists is run.
+  await c.onMessage({ type: 'run', name: 'Not on the map', command: 'echo no > nope.txt' });
+  await sleep(1500);
+  assert.ok(!fs.existsSync(path.join(root, 'nope.txt')));
+  delete runMap.run;
+  if (hadMap) fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(runMap));
+  else fs.rmSync(path.join(dir, 'graph.json'));
+  await until('no run buttons', () => c.snapshot().runs.length === 0);
+  fs.rmSync(path.join(root, 'said.txt'), { force: true });
+  fs.rmSync(path.join(root, 'sub'), { recursive: true, force: true });
+  console.log('RUN BUTTONS: yes');
 
   console.log('HOST TESTS PASSED');
 };

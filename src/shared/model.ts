@@ -85,6 +85,36 @@ export interface Graph {
   about: string;
   nodes: GraphNode[];
   edges: GraphEdge[];
+  /** The ways to run the project, shown as buttons above the map. Absent when the map does not say; empty when there is nothing to run. */
+  run?: RunCommand[];
+}
+
+/** One way to run the project: a button above the map that runs one command in a terminal. */
+export interface RunCommand {
+  /** What pressing it does, in a few everyday words, such as "Start the website". */
+  name: string;
+  /** One line, as typed in a terminal in the project folder, or in `folder`. */
+  command: string;
+  /** One everyday sentence on what happens when it runs. Empty when the map has none. */
+  about: string;
+  /** The block where the run starts, lit while the button is pointed at. */
+  at?: string;
+  /** The folder inside the project the command runs in, when it is not the project folder. */
+  folder?: string;
+  /** For a program that shows pages: the address to open in a browser while it runs. */
+  opens?: string;
+}
+
+/** idle: not run, or stopped. done: ran to the end without a problem. failed: ended with one. */
+export type RunState = 'idle' | 'running' | 'done' | 'failed';
+
+/** A run button as the canvas shows it. `command` is what it runs: the user's change to the command, when they made one. */
+export interface RunButton extends RunCommand {
+  /** The command as the map has it. */
+  original: string;
+  state: RunState;
+  /** The number a run that failed ended with, when it gave one. */
+  code?: number;
 }
 
 interface ItemBase {
@@ -283,6 +313,8 @@ export interface CanvasState {
   workingOn?: string | null;
   /** True until this project's map has been walked through once, so the first sight of it explains itself. */
   introduce?: boolean;
+  /** The ways to run the project, as buttons above the map, with how each one's last run went. */
+  runs?: RunButton[];
 }
 
 
@@ -538,7 +570,8 @@ export function modelPlan(s: Pick<AgentSettings, 'bestModel' | 'planModel' | 'ba
 /** plain asks the agent to reword the map for someone who does not program. */
 /** check tries the system and marks each block as working or not; it does not change code. */
 /** trace follows one real example through the system and writes down what each block makes of it; it does not change code either. */
-export type AgentTask = 'map' | 'sync' | 'build' | 'plain' | 'check' | 'trace';
+/** run writes the ways to run the project into the map, for the buttons above it; it changes nothing else. */
+export type AgentTask = 'map' | 'sync' | 'build' | 'plain' | 'check' | 'trace' | 'run';
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -575,7 +608,16 @@ export type WebviewMessage =
   | { type: 'proposalDiscard' }
   | { type: 'share' }
   | { type: 'introduced' }
-  | { type: 'getAgent' };
+  | { type: 'getAgent' }
+  /** Runs the command of one run button; with `command`, the user's own change to it, which is kept for next time. */
+  | { type: 'run'; name: string; command?: string }
+  | { type: 'stopRun'; name: string }
+  /** Keeps the user's change to a run button's command without running it. */
+  | { type: 'editRun'; name: string; command: string }
+  /** Puts a run button's command back to what the map says. */
+  | { type: 'resetRun'; name: string }
+  /** Opens the address a running program shows its pages at. */
+  | { type: 'openRun'; name: string };
 
 const ARROW = '→';
 export const edgeKey = (from: string, to: string): string => from + ARROW + to;
@@ -689,7 +731,85 @@ export function normalizeGraph(raw: unknown): { graph: Graph; problems: string[]
     const proof = proofList(e.proof);
     graph.edges.push({ from, to, label: str(e.label), ...(e.main === true ? { main: true } : {}), ...(proof.length ? { proof } : {}) });
   }
+  if (input.run !== undefined && input.run !== null) graph.run = runList(input.run, byId, problems);
   return { graph, problems };
+}
+
+// ---- ways to run it ----------------------------------------------------------
+
+/** The most run buttons shown above the map: a few, so they read at a glance. */
+export const RUN_MAX = 6;
+/** The longest command a run button takes, from the map or typed by the user: longer is no command anyone types. */
+export const RUN_LENGTH = 2000;
+/** The step offered for a map of code that does not say yet how the project is run. */
+export const RUN_STEP = 'Add ways to run it';
+
+/**
+ * The ways to run the project as the map lists them. One that could not be run as written is
+ * left out, and the problems say why: no name or command, more than one line, a name used twice,
+ * or a folder outside the project.
+ */
+function runList(raw: unknown, blocks: ReadonlyMap<string, GraphNode>, problems: string[]): RunCommand[] {
+  if (!Array.isArray(raw)) {
+    problems.push('"run" must be a list of run buttons; it was left out.');
+    return [];
+  }
+  const out: RunCommand[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    const entry = r && typeof r === 'object' ? r : {};
+    const name = str(entry.name).replace(/\s+/g, ' ');
+    const command = typeof entry.command === 'string' ? entry.command.replace(/\t/g, ' ').trim() : '';
+    if (!name || !command) {
+      problems.push('A run button has no "name" or no "command" and was left out.');
+      continue;
+    }
+    if (/[\r\n]/.test(command)) {
+      problems.push(`The run button "${name}" is more than one line and was left out.`);
+      continue;
+    }
+    if (/[\u0000-\u001f\u007f]/.test(command) || command.length > RUN_LENGTH) {
+      problems.push(`The run button "${name}" has a command that cannot be typed as it is and was left out.`);
+      continue;
+    }
+    if (out.some((o) => o.name.toLowerCase() === name.toLowerCase())) {
+      problems.push(`Two run buttons are called "${name}"; the second was left out.`);
+      continue;
+    }
+    const folder = str(entry.folder).replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+    if (folder.startsWith('/') || /^[A-Za-z]:/.test(folder) || folder.split('/').includes('..')) {
+      problems.push(`The run button "${name}" runs in a folder outside the project and was left out.`);
+      continue;
+    }
+    if (out.length === RUN_MAX) {
+      problems.push(`Only the first ${RUN_MAX} run buttons are shown.`);
+      break;
+    }
+    const at = str(entry.at);
+    if (at && !blocks.has(at)) problems.push(`The run button "${name}" names a block "${at}" that is not on the map.`);
+    const opens = str(entry.opens);
+    const web = /^https?:\/\/[^\s"'<>\\]+$/i.test(opens) ? opens : '';
+    if (opens && !web) problems.push(`The run button "${name}" opens "${opens}", which is not a web address.`);
+    out.push({
+      name,
+      command,
+      about: str(entry.about),
+      ...(at && blocks.has(at) ? { at } : {}),
+      ...(folder && folder !== '.' ? { folder } : {}),
+      ...(web ? { opens: web } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * What the agent is asked when a run button ended with a problem: which button, the command it
+ * ran and how it ended, so the agent can run it itself and see what goes wrong.
+ */
+export function runFixRequest(b: RunButton): string {
+  const where = b.folder ? ` in the folder ${b.folder}` : '';
+  const changed = b.command !== b.original ? ` (the user changed it from ${b.original})` : '';
+  const how = b.code !== undefined ? `stopped with exit code ${b.code}` : 'stopped with a problem';
+  return `Fix “${b.name}”. It runs ${b.command}${where}${changed}, and that ${how}. Run it yourself to see what goes wrong, and fix the project so the button works.`;
 }
 
 export function normalizeItems(raw: unknown): Item[] {
@@ -1788,8 +1908,9 @@ export interface NextStep {
 /**
  * What would move the project on from where it stands, most pressing first: repair what was
  * seen to fail, bring a lagging map back in step, hold a map against the code that never was,
- * look inside the largest part that is not drawn yet, try what has not been tried, build what is
- * only planned, watch one real case go through. At most three, so they read at a glance.
+ * have it say how the project is run, look inside the largest part that is not drawn yet, try
+ * what has not been tried, build what is only planned, watch one real case go through. At most
+ * three, so they read at a glance.
  */
 export function nextSteps(
   graph: Graph,
@@ -1811,9 +1932,11 @@ export function nextSteps(
     const mark = marks[n.id];
     if (mark?.broken.includes(n.id)) steps.push({ label: `Fix “${n.label}”`, task: 'build', text: fixRequest(n.label, mark.note) });
   }
-  // Updating the map also has it point to the code, so one of the two is offered, never both.
+  // Updating the map also has it point to the code and say how the project is run, so one of the three is offered, never two.
   if (stale) steps.push({ label: 'Update the map', task: 'sync' });
   else if (unproven) steps.push({ label: PROOF_STEP, task: 'sync' });
+  // Only for a map of code that is there: an example, or a plan not built yet, has nothing to run.
+  else if (!graph.run && Object.values(where).some((p) => p.files > 0)) steps.push({ label: RUN_STEP, task: 'run' });
   const closed = leaves.filter((n) => undrawn(n, 0, where[n.id]?.files));
   const largest = closed
     .filter((n) => here === undefined || (n.parent ?? null) === here)

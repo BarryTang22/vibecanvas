@@ -45,7 +45,7 @@ body {
 #app.no-side { grid-template-columns: minmax(0, 1fr); }
 
 /* The panel's own buttons. React Flow's controls keep their own look. */
-:where(#bar, #side, #empty, #popover, #activity, #ask, #tour, #proposal, #sketch) :is(button, select) {
+:where(#bar, #side, #empty, #popover, #activity, #ask, #tour, #proposal, #sketch, #runs) :is(button, select) {
   font: inherit;
   color: var(--btn2-fg);
   background: var(--btn2-bg);
@@ -54,7 +54,7 @@ body {
   padding: 3px 10px;
   cursor: pointer;
 }
-:where(#bar, #side, #empty, #popover, #activity, #ask, #tour, #proposal, #sketch) button:hover:not(:disabled) { filter: brightness(1.15); }
+:where(#bar, #side, #empty, #popover, #activity, #ask, #tour, #proposal, #sketch, #runs) button:hover:not(:disabled) { filter: brightness(1.15); }
 #app button:disabled { opacity: 0.5; cursor: default; }
 #app button.primary { background: var(--btn-bg); color: var(--btn-fg); }
 #app button.link { background: none; color: var(--link); padding: 0; border: 0; text-align: left; }
@@ -485,12 +485,13 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 /* ---- agent activity ---- */
 #activity {
   position: absolute;
-  top: 12px;
+  /* Below the run buttons, when there are any along the top of the map. */
+  top: calc(12px + var(--runs, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
   width: min(560px, calc(100% - 24px));
-  max-height: calc(100% - 24px);
+  max-height: calc(100% - 24px - var(--runs, 0px));
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -1110,7 +1111,7 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 /* Where the file just opened in VS Code sits on the map: a short line that goes away by itself. */
 #opened {
   position: absolute;
-  top: 12px;
+  top: calc(12px + var(--runs, 0px));
   left: 12px;
   z-index: 5;
   margin: 0;
@@ -1150,3 +1151,101 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
   #legend { display: none; }
   #ask { width: calc(100% - 96px); }
 }
+
+/* ---- the ways to run the project, along the top of the map ---- */
+
+#runs {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 7;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  /* Only the buttons take the pointer: the map between them can still be dragged. */
+  pointer-events: none;
+}
+#runs .run {
+  display: flex;
+  align-items: stretch;
+  height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 22%);
+  pointer-events: auto;
+}
+#runs .run.running { border-color: color-mix(in srgb, var(--built) 70%, var(--line)); background: color-mix(in srgb, var(--built) 14%, var(--panel)); }
+#runs .run.failed { border-color: color-mix(in srgb, var(--danger) 65%, var(--line)); }
+#runs .run:hover, #runs .run.open { border-color: var(--accent); }
+#app #runs .run > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 12px;
+}
+#app #runs .run > button:hover { filter: none; background: color-mix(in srgb, var(--fg) 10%, transparent); }
+#app #runs .run > button.go { padding-left: 10px; border-radius: 13px 0 0 13px; }
+#app #runs .run > button.more { padding: 0 8px 0 7px; border-left: 1px solid var(--line); border-radius: 0 13px 13px 0; }
+#app #runs .run > button.open { border-left: 1px solid var(--line); }
+#runs .go .name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#runs svg { flex: none; }
+#runs .icon { width: 10px; height: 10px; }
+#runs .icon.play { fill: var(--built); }
+#runs .icon.stop { fill: currentColor; }
+#runs .mark { width: 11px; height: 11px; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#runs .mark.done { stroke: var(--built); }
+#runs .mark.failed { stroke: var(--danger); }
+#runs .chevron { width: 9px; height: 9px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: 0.8; }
+#runs .run.open .chevron { transform: rotate(180deg); }
+#runs button.open svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The command of one button, to read and change before running it. Where it stands is set as it opens. */
+#runs .run-card {
+  position: absolute;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
+  pointer-events: auto;
+}
+#runs .run-card p { margin: 0; overflow-wrap: anywhere; }
+#runs .run-card .where { color: var(--muted); font-size: 12px; }
+#runs .run-card .problem { color: var(--vscode-errorForeground, #f48771); }
+#runs .run-card input.command {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--input-line);
+  border-radius: 3px;
+  background: var(--input-bg);
+  color: var(--input-fg);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+#runs .run-card input.command:focus { outline: none; border-color: var(--accent); }
+#runs .run-card .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#runs .run-card .actions button { display: inline-flex; align-items: center; gap: 6px; }
+#runs .run-card .actions .icon { width: 9px; height: 9px; }
+#runs .run-card .actions .primary .icon { fill: currentColor; }
+#runs .run-card .actions .link { margin-left: auto; }
+
+/* The overview of a large map stands below the run buttons too. */
+#stage .react-flow__panel.top { margin-top: calc(15px + var(--runs, 0px)); }
+/* The block where a run starts, while its button is pointed at. */
+.vc-node.lit { outline: 2px solid var(--built); outline-offset: 3px; }
