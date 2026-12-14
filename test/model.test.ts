@@ -5,6 +5,8 @@ import * as R from '../src/shared/requests.ts';
 import * as P from '../src/shared/proof.ts';
 import * as T from '../src/shared/trace.ts';
 import { sharedState } from '../src/shared/share.ts';
+import { linkTarget, parseInline, parseProse, proseText } from '../src/shared/prose.ts';
+import type { Block, Inline } from '../src/shared/prose.ts';
 import { graph as example } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -1752,3 +1754,150 @@ test('the model and the effort are picked from short lists, and what is set is s
   assert.equal(plan('opus', '', ''), 'Opus plans, draws the map and builds what is hard; your Claude Code default does the rest.');
   assert.equal(plan('', '', ''), 'Your Claude Code default does every task.');
 });
+
+// ---- what the agent wrote, read into something the canvas can lay out ----
+
+/** A run of words written back in a short form, so a test can say what it expects in one line. */
+const inWords = (nodes: Inline[]): string =>
+  nodes
+    .map((n) =>
+      n.type === 'text' ? n.text : n.type === 'code' ? `{${n.text}}` : n.type === 'break' ? '/' : n.type === 'link' ? `[${inWords(n.children)}]->${n.href}` : `<${n.type}>${inWords(n.children)}</${n.type}>`
+    )
+    .join('');
+/** The same for a whole answer: one line per part, lists and quotes indented. */
+const inOutline = (blocks: Block[], lead = ''): string[] =>
+  blocks.flatMap((b): string[] => {
+    switch (b.type) {
+      case 'heading':
+        return [`${lead}h${b.level} ${inWords(b.children)}`];
+      case 'paragraph':
+        return [`${lead}p ${inWords(b.children)}`];
+      case 'list':
+        return b.items.flatMap((item, i) => [`${lead}${b.ordered ? b.start + i + '.' : '-'}${item.checked === undefined ? '' : item.checked ? ' [x]' : ' [ ]'}`, ...inOutline(item.blocks, lead + '  ')]);
+      case 'code':
+        return [`${lead}code(${b.lang}) ${JSON.stringify(b.text)}`];
+      case 'quote':
+        return [`${lead}quote`, ...inOutline(b.blocks, lead + '  ')];
+      case 'table':
+        return [`${lead}table ${b.align.map((a) => a ?? '-').join(',')}`, ...[b.head, ...b.rows].map((row) => `${lead}  ${row.map(inWords).join(' | ')}`)];
+      case 'rule':
+        return [`${lead}rule`];
+    }
+  });
+
+test('the marks an agent writes inside a sentence are read as bold, links and so on', () => {
+  const read = (text: string) => inWords(parseInline(text));
+  assert.equal(read('**bold** and *italic* and `code` and ~~gone~~'), '<strong>bold</strong> and <em>italic</em> and {code} and <strike>gone</strike>');
+  assert.equal(read('***both***'), '<em><strong>both</strong></em>');
+  assert.equal(read('*a **b** c* and **a *b* c**'), '<em>a <strong>b</strong> c</em> and <strong>a <em>b</em> c</strong>');
+  assert.equal(read('__strong__ and _under_'), '<strong>strong</strong> and <em>under</em>');
+  assert.equal(read('**Note:** done, **"quoted"** too'), '<strong>Note:</strong> done, <strong>"quoted"</strong> too');
+  // Marks that are not marks stay the characters they are: sums, names of files, a tilde for "about".
+  assert.equal(read('2 * 3 * 4 = 24 and 3*4'), '2 * 3 * 4 = 24 and 3*4');
+  assert.equal(read('snake_case_name in my_file.py'), 'snake_case_name in my_file.py');
+  assert.equal(read('~about 5~ and **never closed and *also'), '~about 5~ and **never closed and *also');
+  assert.equal(read('\\*not this\\* and \\[x\\] and a\\b'), '*not this* and [x] and a\\b');
+  // Code keeps what is inside it as typed, marks included.
+  assert.equal(read('`a * b * c` and `` tick ` inside `` and `open'), '{a * b * c} and {tick ` inside} and `open');
+  // Links: written out, in pointed brackets, or bare in the text, without the full stop that ends the sentence.
+  assert.equal(read('see [the docs](https://example.com/a_(b)) now'), 'see [the docs]->https://example.com/a_(b) now');
+  assert.equal(read('[**bold** words](src/app.ts#L12 "a title")'), '[<strong>bold</strong> words]->src/app.ts#L12');
+  assert.equal(read('go to https://example.com/x?y=1. Then (https://a.test/b), ok'), 'go to [https://example.com/x?y=1]->https://example.com/x?y=1. Then ([https://a.test/b]->https://a.test/b), ok');
+  assert.equal(read('<https://a.test/x> or <mailto:me@example.com>'), '[https://a.test/x]->https://a.test/x or [me@example.com]->mailto:me@example.com');
+  assert.equal(read('[not a link] and [nor this]( and [a [b](x) c]'), '[not a link] and [nor this]( and [a [b]->x c]');
+  assert.equal(read('[outer https://in.test](https://out.test)'), '[outer https://in.test]->https://out.test', 'a link inside a link is only its words');
+  // A picture is not fetched. It becomes a link under the words that describe it.
+  assert.equal(read('![a cat](https://x.test/cat.png) and ![](pic.png)'), '[a cat]->https://x.test/cat.png and [pic.png]->pic.png');
+  // A line break stays one, however it was written.
+  assert.equal(read('one\ntwo  \nthree\\\nfour<br>five<BR/>six'), 'one/two/three/four/five/six');
+  // Tags are never made into anything: they come out as their letters. Named characters are read.
+  assert.equal(read('<b>bold</b> <img src=x onerror=alert(1)> <script>x</script>'), '<b>bold</b> <img src=x onerror=alert(1)> <script>x</script>');
+  assert.equal(read('&lt;div&gt; &amp; &copy; &#169; &#x41; &bogus; &constructor; &#0; &'), '<div> & © © A &bogus; &constructor; \ufffd &');
+});
+
+test('an answer is read into headings, paragraphs, lists, tables, code and quotes', () => {
+  const read = (text: string) => inOutline(parseProse(text));
+  assert.deepEqual(
+    read('## Summary\nI changed **two things**:\n- Added the event log\n- Fixed `main.py`\n  - a nested point\n\n  still the second item\n\n1. First\n2. Second\n   - under two\n3. Third\n\nDone.'),
+    [
+      'h2 Summary',
+      'p I changed <strong>two things</strong>:',
+      '-', '  p Added the event log',
+      '-', '  p Fixed {main.py}', '  -', '    p a nested point', '  p still the second item',
+      '1.', '  p First',
+      '2.', '  p Second', '  -', '    p under two',
+      '3.', '  p Third',
+      'p Done.',
+    ]
+  );
+  // Headings: with marks before them, closed with marks after them, or underlined.
+  assert.deepEqual(read('# One #\n###### Six\n####### seven\n#hashtag\n\nTitle\n=====\nSub\n---\n##\n'), ['h1 One', 'h6 Six', 'p ####### seven/#hashtag', 'h1 Title', 'h2 Sub', 'h2 ']);
+  // A list written a little further in than its item's number is still a list inside that item.
+  assert.deepEqual(read('1. one\n  - inside one\n2. two\n\n5) five\n6) six'), ['1.', '  p one', '  -', '    p inside one', '2.', '  p two', '5.', '  p five', '6.', '  p six']);
+  // Another bullet starts another list; a list of things to do says which are done.
+  assert.deepEqual(read('- [ ] to do\n- [x] done\n* other\n+ third'), ['- [ ]', '  p to do', '- [x]', '  p done', '-', '  p other', '-', '  p third']);
+  // A sentence carried on without indentation belongs to its item; a heading ends the list.
+  assert.deepEqual(read('- a\ncarried on\n- b\n# next'), ['-', '  p a/carried on', '-', '  p b', 'h1 next']);
+  // Only a list that starts at 1 can follow a sentence without a blank line between.
+  assert.deepEqual(read('It was\n2026. A good year.\n1. really'), ['p It was/2026. A good year.', '1.', '  p really']);
+  // Tables: which side each column keeps to, a bar inside a cell, rows that are too short or too long.
+  assert.deepEqual(read('| Block | Status | Notes |\n|:------|:------:|------:|\n| Camera | built | ok |\n| Door \\| lock | planned |\n| `a` | b | c | d |\n\nAfter.'), [
+    'table left,center,right',
+    '  Block | Status | Notes',
+    '  Camera | built | ok',
+    '  Door | lock | planned | ',
+    '  {a} | b | c',
+    'p After.',
+  ]);
+  assert.deepEqual(read('a | b\n--|--\n1 | 2\n- then a list'), ['table -,-', '  a | b', '  1 | 2', '-', '  p then a list']);
+  assert.deepEqual(read('text | with a bar\nno table here'), ['p text | with a bar/no table here']);
+  // Code between fences is kept as typed; one that is never closed runs to the end.
+  assert.deepEqual(read('Before\n```python title\ndef f():\n    return "**not bold**"\n```\nafter'), ['p Before', 'code(python) "def f():\\n    return \\"**not bold**\\""', 'p after']);
+  assert.deepEqual(read('~~~\n```\n~~~\n  ```\n  never closed\n    kept going'), ['code() "```"', 'code() "never closed\\n  kept going"']);
+  assert.deepEqual(read('```one line of code```'), ['p {one line of code}']);
+  // Quotes, and the lines that part one section from the next.
+  assert.deepEqual(read('> quoted **words**\n> - a point\n\n***\n- - -\n___'), ['quote', '  p quoted <strong>words</strong>', '  -', '    p a point', 'rule', 'rule', 'rule']);
+  // Text pushed in with spaces or tabs is ordinary text, not code.
+  assert.deepEqual(read('    four spaces\n\ta tab\r\nand a Windows line end'), ['p four spaces/a tab/and a Windows line end']);
+  assert.deepEqual(read(''), []);
+  assert.deepEqual(read('  \n\n\t\n'), []);
+  // Lists nested beyond reason are kept as plain lines.
+  const deep = Array.from({ length: 14 }, (_, i) => '  '.repeat(i) + '- level ' + i).join('\n');
+  assert.equal(read(deep).pop(), ' '.repeat(18) + 'p level 8/- level 9/- level 10/- level 11/- level 12/- level 13');
+});
+
+test('an answer as plain words: what the small card shows of it', () => {
+  const said = (text: string) => proseText(parseProse(text));
+  assert.equal(said('## What I changed\n\nI added an **event log**, and fixed `main.py`.\n\n- [x] one\n- two\n  - inside\n\n3. three\n4. four'), 'What I changed\nI added an event log, and fixed main.py.\n☑ one\n• two\n  • inside\n3. three\n4. four');
+  assert.equal(said('| a | b |\n|---|---|\n| 1 | [two](https://x.test) |\n\n---\n\n> said\n\n```\ncode\n```'), 'a · b\n1 · two\nsaid\ncode');
+  assert.equal(said('Plain words stay\nas they are.'), 'Plain words stay\nas they are.');
+  assert.equal(said(''), '');
+});
+
+test('a link in an answer leads to the web or into the project, and nowhere else', () => {
+  assert.deepEqual(linkTarget('https://example.com/a?b=1#c'), { kind: 'web', url: 'https://example.com/a?b=1#c' });
+  assert.deepEqual(linkTarget(' HTTP://Example.com '), { kind: 'web', url: 'HTTP://Example.com' });
+  assert.deepEqual(linkTarget('mailto:me@example.com'), { kind: 'web', url: 'mailto:me@example.com' });
+  assert.deepEqual(linkTarget('src/app.ts'), { kind: 'file', path: 'src/app.ts' });
+  assert.deepEqual(linkTarget('./src/app.ts:42'), { kind: 'file', path: 'src/app.ts', line: 42 });
+  assert.deepEqual(linkTarget('src/app.ts:42:7'), { kind: 'file', path: 'src/app.ts', line: 42 });
+  assert.deepEqual(linkTarget('src/app.ts#L12-L20'), { kind: 'file', path: 'src/app.ts', line: 12 });
+  assert.deepEqual(linkTarget('docs/My%20Notes.md'), { kind: 'file', path: 'docs/My Notes.md' });
+  for (const href of [
+    'javascript:alert(1)', 'JaVaScRiPt:alert(1)', ' javascript:alert(1)', 'data:text/html,<script>x</script>', 'vbscript:x', 'command:workbench.action.reloadWindow',
+    'vscode://file/etc/passwd', 'file:///etc/passwd', '/etc/passwd', '//evil.test/x', '../outside.txt', 'src/../../outside', 'docs/%2e%2e/%2e%2e/x', 'C:\\Windows',
+    'https://', 'https:// spaced', 'ftp://x.test/y', '#heading', 'two words.md', '',
+  ]) {
+    assert.equal(linkTarget(href), null, href);
+  }
+});
+
+test('a very long or very strange answer is still read quickly', () => {
+  const started = Date.now();
+  for (const piece of ['*a ', '**a ', '[', '[a](', '`a ``b ', '_a_b_', '<', '&', 'https://', '| a ', '- ', '> ', '~~a ', '\\']) {
+    parseProse(piece.repeat(4000));
+    parseProse((piece + '\n').repeat(4000));
+  }
+  assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
+});
+

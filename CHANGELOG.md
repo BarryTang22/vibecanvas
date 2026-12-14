@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- **Answers at the side.** What the agent answers is no longer squeezed into the card over the
+  map. The card shows the first lines and stays small. Press them, or **Show details**, and the
+  whole answer opens at the side of the map, where there is room to read it, and the map makes
+  room beside it. **Show less** puts it back in the card.
+- **Laid out to be read.** The answer is shown with its headings, bold words, lists, tables, code
+  and links, where it used to show the marks the agent types for them (`##`, `**`, `|`). A web
+  link opens in your browser and a link to a file of the project opens that file. Nothing else in
+  an answer can be pressed, and anything written as HTML is shown as typed.
+- The steps the agent took and the commands it could not run are at the side too. With a block
+  picked on the map, two tabs go between the block and the answer. A task started while an answer
+  is open shows its progress there.
+
 ## 0.2.2
 
 - A model's family name typed with a slip in it, in the VS Code settings or in the boxes earlier

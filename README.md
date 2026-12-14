@@ -70,7 +70,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.2.vsix
+code --install-extension vibecanvas-0.3.0.vsix
 ```
 
 ## Use
@@ -149,6 +149,11 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
+- **Answers at the side.** The card over the map shows the first lines of what the agent
+  answered, and stays small. Press them, or **Show details**, and the whole answer opens at the
+  side of the map, laid out to be read, with its headings, lists and tables, and with every step
+  the agent took. The map makes room beside it. Pick a block and two tabs go between the block
+  and the answer. **Show less** puts the answer back in the card.
 - **Undo.** Before the agent changes code, the canvas saves a restore point. When the task is done
   it says how many files changed and in which blocks, marks those blocks on the map, and offers
   **Undo** (then **Redo**) on the result card and in the toolbar.
@@ -247,7 +252,8 @@ its progress shown on the canvas; Codex runs in a VS Code terminal. Any other ag
 ### Where the agent runs
 
 **Claude Code works in the background.** A card on the canvas shows what it is doing, step by step,
-then its closing message. **Stop** ends it. Nothing opens in the terminal.
+then the first lines of its answer. Press the answer, or **Show details**, to read all of it at
+the side of the map. **Stop** ends it. Nothing opens in the terminal.
 
 In the background it can read and edit files in the project without asking, because starting the
 task is the permission. Tasks that only touch the map (**Map this project**, **Draw what is
@@ -260,7 +266,7 @@ programs, but cannot install packages or touch anything else on the machine. For
 card's details and choose **Continue in terminal**, which opens the same conversation in a VS Code
 terminal where Claude Code asks for each permission as usual. To keep the agent from running
 anything, set **Agent → May it try what it builds** to No (or **Settings → VibeCanvas → Let Agent
-Try**); then commands are refused and listed on the card. The sandbox is not available on Windows,
+Try**); then commands are refused and listed in the card's details. The sandbox is not available on Windows,
 where the agent never runs commands in the background.
 
 To always use a terminal instead, set **Settings → VibeCanvas → Run Agent In** to `terminal`.
@@ -413,6 +419,11 @@ How it behaves:
   workspace. Files the project's .gitignore excludes, `node_modules` and virtual environments are
   not part of a restore point, so they are neither restored nor removed. Undo covers the agent's
   last task only, and takes back your own edits made since it started.
+- An answer at the side is laid out from the marks agents usually write (Markdown): headings,
+  bold, lists, tables, code, quotes and links. A picture in an answer is shown as a link to it,
+  and anything written as HTML is shown as typed. A link to a web address opens in your browser
+  and a link to a file of the project opens that file; any other link is shown as plain words.
+  The canvas keeps the answer to the last task only.
 - With an agent connected, requests are sent from the bar under the map. The panel's own request
   boxes appear only when no agent was found, for copying a prompt by hand.
 - A sketch is planned as a whole and never built as drawn, so its blocks cannot be sent one by one.

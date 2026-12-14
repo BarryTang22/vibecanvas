@@ -3,11 +3,12 @@ import { useReactFlow } from '@xyflow/react';
 import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
 import * as T from '../shared/trace.ts';
-import type { Activity, CanvasState, FileOpened, Item, LastChange, Layout, SettingKey } from '../shared/model.ts';
+import type { CanvasState, FileOpened, Item, Layout, SettingKey } from '../shared/model.ts';
 import * as R from '../shared/requests.ts';
 import { post, ReadOnly, shared, vscode } from './vscode.ts';
 import { Canvas, inSight } from './Canvas.tsx';
 import { Details, FileLink, Requests } from './Side.tsx';
+import { ActivityCard, ReplyPanel, activityState } from './Reply.tsx';
 
 export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
 
@@ -35,6 +36,10 @@ export function App() {
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const [fitKey, setFitKey] = useState(0);
   const [sideOpen, setSideOpen] = useState(false);
+  /** True while the agent's answer is read at the side, where there is room to lay it out, in place of the small card over the map. */
+  const [reading, setReading] = useState(false);
+  /** What was picked on the map when the user chose to see the answer in its place. Picking something else shows that. */
+  const [answerOver, setAnswerOver] = useState<Selection>(null);
   /** Blocks opened in place on the current level. */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [fitTo, setFitTo] = useState<string | null>(null);
@@ -435,6 +440,18 @@ export function App() {
     return () => document.removeEventListener('keydown', onKey);
   }, [popover, sel, view, goTo, tourStep]);
 
+  // A task that is gone leaves nothing to read at the side, and the next one starts as the small card again.
+  const hasActivity = !!remote?.activity;
+  useEffect(() => {
+    if (!hasActivity) setReading(false);
+  }, [hasActivity]);
+  // A task that starts is what the side shows from then on, where the answers are being read there.
+  const taskStarted = remote?.activity?.running ? remote.activity.startedAt ?? 0 : null;
+  useEffect(() => {
+    if (taskStarted !== null) setAnswerOver(sel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskStarted]);
+
   if (!remote || !graph || !view || !index || !layout) return null;
 
   const labelOf = (id: string) => index.byId.get(id)?.label ?? id;
@@ -485,7 +502,11 @@ export function App() {
   // The side panel stays out of the way until there is something to show in it.
   // With an agent connected a sketch is not a list of requests: it is on the canvas, and its bar is below it.
   const unlisted = new Set(agentName ? items.filter((i) => sketched.has(i.id) || i.state === 'planned').map((i) => i.id) : []);
-  const showSide = !empty && (!!sel || items.length > unlisted.size || remote.awaitingAgent || (sideOpen && !agentName && !frozen));
+  // The agent's answer, once the user has moved it there, has the side to itself until something on the map is picked.
+  const readingNow = reading && !!remote.activity;
+  const showAnswer = readingNow && (!sel || (sel.type === answerOver?.type && sel.id === answerOver.id));
+  const showSide = readingNow || (!empty && (!!sel || items.length > unlisted.size || remote.awaitingAgent || (sideOpen && !agentName && !frozen)));
+  const selName = !sel ? '' : sel.type === 'edge' ? 'Connection' : view.stubs.find((s) => s.id === sel.id)?.label || index.byId.get(sel.id)?.label || view.nodes.find((n) => n.id === sel.id)?.label || 'Block';
   // A map that points to the code is judged by it: what was not found is listed. One that never did is only offered the check.
   const proven = !!proof && !proof.bare && proof.need > 0;
   const gaps = proven ? proof.gaps : [];
@@ -550,7 +571,7 @@ export function App() {
 
   return (
     <ReadOnly.Provider value={frozen}>
-    <div id="app" className={[showSide ? '' : 'no-side', frozen ? 'shared' : ''].join(' ').trim() || undefined}>
+    <div id="app" className={[showSide ? '' : 'no-side', readingNow ? 'reading' : '', frozen ? 'shared' : ''].filter(Boolean).join(' ') || undefined}>
       <header id="bar">
         <nav id="crumbs" aria-label="Where you are in the system">
           {chain.map((c, i) => (
@@ -805,12 +826,17 @@ export function App() {
       )}
 
       <main id="stage">
-        {remote.activity && (
+        {remote.activity && !readingNow && (
           <ActivityCard
             activity={remote.activity}
             agentName={agentName ?? 'The agent'}
             change={remote.lastChange}
             names={(remote.lastChange?.blocks ?? []).map(labelOf)}
+            onRead={() => {
+              setPopover(null);
+              setAnswerOver(sel);
+              setReading(true);
+            }}
           />
         )}
         {!empty && openedNote && !tourStep && !remote.activity && (
@@ -849,10 +875,12 @@ export function App() {
             drawnAs={proposal ? 'Suggested, not built yet' : sketch ? 'Your sketch, not built yet' : 'Requested by you'}
             fitKey={fitKey}
             // The bars under the map differ in height, so the map is fitted again when one takes another's place.
-            softFitKey={(showSide ? 1 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0)}
+            softFitKey={(showSide ? 1 : 0) + (readingNow ? 8 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0)}
             labels={labels}
             onSelect={(next) => {
               setSel(next);
+              // Something picked on the map is what the side shows, also when it was picked before.
+              setAnswerOver(null);
               setPopover(null);
               if (next?.type === 'node') follow(next.id);
             }}
@@ -951,7 +979,28 @@ export function App() {
 
       {showSide && (
         <aside id="side">
-          <section id="details">
+          {readingNow && sel && (
+            // With something picked on the map as well, the side shows one of the two, and says which.
+            <div className="tabs" role="tablist" aria-label="What the side shows">
+              <button type="button" role="tab" aria-selected={showAnswer} className={activityState(remote.activity!)} onClick={() => setAnswerOver(sel)}>
+                <span className="dot" aria-hidden="true" />
+                <span className="name">{agentName ?? 'The agent'}</span>
+              </button>
+              <button type="button" role="tab" aria-selected={!showAnswer} onClick={() => setAnswerOver(null)}>
+                <span className="name">{selName}</span>
+              </button>
+            </div>
+          )}
+          {showAnswer && (
+            <ReplyPanel
+              activity={remote.activity!}
+              agentName={agentName ?? 'The agent'}
+              change={remote.lastChange}
+              names={(remote.lastChange?.blocks ?? []).map(labelOf)}
+              onLess={() => setReading(false)}
+            />
+          )}
+          <section id="details" hidden={showAnswer}>
             <Details
               key={sel ? sel.type + ':' + sel.id : 'level:' + (view.level ?? '')}
               graph={graph}
@@ -1201,99 +1250,6 @@ function AskBar(props: {
         </svg>
       </button>
     </form>
-  );
-}
-
-function ActivityCard({ activity: a, agentName, change, names }: { activity: Activity; agentName: string; change: LastChange | null; names: string[] }) {
-  const [open, setOpen] = useState(false);
-  // The model and, when the user set one, the effort this task was started with.
-  const said = [a.model, a.effort ? `${(M.EFFORT_LABEL[a.effort as M.Effort] ?? a.effort).toLowerCase()} effort` : ''].filter(Boolean).join(', ');
-  const who = agentName + (said ? ` (${said})` : '');
-  const last = a.steps[a.steps.length - 1];
-  const state = a.running ? 'running' : a.error ? 'failed' : 'done';
-  // While it works, the card counts the time so a long task does not look stuck.
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!a.running) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [a.running]);
-  const time = a.running ? (a.startedAt ? M.duration(Math.max(0, now - a.startedAt)) : '') : a.tookMs !== undefined ? `took ${M.duration(a.tookMs)}` : '';
-  const where = names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(names.length === 2 ? ' and ' : ', ');
-  return (
-    <section id="activity" className={state} aria-live="polite" aria-label="Agent activity">
-      <div className="head">
-        <span className="dot" aria-hidden="true" />
-        <span className="title">
-          <strong>{a.running ? `${who} is working` : a.error ? 'Stopped' : 'Done'}</strong>
-          <span className="task">{a.title}</span>
-        </span>
-        {time && <span className="time">{time}</span>}
-        {a.running ? (
-          <button type="button" onClick={() => post({ type: 'stopAgent' })}>
-            Stop
-          </button>
-        ) : (
-          <button type="button" title="Hide this" aria-label="Hide agent activity" onClick={() => post({ type: 'dismissActivity' })}>
-            ×
-          </button>
-        )}
-      </div>
-      {a.running && <p className="now">{last ?? 'Starting…'}</p>}
-      {a.error && <p className="problem">{a.error}</p>}
-      {!a.running && !a.error && a.reply && <p className={open ? 'reply' : 'reply clipped'}>{a.reply}</p>}
-      {!a.running && change && (change.files > 0 || change.undone) && (
-        <p className="changed">
-          {change.undone
-            ? 'Undone. The project is back to how it was before.'
-            : `Changed ${plural(change.files, 'file')}${where ? ` in ${where}` : ''}. The blocks are marked on the map.`}
-          <button type="button" onClick={() => post({ type: 'undoChange' })}>
-            {change.undone ? 'Redo' : 'Undo'}
-          </button>
-        </p>
-      )}
-      {a.denied.length > 0 && (
-        <div className="denied">
-          <p>
-            It could not run {plural(a.denied.length, 'command')} from here, so this may be unfinished or untested. In a terminal it can ask
-            your permission and carry on.
-          </p>
-          {open && (
-            <ul>
-              {a.denied.map((d, i) => (
-                <li key={i}>
-                  <code>{d}</code>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-      {open && a.steps.length > 0 && (
-        <ol className="steps">
-          {a.steps.map((s, i) => (
-            <li key={i}>{s}</li>
-          ))}
-        </ol>
-      )}
-      <div className="foot">
-        {(a.steps.length > 0 || a.reply.length > 160) && (
-          <button className="link" type="button" onClick={() => setOpen(!open)}>
-            {open ? 'Show less' : `Show details (${plural(a.steps.length, 'step')})`}
-          </button>
-        )}
-        {!a.running && a.canContinue && (a.denied.length > 0 || open) && (
-          <button
-            className={a.denied.length ? 'primary' : undefined}
-            type="button"
-            onClick={() => post({ type: 'continueInTerminal' })}
-            title="Opens this conversation in a VS Code terminal, where the agent can ask your permission to run commands"
-          >
-            Continue in terminal
-          </button>
-        )}
-      </div>
-    </section>
   );
 }
 

@@ -24,7 +24,9 @@ to the program's path when it is somewhere else.
   `proof.ts`: looking up, in the code, the places the map points to. `trace.ts`: a real example
   followed through the system (the canvas says "a real example"; the code says trace, because
   `example` already names the sample map): reading what the agent wrote down, and walking it
-  across a level of the map.
+  across a level of the map. `prose.ts`: reading the Markdown of an agent's answer into a small
+  tree, and deciding where a link in it may lead. It never makes HTML: `src/webview/Reply.tsx`
+  draws the tree with React, so a tag in an answer comes out as text.
 - `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
 - `src/webview/` is the canvas, built with React and React Flow.
 - `test/` holds the three test suites, with made-up projects to run them on.

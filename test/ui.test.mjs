@@ -376,6 +376,15 @@ test('flags, errors and the empty state', async () => {
   await open({ ...none, agentRunning: true });
   assert.match(await page.locator('#empty').innerText(), /Claude Code is working/);
 
+  // Before there is a map, what the agent is doing can be watched at the side all the same.
+  await open({ ...none, agentRunning: true, activity: { title: 'Map this project', model: 'opus', running: true, steps: ['Read main.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } });
+  await page.locator('#activity').getByRole('button', { name: 'Show details (1 step)' }).click();
+  assert.deepEqual(await page.locator('#reply .steps li').allInnerTexts(), ['Read main.py']);
+  assert.match(await page.locator('#empty').innerText(), /Claude Code is working/);
+  await page.evaluate(() => window.__push({ agentRunning: false, activity: null }));
+  await page.locator('#reply').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#side').count(), 0);
+
   // No agent installed: manual setup is still offered.
   await open({ ...none, agents: [], agent: null });
   await page.getByRole('button', { name: 'Get Claude Code' }).click();
@@ -408,14 +417,32 @@ test('agent activity: progress, stop, result and commands it could not run', asy
   assert.match(await card.innerText(), /The map now includes the event log/);
   assert.match(await card.innerText(), /could not run 1 command from here/);
   assert.doesNotMatch(await card.innerText(), /python3 main\.py/, 'the command itself is a detail');
-  await card.getByRole('button', { name: /Show details \(4 steps\)/ }).click();
-  assert.match(await card.innerText(), /python3 main\.py/);
-  assert.match(await card.innerText(), /Wrote \.vibecanvas\/graph\.json/);
+  await page.waitForTimeout(300);
   await shot('8-agent-finished');
+  // With commands it could not run, carrying on in a terminal is offered on the card itself.
   await card.getByRole('button', { name: 'Continue in terminal' }).click();
   assert.deepEqual(await sent('continueInTerminal'), [{ type: 'continueInTerminal' }]);
-  await card.getByRole('button', { name: 'Hide agent activity' }).click();
+  // The details open at the side, where there is room for them: the card over the map stays small.
+  await card.getByRole('button', { name: /Show details \(4 steps\)/ }).click();
+  const panel = page.locator('#reply');
+  await panel.waitFor();
+  assert.equal(await card.count(), 0, 'the card steps aside for the panel');
+  assert.match(await panel.innerText(), /The map now includes the event log\.\nI could not run the script to check it\./);
+  assert.match(await panel.innerText(), /could not run 1 command from here/);
+  assert.match(await panel.innerText(), /python3 main\.py/);
+  assert.doesNotMatch(await panel.innerText(), /Wrote \.vibecanvas\/graph\.json/, 'the steps wait behind a link of their own');
+  await panel.getByRole('button', { name: 'What it did (4 steps)' }).click();
+  assert.match(await panel.innerText(), /Wrote \.vibecanvas\/graph\.json/);
+  await page.waitForTimeout(300);
+  await shot('8a-agent-finished-details');
+  await panel.getByRole('button', { name: 'Continue in terminal' }).click();
+  assert.equal((await sent('continueInTerminal')).length, 2);
+  await panel.getByRole('button', { name: 'Hide agent activity' }).click();
   assert.deepEqual(await sent('dismissActivity'), [{ type: 'dismissActivity' }]);
+  // The task is taken away, as VS Code's side does on that message. The next one starts as the small card again.
+  await page.evaluate(() => window.__push({ activity: null }));
+  await panel.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#side').count(), 0);
 
   // A task that changed code says where, marks those blocks, and can be undone and redone.
   const change = { title: 'Ignore low confidence', files: 2, blocks: ['decide', 'head'], undone: false };
@@ -435,6 +462,196 @@ test('agent activity: progress, stop, result and commands it could not run', asy
   await page.evaluate((a) => window.__push({ activity: a, lastChange: null }), { ...activity, running: false, steps: [], error: 'Stopped.', canContinue: false });
   await card.getByText('Stopped.').waitFor();
   assert.match(await card.getAttribute('class'), /failed/);
+});
+
+test('a long answer is read at the side, laid out, while the card over the map stays small', async () => {
+  const reply = [
+    '## What I changed',
+    '',
+    'I added an **event log** so every decision the door makes is written down, and fixed a slip in `main.py`.',
+    '',
+    '### The parts I touched',
+    '',
+    '- **Decision rules** now records *why* it opened or stayed shut',
+    '- **Pet door** reads the log before it moves',
+    '  - it waits 2 seconds after the last entry',
+    '  - a stuck door is reported once, not every second',
+    '- Phone alert is ~~unchanged~~ told about low confidence too',
+    '',
+    '| Block | Before | After |',
+    '|:------|:------:|------:|',
+    '| Decision rules | no record | writes each decision |',
+    '| Pet door | moved at once | waits for the log |',
+    '| Phone alert | cats only | cats and `low confidence` |',
+    '',
+    '### How to try it',
+    '',
+    '1. Open the camera page',
+    '2. Hold up a photo of a cat',
+    '3. Watch the log fill in:',
+    '',
+    '```text',
+    '12:01:07  cat  0.93  door opened',
+    '12:01:19  dog  0.88  door stayed shut',
+    '```',
+    '',
+    '> I could not run the camera here, so the last step is untested.',
+    '',
+    '- [x] Event log written',
+    '- [ ] Tried with a real camera',
+    '',
+    'More about the format is in [the notes](docs/log-format.md) and at https://example.com/logs.',
+  ].join('\n');
+  const activity = {
+    title: 'Keep a record of every decision the door makes, and tell me how to try it', model: 'opus', running: false,
+    steps: ['Read main.py', 'Searched for **/*.py', 'Wrote src/log.py', 'Wrote main.py', 'Wrote .vibecanvas/graph.json'],
+    reply, error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 157000,
+  };
+  await open({ ...base, activity });
+  await page.waitForSelector('.vc-node');
+  const card = page.locator('#activity');
+  const panel = page.locator('#reply');
+  const inSight = (edge) => page.waitForFunction((x) => [...document.querySelectorAll('.vc-node')].every((n) => n.getBoundingClientRect().right <= x), edge);
+
+  // The card shows the first lines as plain words, without the marks the agent wrote, and stays small.
+  const first = await card.locator('.reply').innerText();
+  assert.match(first, /^What I changed\nI added an event log so every decision/);
+  assert.doesNotMatch(first, /[#*`|]/, 'no marks left in what the card shows');
+  assert.ok((await card.boundingBox()).height < 170, 'three lines of the answer at most');
+  assert.equal(await card.getByRole('button', { name: 'Continue in terminal' }).count(), 0, 'kept for the side, unless a command was refused');
+  assert.equal(await page.locator('#side').count(), 0);
+  await page.waitForTimeout(300);
+  await shot('8c-long-answer-on-the-card');
+
+  // Pressing the answer moves it to the side, and the map makes room beside it.
+  await page.getByRole('button', { name: '1 file not on the map' }).click();
+  await page.locator('#popover').waitFor();
+  // The list that is open covers the right half of the card; the answer is pressed where it shows.
+  await card.locator('.reply').click({ position: { x: 30, y: 10 } });
+  await panel.waitFor();
+  assert.equal(await card.count(), 0, 'the card over the map steps aside');
+  assert.equal(await page.locator('#popover').count(), 0, 'and so does a list that was open');
+  assert.match(await page.locator('#app').getAttribute('class'), /reading/);
+  assert.equal(await page.evaluate(() => document.activeElement?.className), 'body', 'the keyboard carries on in the answer');
+  const side = await page.locator('#side').boundingBox();
+  assert.ok(side.width === 440 && side.x === 840, 'the side is wider while an answer is read there');
+  await inSight(side.x);
+  assert.match(await panel.locator('.head').innerText(), /^Done\s+Keep a record of every decision the door makes, and tell me how to try it\s+took 2 min 37 s/);
+
+  // The answer as the agent meant it to be read.
+  const prose = panel.locator('.prose');
+  assert.deepEqual(await prose.locator('h3, h4, h5').evaluateAll((els) => els.map((e) => e.tagName + ' ' + e.textContent)), ['H4 What I changed', 'H5 The parts I touched', 'H5 How to try it']);
+  assert.deepEqual(await prose.locator('strong').allInnerTexts(), ['event log', 'Decision rules', 'Pet door']);
+  assert.deepEqual(await prose.locator('em').allInnerTexts(), ['why']);
+  assert.deepEqual(await prose.locator('s').allInnerTexts(), ['unchanged']);
+  assert.deepEqual(await prose.locator('p code, td code').allInnerTexts(), ['main.py', 'low confidence']);
+  assert.equal(await prose.locator('ul > li').count(), 7);
+  assert.deepEqual(await prose.locator('ul ul > li').allInnerTexts(), ['it waits 2 seconds after the last entry', 'a stuck door is reported once, not every second']);
+  assert.deepEqual(await prose.locator('ol > li').allInnerTexts(), ['Open the camera page', 'Hold up a photo of a cat', 'Watch the log fill in:']);
+  assert.deepEqual(await prose.locator('th').allInnerTexts(), ['Block', 'Before', 'After']);
+  assert.deepEqual(await prose.locator('tbody tr').nth(2).locator('td').allInnerTexts(), ['Phone alert', 'cats only', 'cats and low confidence']);
+  assert.deepEqual(await prose.locator('tbody tr').first().locator('td').evaluateAll((els) => els.map((e) => getComputedStyle(e).textAlign)), ['left', 'center', 'right']);
+  assert.equal(await prose.locator('pre code').innerText(), '12:01:07  cat  0.93  door opened\n12:01:19  dog  0.88  door stayed shut');
+  assert.equal(await prose.locator('blockquote').innerText(), 'I could not run the camera here, so the last step is untested.');
+  assert.deepEqual(await prose.locator('li.task').evaluateAll((els) => els.map((e) => e.querySelector('.box').getAttribute('aria-label') + ': ' + e.querySelector('p').textContent)), ['Done: Event log written', 'To do: Tried with a real camera']);
+  assert.doesNotMatch(await prose.innerText(), /\*\*|##|```|~~|\|--|\]\(/, 'none of the marks are shown as typed');
+  assert.ok(await panel.locator('.body').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing in the answer is wider than the panel');
+  // A web address opens outside; a path in the project opens that file.
+  assert.equal(await prose.locator('a').getAttribute('href'), 'https://example.com/logs');
+  await prose.getByRole('button', { name: 'the notes' }).click();
+  assert.deepEqual(await sent('openFile'), [{ type: 'openFile', path: 'docs/log-format.md' }]);
+  await page.waitForTimeout(300);
+  await shot('8d-answer-at-the-side');
+
+  // What the agent did is one press further, and where it changed the code is said here too.
+  assert.equal(await panel.locator('.steps').count(), 0);
+  await panel.getByRole('button', { name: 'What it did (5 steps)' }).click();
+  assert.deepEqual(await panel.locator('.steps li').allInnerTexts(), activity.steps);
+  await panel.getByRole('button', { name: 'Hide the steps' }).click();
+  assert.equal(await panel.locator('.steps').count(), 0);
+  await page.evaluate(() => window.__push({ lastChange: { title: 'Keep a record', files: 3, blocks: ['decide', 'door'], undone: false } }));
+  await panel.getByText('Changed 3 files in Decision rules and Pet door.').waitFor();
+  await panel.getByRole('button', { name: 'Undo' }).click();
+  assert.deepEqual(await sent('undoChange'), [{ type: 'undoChange' }]);
+
+  // A list opened from the toolbar keeps clear of the wider side.
+  await page.getByRole('button', { name: '1 file not on the map' }).click();
+  const list = await page.locator('#popover').boundingBox();
+  assert.ok(list.x + list.width <= side.x, 'the list sits beside the panel, not over it');
+  await page.getByRole('button', { name: '1 file not on the map' }).click();
+
+  // Something picked on the map shares the side with the answer: two tabs say which of them is showing.
+  assert.equal(await page.getByRole('tab').count(), 0, 'no tabs while there is nothing to choose between');
+  await block('Decision rules').click();
+  await page.locator('#details h2').waitFor();
+  assert.equal(await page.locator('#details h2').innerText(), 'Decision rules');
+  assert.equal(await panel.count(), 0);
+  assert.equal(await card.count(), 0, 'the answer stays at the side, behind its tab');
+  assert.deepEqual(await page.getByRole('tab').allInnerTexts(), ['Claude Code', 'Decision rules']);
+  assert.equal(await page.getByRole('tab', { name: 'Decision rules' }).getAttribute('aria-selected'), 'true');
+  assert.equal((await page.locator('#side').boundingBox()).width, 440, 'the side keeps its width from one tab to the other');
+  await page.waitForTimeout(300);
+  await shot('8e-answer-and-a-block');
+  await page.getByRole('tab', { name: 'Claude Code' }).click();
+  await panel.waitFor();
+  assert.ok(await page.locator('#details').isHidden());
+  assert.equal(await page.getByRole('tab', { name: 'Claude Code' }).getAttribute('aria-selected'), 'true');
+  // Picking the same block again shows it again.
+  await block('Decision rules').click();
+  await page.locator('#details h2').waitFor();
+  assert.equal(await panel.count(), 0);
+
+  // A task that starts while answers are read at the side is shown there, step by step.
+  const next = { title: 'Make the door wait longer', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
+  await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, lastChange: null }), next);
+  await panel.getByText('Claude Code (sonnet) is working').waitFor();
+  assert.match(await page.getByRole('tab', { name: 'Claude Code' }).getAttribute('class'), /running/);
+  assert.deepEqual(await panel.locator('.steps li').allInnerTexts(), ['Read src/door.py']);
+  assert.equal(await card.count(), 0);
+  await page.evaluate((a) => window.__push({ activity: { ...a, steps: [...a.steps, 'Wrote src/door.py'] } }), next);
+  await panel.getByText('Wrote src/door.py').waitFor();
+  await panel.getByRole('button', { name: 'Stop' }).click();
+  assert.deepEqual(await sent('stopAgent'), [{ type: 'stopAgent' }]);
+  // While it works the user looks at a block; the answer arrives behind its tab and does not push in.
+  await page.getByRole('tab', { name: 'Decision rules' }).click();
+  await page.evaluate((a) => window.__push({ agentRunning: false, activity: { ...a, running: false, reply: 'The door now waits **five** seconds.', tookMs: 4000 } }), next);
+  await page.waitForFunction(() => document.querySelector('#side .tabs button')?.className === 'done');
+  assert.equal(await panel.count(), 0);
+  await page.getByRole('tab', { name: 'Claude Code' }).click();
+  assert.equal(await panel.locator('.prose strong').innerText(), 'five');
+  // With nothing picked on the map the answer has the side to itself again.
+  await page.locator('.react-flow__pane').click({ position: { x: 24, y: 120 } });
+  await page.waitForFunction(() => document.querySelectorAll('[role=tab]').length === 0);
+  await panel.waitFor();
+
+  // Whatever the agent writes comes out as words: a tag is not made into anything, and only safe links are links.
+  const hostile = '<img src=x onerror="window.__hacked=1"> <script>window.__hacked=2</script>\n\n[press](javascript:window.__hacked=3) and [that](command:workbench.action.closeWindow) and [up](../../outside.txt)\n\n<b>not bold</b>';
+  await page.evaluate(([a, text]) => window.__push({ activity: { ...a, running: false, reply: text } }), [next, hostile]);
+  await panel.getByText('<b>not bold</b>').waitFor();
+  assert.equal(await prose.locator('img, script, a, button, b').count(), 0);
+  assert.match(await prose.innerText(), /^<img src=x onerror="window\.__hacked=1"> <script>window\.__hacked=2<\/script>\s+press and that and up\s+<b>not bold<\/b>$/);
+  assert.equal(await page.evaluate(() => window.__hacked), undefined);
+
+  // "Show less" puts it back in the small card over the map, and the map has its width back.
+  await panel.getByRole('button', { name: 'Show less' }).click();
+  await card.waitFor();
+  assert.equal(await panel.count(), 0);
+  assert.equal(await page.locator('#side').count(), 0);
+  assert.doesNotMatch((await page.locator('#app').getAttribute('class')) ?? '', /reading/);
+  assert.match(await card.locator('.reply').innerText(), /^<img src=x/);
+  await inSight(1280);
+
+  // In a narrow pane the answer goes under the map, and takes half of the height.
+  await page.evaluate((a) => window.__push({ activity: a }), activity);
+  await card.getByRole('button', { name: 'Show details (5 steps)' }).click();
+  await panel.waitFor();
+  await page.setViewportSize({ width: 700, height: 760 });
+  await page.waitForTimeout(500);
+  const under = await page.locator('#side').boundingBox();
+  const stage = await page.locator('#stage').boundingBox();
+  assert.ok(under.width === 700 && under.height <= 381 && Math.abs(under.y - (stage.y + stage.height)) <= 1, 'under the map, at most half of the height');
+  assert.ok(await panel.locator('.body').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing wider than the pane');
+  await shot('8f-answer-narrow');
 });
 
 test('the side panel stays hidden until needed; pointing at a block brings out its connections', async () => {
