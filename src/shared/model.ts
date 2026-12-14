@@ -445,6 +445,10 @@ export type SettingKey = keyof AgentSettings;
 export interface Activity {
   /** What was asked, in a few words. */
   title: string;
+  /** What the user typed, when they typed anything: the chat at the side shows the whole of it. */
+  words?: string;
+  /** What they asked to be done with those words, when it is not simply "do this": a plan, a suggestion. */
+  kind?: string;
   /** The model doing it, or empty for the user's default. */
   model: string;
   /** The effort it was started with, when the user set one. */
@@ -558,6 +562,10 @@ export type WebviewMessage =
   | { type: 'stopAgent' }
   | { type: 'continueInTerminal' }
   | { type: 'dismissActivity' }
+  /** The next request starts a chat of its own: the agent no longer carries what was said so far. */
+  | { type: 'newChat' }
+  /** Removes everything that is kept of this project's chat, after asking. */
+  | { type: 'clearChat' }
   | { type: 'clearSent' }
   | { type: 'setupAgent' }
   | { type: 'createExample' }

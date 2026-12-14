@@ -4,11 +4,12 @@ import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
 import * as T from '../shared/trace.ts';
 import type { CanvasState, FileOpened, Item, Layout, SettingKey } from '../shared/model.ts';
+import type { ChatState } from '../shared/chat.ts';
 import * as R from '../shared/requests.ts';
 import { post, ReadOnly, shared, vscode } from './vscode.ts';
 import { Canvas, inSight } from './Canvas.tsx';
 import { Details, FileLink, Requests } from './Side.tsx';
-import { ActivityCard, ReplyPanel, activityState } from './Reply.tsx';
+import { ActivityCard, ChatPanel, activityState } from './Reply.tsx';
 
 export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
 
@@ -16,6 +17,7 @@ const NOTHING: Item[] = [];
 const NO_DRIFT: M.Drift = {};
 const NO_PLACES: Record<string, M.Place> = {};
 const NO_ALERTS: Record<string, string> = {};
+const NO_CHAT: ChatState = { type: 'chat', turns: [], fresh: false };
 /** How many of the blocks and connections that were not found in the code are listed by name. */
 const GAPS_SHOWN = 30;
 /** The start of the sentence put ready in the bar under the map for naming the case of a real example. */
@@ -36,9 +38,11 @@ export function App() {
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const [fitKey, setFitKey] = useState(0);
   const [sideOpen, setSideOpen] = useState(false);
-  /** True while the agent's answer is read at the side, where there is room to lay it out, in place of the small card over the map. */
+  /** Everything asked of the agent in this project and what it answered, as the extension keeps it. */
+  const [chat, setChat] = useState<ChatState>(NO_CHAT);
+  /** True while the chat with the agent is read at the side, where there is room to lay it out, in place of the small card over the map. */
   const [reading, setReading] = useState(false);
-  /** What was picked on the map when the user chose to see the answer in its place. Picking something else shows that. */
+  /** What was picked on the map when the user chose to see the chat in its place. Picking something else shows that. */
   const [answerOver, setAnswerOver] = useState<Selection>(null);
   /** Blocks opened in place on the current level. */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -70,8 +74,9 @@ export function App() {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      const msg = event.data as CanvasState | FileOpened;
+      const msg = event.data as CanvasState | FileOpened | ChatState;
       if (msg?.type === 'opened') return setOpened((old) => ({ file: msg.file, node: msg.node, n: (old?.n ?? 0) + 1 }));
+      if (msg?.type === 'chat') return setChat({ type: 'chat', turns: Array.isArray(msg.turns) ? msg.turns : [], fresh: !!msg.fresh });
       if (!msg || msg.type !== 'state') return;
 
       // Blocks that appeared or changed status since the last update get a short highlight.
@@ -440,12 +445,12 @@ export function App() {
     return () => document.removeEventListener('keydown', onKey);
   }, [popover, sel, view, goTo, tourStep]);
 
-  // A task that is gone leaves nothing to read at the side, and the next one starts as the small card again.
-  const hasActivity = !!remote?.activity;
+  // With nothing said and nothing being done there is no chat to read at the side.
+  const hasChat = !!remote?.activity || chat.turns.length > 0;
   useEffect(() => {
-    if (!hasActivity) setReading(false);
-  }, [hasActivity]);
-  // A task that starts is what the side shows from then on, where the answers are being read there.
+    if (!hasChat) setReading(false);
+  }, [hasChat]);
+  // A task that starts is what the side shows from then on, where the chat is being read there.
   const taskStarted = remote?.activity?.running ? remote.activity.startedAt ?? 0 : null;
   useEffect(() => {
     if (taskStarted !== null) setAnswerOver(sel);
@@ -502,8 +507,18 @@ export function App() {
   // The side panel stays out of the way until there is something to show in it.
   // With an agent connected a sketch is not a list of requests: it is on the canvas, and its bar is below it.
   const unlisted = new Set(agentName ? items.filter((i) => sketched.has(i.id) || i.state === 'planned').map((i) => i.id) : []);
-  // The agent's answer, once the user has moved it there, has the side to itself until something on the map is picked.
-  const readingNow = reading && !!remote.activity;
+  // The chat, once the user has opened it there, has the side to itself until something on the map is picked.
+  const readingNow = reading && hasChat && !frozen;
+  const openChat = () => {
+    setPopover(null);
+    setAnswerOver(sel);
+    setReading(true);
+  };
+  // Closing the chat puts the last task away with it, so nothing is left over the map. A task still running keeps its card, with its Stop.
+  const closeChat = () => {
+    setReading(false);
+    if (remote.activity && !remote.activity.running) post({ type: 'dismissActivity' });
+  };
   const showAnswer = readingNow && (!sel || (sel.type === answerOver?.type && sel.id === answerOver.id));
   const showSide = readingNow || (!empty && (!!sel || items.length > unlisted.size || remote.awaitingAgent || (sideOpen && !agentName && !frozen)));
   const selName = !sel ? '' : sel.type === 'edge' ? 'Connection' : view.stubs.find((s) => s.id === sel.id)?.label || index.byId.get(sel.id)?.label || view.nodes.find((n) => n.id === sel.id)?.label || 'Block';
@@ -625,6 +640,17 @@ export function App() {
           >
             {agentName ? `Agent: ${agentName}${remote.modelChoice ? ` · ${M.agentChoice(remote.settings)}` : ''}` : 'Agent: none found'}
           </button>}
+          {hasChat && !frozen && (
+            <button
+              type="button"
+              // Pressed while the chat is in sight. Open behind a block's tab, a press brings it back; it does not close what the user was looking for.
+              aria-pressed={showAnswer}
+              onClick={showAnswer ? closeChat : openChat}
+              title={`What you asked ${agentName ?? 'the agent'} and what it answered, from the start`}
+            >
+              Chat
+            </button>
+          )}
           {remote.hasGraph && agentName && (
             <button
               type="button"
@@ -832,11 +858,7 @@ export function App() {
             agentName={agentName ?? 'The agent'}
             change={remote.lastChange}
             names={(remote.lastChange?.blocks ?? []).map(labelOf)}
-            onRead={() => {
-              setPopover(null);
-              setAnswerOver(sel);
-              setReading(true);
-            }}
+            onRead={openChat}
           />
         )}
         {!empty && openedNote && !tourStep && !remote.activity && (
@@ -982,22 +1004,26 @@ export function App() {
           {readingNow && sel && (
             // With something picked on the map as well, the side shows one of the two, and says which.
             <div className="tabs" role="tablist" aria-label="What the side shows">
-              <button type="button" role="tab" aria-selected={showAnswer} className={activityState(remote.activity!)} onClick={() => setAnswerOver(sel)}>
+              <button type="button" role="tab" aria-selected={showAnswer} className={remote.activity ? activityState(remote.activity) : 'idle'} onClick={() => setAnswerOver(sel)}>
                 <span className="dot" aria-hidden="true" />
-                <span className="name">{agentName ?? 'The agent'}</span>
+                <span className="name">Chat</span>
               </button>
               <button type="button" role="tab" aria-selected={!showAnswer} onClick={() => setAnswerOver(null)}>
                 <span className="name">{selName}</span>
               </button>
             </div>
           )}
-          {showAnswer && (
-            <ReplyPanel
-              activity={remote.activity!}
+          {readingNow && (
+            // It stays in place behind a block's tab, so that coming back finds the reader where they were.
+            <ChatPanel
+              hidden={!showAnswer}
+              turns={chat.turns}
+              fresh={chat.fresh}
+              activity={remote.activity}
               agentName={agentName ?? 'The agent'}
               change={remote.lastChange}
               names={(remote.lastChange?.blocks ?? []).map(labelOf)}
-              onLess={() => setReading(false)}
+              onClose={closeChat}
             />
           )}
           <section id="details" hidden={showAnswer}>

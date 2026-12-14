@@ -2,11 +2,12 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { promises as fsp, constants as fsc, realpathSync } from 'node:fs';
+import { promises as fsp, constants as fsc, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { EFFORTS, MODEL_NAME, modelName } from '../shared/model.ts';
 import type { Activity, AgentId, AgentInfo } from '../shared/model.ts';
+import * as C from '../shared/chat.ts';
 
 interface AgentSpec extends AgentInfo {
   bin: string;
@@ -144,14 +145,57 @@ function explain(said: string): string | null {
   return null;
 }
 
+/** Why a conversation could not be carried on, when the fault is the conversation's own and the task can go ahead without it. */
+function cannotCarryOn(said: string): 'gone' | 'broken' | null {
+  // Claude Code keeps a conversation for some weeks; after that, or once its files are cleared, it is not there to be found.
+  if (/No conversation found/i.test(said)) return 'gone';
+  // One that has outgrown the model, or whose record the model will not take, fails the same way every time it is tried.
+  if (/Prompt is too long|API Error: 400|invalid_request_error/i.test(said)) return 'broken';
+  return null;
+}
+
+/** The step that says a task had to leave its conversation behind. */
+const NEW_CONVERSATION = 'Started a new conversation: the earlier one could not be carried on';
+
+/** How a background task is to be run. */
+export interface How {
+  /** A build task may run commands inside Claude Code's sandbox, to try what it built. */
+  tryIt?: boolean;
+  /** The task stands by itself: a conversation of its own, and no part in the chat. */
+  fresh?: boolean;
+  /** The task must leave the map as it is. */
+  leaveMap?: boolean;
+  /** What the user typed, when they typed anything, and what they asked to be done with it. */
+  words?: string;
+  kind?: string;
+}
+
 export class AgentRunner implements vscode.Disposable {
   /** The background task that is running or last finished. */
   activity: Activity | null = null;
   private job: ChildProcess | null = null;
   /** The model of the background task that is running or ran last; empty for the user's own default. */
   private jobModel = '';
-  /** Claude Code conversation ids per model, so a later task for that model carries on where the last one stopped. */
-  private conversations = new Map<string, string>();
+  /** True when that task stands by itself, outside the chat. */
+  private jobApart = false;
+  /** True once Claude Code has named the conversation the running task is held in: from then on that conversation knows of the task. */
+  private jobJoined = false;
+  /** True from the moment the user stops a task: a task that was stopped is not started again. */
+  private halted = false;
+  /** True once the window is closing: what is written at that moment is the last word, and no earlier write may land after it. */
+  private closed = false;
+  /**
+   * The chat with the agent, as it is kept for this project from one session to the next: every
+   * request and its answer, and Claude Code's own conversation for each model, so that a later task
+   * for that model carries on where the last one stopped.
+   */
+  private kept: C.Kept = C.emptyKept();
+  /** Goes up whenever what the canvas shows of the chat has changed, so that it is sent again only then. */
+  chatChanges = 0;
+  /** The file the chat is kept in; null keeps it for this session only. */
+  private readonly store: string | null;
+  /** The write of that file that is under way. */
+  saved: Promise<void> = Promise.resolve();
   /** The conversation of the background task that ran last, for carrying it on in a terminal. */
   private lastConversation: string | null = null;
 
@@ -162,9 +206,10 @@ export class AgentRunner implements vscode.Disposable {
   private readonly root: string;
   private readonly changed: () => void;
 
-  constructor(root: string, changed: () => void) {
+  constructor(root: string, changed: () => void, store: string | null = null) {
     this.root = root;
     this.changed = changed;
+    this.store = store;
     this.sub = vscode.window.onDidCloseTerminal((t) => {
       for (const [key, terminal] of this.sessions) {
         if (terminal === t) this.sessions.delete(key);
@@ -175,7 +220,124 @@ export class AgentRunner implements vscode.Disposable {
 
   dispose() {
     this.sub.dispose();
+    const child = this.job;
+    const cut = this.activity;
     this.stop();
+    // A task cut short by the window closing is kept as what it was: asked for, and not finished.
+    if (child && cut?.running) {
+      this.job = null;
+      cut.running = false;
+      cut.tookMs = Date.now() - (cut.startedAt ?? Date.now());
+      cut.error = 'Stopped: the window was closed before it finished.';
+      delete cut.file;
+      this.closed = true;
+      this.record(cut, this.jobModel, this.jobApart, this.jobJoined);
+      this.save(true);
+    }
+  }
+
+  // ---- the chat ----
+
+  /** Reads the chat kept from earlier sessions. */
+  async load() {
+    if (!this.store) return;
+    try {
+      this.kept = C.readKept(JSON.parse(await fsp.readFile(this.store, 'utf8')));
+    } catch {
+      // Nothing kept yet, or a file that cannot be read: the chat starts empty.
+      return;
+    }
+    this.chatChanges++;
+  }
+
+  /** What the canvas shows of the chat. */
+  get chat(): C.ChatState {
+    return { type: 'chat', turns: this.kept.turns, fresh: C.isNew(this.kept) };
+  }
+
+  /** From here on the agent starts with nothing remembered. What was said stays, to be read. */
+  newChat() {
+    if (this.job || !C.newChat(this.kept)) return;
+    this.leaveTerminals();
+    this.chatChanged();
+  }
+
+  /** Removes everything that is kept of the chat, and with it the last answer, which is part of it. */
+  clearChat() {
+    if (this.job) return;
+    this.kept = C.emptyKept();
+    this.activity = null;
+    this.lastConversation = null;
+    this.leaveTerminals();
+    this.chatChanged();
+  }
+
+  /**
+   * A terminal Claude Code is open in holds the conversation that ends here. It is left open, for
+   * the user to finish what they were doing there, and the canvas no longer types into it: the
+   * next task starts with nothing remembered, as it was asked to.
+   */
+  private leaveTerminals() {
+    for (const key of [...this.sessions.keys()]) if (key.startsWith('claude:')) this.sessions.delete(key);
+  }
+
+  private chatChanged() {
+    this.chatChanges++;
+    this.save();
+    this.changed();
+  }
+
+  /**
+   * Writes the chat to its file. One write at a time, each through a file of its own, so that a
+   * reader never finds half of one. `now` writes it before returning, for when the window is closing.
+   */
+  private save(now = false) {
+    const file = this.store;
+    if (!file) return;
+    const text = JSON.stringify(C.keptToSave(this.kept));
+    if (now) {
+      try {
+        mkdirSync(path.dirname(file), { recursive: true });
+        // An earlier write that is about to be moved into place has nothing left to move: this one is the last word.
+        rmSync(file + '.new', { force: true });
+        writeFileSync(file, text);
+      } catch {
+        // The chat is then kept for this session only.
+      }
+      return;
+    }
+    this.saved = this.saved
+      .then(async () => {
+        if (this.closed) return;
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await fsp.writeFile(file + '.new', text);
+        // The window closed meanwhile and wrote the chat as it stood then: that is the newer of the two.
+        if (this.closed) return;
+        await fsp.rename(file + '.new', file);
+      })
+      .catch(() => {});
+  }
+
+  /** Adds a task that has come to its end to the chat, and notes that its model's conversation now knows of it. */
+  private record(a: Activity, model: string, apart: boolean, joined: boolean) {
+    const turn = C.addTurn(this.kept, {
+      at: a.startedAt ?? Date.now(),
+      title: a.title,
+      ...(a.words ? { words: a.words } : {}),
+      ...(a.kind ? { kind: a.kind } : {}),
+      model: a.model,
+      ...(a.effort ? { effort: a.effort } : {}),
+      reply: a.reply,
+      error: a.error,
+      steps: a.steps,
+      denied: a.denied,
+      ...(a.tookMs !== undefined ? { tookMs: a.tookMs } : {}),
+      ...(apart ? { apart: true } : {}),
+    });
+    const held = apart || !joined ? undefined : this.kept.held.get(model);
+    if (held) held.seen = turn.id;
+    this.chatChanges++;
+    this.save();
   }
 
   get busy(): boolean {
@@ -187,93 +349,177 @@ export class AgentRunner implements vscode.Disposable {
    * It can edit files in the project without asking, which is what the user asked for by
    * starting the task. With `tryIt` a build task may also run commands inside Claude Code's
    * sandbox, so it can try what it built; without it commands are refused and listed for the user.
-   * A `fresh` task starts a conversation of its own and leaves the tier's running one alone: for
-   * work that stands by itself, such as drawing the inside of one block of a large project, where
-   * carrying every earlier reading along would only make each task slower and dearer.
+   *
+   * The task carries on the conversation its model already has with Claude Code, and is told first
+   * what was said in the chat without it: each model keeps a conversation of its own, so a request
+   * that went to one is unknown to the other until then. A `fresh` task starts a conversation of
+   * its own and leaves the chat alone: for work that stands by itself, such as drawing the inside
+   * of one block of a large project, where carrying every earlier reading along would only make
+   * each task slower and dearer.
    */
-  background(title: string, prompt: string, tier: Tier, reach: Reach, tryIt = false, fresh = false, leaveMap = false): boolean {
+  background(title: string, prompt: string, tier: Tier, reach: Reach, how: How = {}): boolean {
     const file = this.found.get('claude');
     if (!file || this.job) return false;
+    const { tryIt = false, fresh = false, leaveMap = false } = how;
     const model = this.model(tier);
-    const previous = fresh ? undefined : this.conversations.get(model);
     const effort = this.effort;
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', ...this.sessionArgs(model)];
-    if (previous) args.push('--resume', previous);
-    if (reach === 'map') args.push('--tools', 'Read,Glob,Grep,Write,Edit');
     // The sandbox does not exist on Windows; there the task stays as it was, without commands.
     const sandboxed = reach !== 'map' && tryIt && process.platform !== 'win32';
-    if (sandboxed) args.push('--settings', SANDBOX);
 
-    const activity: Activity = { title, model, ...(effort ? { effort } : {}), running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() };
+    const activity: Activity = {
+      title,
+      ...(how.words ? { words: how.words } : {}),
+      ...(how.kind ? { kind: how.kind } : {}),
+      model,
+      ...(effort ? { effort } : {}),
+      running: true,
+      steps: [],
+      reply: '',
+      error: '',
+      denied: [],
+      canContinue: false,
+      startedAt: Date.now(),
+    };
     this.activity = activity;
     this.jobModel = model;
-    // The prompt goes in on standard input, so nothing in it can be read as a command-line option.
-    // Its own process group, so stopping it also stops anything it started.
+    this.jobApart = fresh;
+    this.halted = false;
     // A task that must leave the map alone says so to the reminder that runs when the agent finishes a turn.
     const env = leaveMap ? { ...process.env, VIBECANVAS_LEAVE_MAP: '1' } : process.env;
-    const child = spawn(file, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env });
-    this.job = child;
-    // A program that stops before it has read its task closes the pipe; how it ended is reported below.
-    child.stdin!.on('error', () => {});
-    child.stdin!.end(prompt);
-
-    let pending = '';
-    let stderr = '';
     const step = (text: string | null) => {
       if (!text || activity.steps[activity.steps.length - 1] === text) return;
       activity.steps = [...activity.steps.slice(-39), text];
     };
-    const onEvent = (e: Record<string, any>) => {
-      if (typeof e.session_id === 'string') {
-        if (!fresh) this.conversations.set(model, e.session_id);
-        this.lastConversation = e.session_id;
-        activity.canContinue = true;
-      }
-      if (e.type === 'assistant') {
-        for (const part of e.message?.content ?? []) {
-          if (part?.type !== 'tool_use') continue;
-          step(describeStep(this.root, String(part.name), part.input ?? {}));
-          const touched = part.input?.file_path ?? part.input?.notebook_path;
-          if (typeof touched === 'string') activity.file = inProject(this.root, touched);
+    /** A conversation the task had to leave behind, kept in case the fault turns out not to be its own. */
+    let dropped: C.Held | undefined;
+    let restarted = false;
+
+    const start = () => {
+      const held = fresh || restarted ? undefined : this.kept.held.get(model);
+      // What was said in the chat without that conversation: all of it, when the task starts a conversation of its own.
+      const told = fresh ? [] : C.missed(this.kept, held?.seen ?? 0);
+      const upTo = told.length ? told[told.length - 1].id : (held?.seen ?? 0);
+      const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', ...this.sessionArgs(model)];
+      if (held) args.push('--resume', held.id);
+      if (reach === 'map') args.push('--tools', 'Read,Glob,Grep,Write,Edit');
+      if (sandboxed) args.push('--settings', SANDBOX);
+      // The prompt goes in on standard input, so nothing in it can be read as a command-line option.
+      // Its own process group, so stopping it also stops anything it started.
+      const child = spawn(file, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env });
+      this.job = child;
+      this.jobJoined = false;
+      // A program that stops before it has read its task closes the pipe; how it ended is reported below.
+      child.stdin!.on('error', () => {});
+      child.stdin!.end(C.retell(told) + prompt);
+
+      let pending = '';
+      let stderr = '';
+      /** What it printed that was not one of its events: a program that gives up at once may say why in plain words. */
+      let stray = '';
+      /** What Claude Code itself said had gone wrong, before it was put into other words. */
+      let said = '';
+      /** True once the agent has used a tool: from then on the task is under way. */
+      let worked = false;
+      /** True once Claude Code has named the conversation this task is held in. */
+      let joined = false;
+      const onEvent = (e: Record<string, any>) => {
+        // The name goes back to Claude Code as a command-line argument, so it must look like one of its own.
+        if (typeof e.session_id === 'string' && C.CONVERSATION_ID.test(e.session_id)) {
+          if (!fresh) {
+            const known = this.kept.held.get(model);
+            if (known?.id !== e.session_id || known.seen < upTo) {
+              this.kept.held.set(model, { id: e.session_id, seen: upTo });
+              // Saved at once: a window that closes in the middle of the task still knows where the conversation is.
+              this.save();
+            }
+          }
+          joined = true;
+          this.jobJoined = true;
+          this.lastConversation = e.session_id;
+          activity.canContinue = true;
         }
-      } else if (e.type === 'result') {
-        activity.reply = typeof e.result === 'string' ? e.result : '';
-        if (e.is_error) activity.error = explain(activity.reply) ?? (activity.reply || 'The agent stopped with an error.');
-        const denied = Array.isArray(e.permission_denials) ? e.permission_denials : [];
-        // In the sandbox a refused command is routine: the agent tries its work another way, so it is not reported as unfinished.
-        activity.denied = sandboxed ? [] : denied.map((d: Record<string, any>) =>
-          clip(String(d?.tool_input?.command ?? d?.tool_name ?? 'an action'), 120)
-        );
-      }
-    };
-    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
-      pending += chunk;
-      const lines = pending.split('\n');
-      pending = lines.pop()!;
-      for (const line of lines) {
-        try {
-          onEvent(JSON.parse(line));
-        } catch {
-          // Not an event line; nothing to show for it.
+        if (e.type === 'assistant') {
+          for (const part of e.message?.content ?? []) {
+            if (part?.type !== 'tool_use') continue;
+            worked = true;
+            step(describeStep(this.root, String(part.name), part.input ?? {}));
+            const touched = part.input?.file_path ?? part.input?.notebook_path;
+            if (typeof touched === 'string') activity.file = inProject(this.root, touched);
+          }
+        } else if (e.type === 'result') {
+          activity.reply = typeof e.result === 'string' ? e.result : '';
+          if (e.is_error) {
+            // A task that ended without an answer gives its reasons in a list of their own.
+            const reasons = Array.isArray(e.errors) ? e.errors.filter((r: unknown) => typeof r === 'string').join('\n') : '';
+            said = activity.reply || reasons;
+            activity.error = explain(said) ?? (clip(said, 2000) || 'The agent stopped with an error.');
+          }
+          const denied = Array.isArray(e.permission_denials) ? e.permission_denials : [];
+          // In the sandbox a refused command is routine: the agent tries its work another way, so it is not reported as unfinished.
+          activity.denied = sandboxed ? [] : denied.map((d: Record<string, any>) =>
+            clip(String(d?.tool_input?.command ?? d?.tool_name ?? 'an action'), 120)
+          );
         }
-      }
-      this.changed();
-    });
-    child.stderr!.setEncoding('utf8').on('data', (chunk: string) => (stderr = (stderr + chunk).slice(-2000)));
-    const finish = (problem: string) => {
-      if (this.job !== child) return;
-      this.job = null;
-      activity.running = false;
-      activity.tookMs = Date.now() - (activity.startedAt ?? Date.now());
-      delete activity.file;
-      if (problem && !activity.reply && !activity.error) activity.error = problem;
-      this.changed();
+      };
+      child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+        // Whatever a process still says after its task has ended, or has been started again, is no longer about this task.
+        if (this.job !== child) return;
+        pending += chunk;
+        const lines = pending.split('\n');
+        pending = lines.pop()!;
+        for (const line of lines) {
+          try {
+            onEvent(JSON.parse(line));
+          } catch {
+            // Not an event line: nothing to show for it, unless the task ends badly with nothing else said.
+            stray = (stray + line + '\n').slice(-2000);
+          }
+        }
+        this.changed();
+      });
+      child.stderr!.setEncoding('utf8').on('data', (chunk: string) => (stderr = (stderr + chunk).slice(-2000)));
+      const finish = (problem: string) => {
+        if (this.job !== child) return;
+        // It came to nothing: an error, or an end with no answer, before the agent had done anything.
+        const nothing = (!!activity.error || (!!problem && !activity.reply)) && !worked && !this.halted;
+        const why = held && nothing ? cannotCarryOn(`${said}\n${stderr}\n${stray}`) : null;
+        if (held && why) {
+          // The conversation must not stand in the way of the task: it starts once more in a new one,
+          // told in short what was said so far. Whatever else went wrong is shown to the user as it is.
+          dropped = why === 'gone' ? undefined : held;
+          restarted = true;
+          this.kept.held.delete(model);
+          activity.reply = '';
+          activity.error = '';
+          activity.denied = [];
+          activity.canContinue = false;
+          step(NEW_CONVERSATION);
+          start();
+          this.changed();
+          return;
+        }
+        if (restarted && nothing) {
+          // It came to nothing without the conversation too: the fault was not the conversation's, which is kept.
+          // (One that was gone stays gone, and the next task starts another, told everything again.)
+          if (dropped) this.kept.held.set(model, dropped);
+          else this.kept.held.delete(model);
+          activity.steps = activity.steps.filter((s) => s !== NEW_CONVERSATION);
+        }
+        this.job = null;
+        activity.running = false;
+        activity.tookMs = Date.now() - (activity.startedAt ?? Date.now());
+        delete activity.file;
+        if (problem && !activity.reply && !activity.error) activity.error = problem;
+        this.record(activity, model, fresh, joined && !(restarted && nothing));
+        this.changed();
+      };
+      child.on('error', (err) => finish(`Could not start Claude Code: ${err.message}`));
+      // 'exit' rather than 'close': a helper process the agent left behind can hold the output open.
+      child.on('exit', (code, signal) =>
+        setTimeout(() => finish(signal ? 'Stopped.' : code ? explain(stderr) ?? (clip(stderr.trim() || stray.trim(), 400) || `Claude Code exited with code ${code}.`) : ''), 50)
+      );
     };
-    child.on('error', (err) => finish(`Could not start Claude Code: ${err.message}`));
-    // 'exit' rather than 'close': a helper process the agent left behind can hold the output open.
-    child.on('exit', (code, signal) =>
-      setTimeout(() => finish(signal ? 'Stopped.' : code ? explain(stderr) ?? (clip(stderr.trim(), 400) || `Claude Code exited with code ${code}.`) : ''), 50)
-    );
+    start();
     this.changed();
     return true;
   }
@@ -281,6 +527,7 @@ export class AgentRunner implements vscode.Disposable {
   stop() {
     const child = this.job;
     if (!child?.pid) return;
+    this.halted = true;
     try {
       if (process.platform === 'win32') child.kill();
       else process.kill(-child.pid, 'SIGTERM');
@@ -311,6 +558,13 @@ export class AgentRunner implements vscode.Disposable {
     });
     this.sessions.set(`claude:${model}`, terminal);
     terminal.show(false);
+    // The chat says where the conversation went: what is said in the terminal is not seen from here.
+    const turn = this.kept.turns.find((t) => t.at === this.activity?.startedAt);
+    if (turn && !turn.moved) {
+      turn.moved = true;
+      this.chatChanges++;
+      this.save();
+    }
     this.activity = null;
     this.changed();
     return true;

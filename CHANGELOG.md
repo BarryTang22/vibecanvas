@@ -1,21 +1,34 @@
 # Changelog
 
-## 0.3.0
+## 0.2.2
 
-- **Answers at the side.** What the agent answers is no longer squeezed into the card over the
-  map. The card shows the first lines and stays small. Press them, or **Show details**, and the
-  whole answer opens at the side of the map, where there is room to read it, and the map makes
-  room beside it. **Show less** puts it back in the card.
-- **Laid out to be read.** The answer is shown with its headings, bold words, lists, tables, code
+- **The chat at the side.** What the agent answers is no longer squeezed into the card over the
+  map. The card shows the first lines and stays small. Press them, **Show details**, or **Chat**
+  in the toolbar, and the chat opens at the side of the map, where there is room to read it, and
+  the map makes room beside it. It holds everything you asked and everything the agent answered,
+  oldest first, with a line for each day.
+- **Laid out to be read.** Each answer is shown with its headings, bold words, lists, tables, code
   and links, where it used to show the marks the agent types for them (`##`, `**`, `|`). A web
   link opens in your browser and a link to a file of the project opens that file. Nothing else in
   an answer can be pressed, and anything written as HTML is shown as typed.
-- The steps the agent took and the commands it could not run are at the side too. With a block
-  picked on the map, two tabs go between the block and the answer. A task started while an answer
-  is open shows its progress there.
-
-## 0.2.2
-
+- **A chat that is kept.** The chat is kept for each project from one day to the next, on your
+  computer only and outside the project folder, so it is never part of a commit or of a shared
+  copy.
+- **The agent carries the conversation on.** Its memory used to end whenever the VS Code window
+  was reloaded, and on Automatic a request that went to another model knew nothing of the ones
+  before it. Now each model's conversation is picked up again after a restart, and a model is
+  first told, in a few lines, what you asked the others and what they answered.
+- **New chat** starts again with nothing remembered, for when you turn to something else; what
+  was said stays above a line, to be read. **Clear** removes everything, after asking, and does
+  not touch your code or the map.
+- Each request shows the words you typed, and each answer has its own steps, the commands it
+  could not run and how long it took. A task stopped by closing the window is kept as stopped.
+  With a block picked on the map, two tabs go between the block and the chat, and a task started
+  while the chat is open shows its progress there. Closing the chat puts the finished task's
+  card away too, so nothing is left over the map.
+- If Claude Code no longer has a conversation, or the conversation has grown past what the model
+  takes, the task starts a new one by itself, told the latest of the chat, where it used to stop
+  with an error.
 - A model's family name typed with a slip in it, in the VS Code settings or in the boxes earlier
   versions had (for example `fabel` for Fable), is now read as the family that was meant. It used
   to be handed to Claude Code as typed, which stopped the task.

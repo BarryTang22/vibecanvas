@@ -26,8 +26,14 @@ to the program's path when it is somewhere else.
   `example` already names the sample map): reading what the agent wrote down, and walking it
   across a level of the map. `prose.ts`: reading the Markdown of an agent's answer into a small
   tree, and deciding where a link in it may lead. It never makes HTML: `src/webview/Reply.tsx`
-  draws the tree with React, so a tag in an answer comes out as text.
+  draws the tree with React, so a tag in an answer comes out as text. `chat.ts`: the chat with
+  the agent as it is kept (each request and its answer, and Claude Code's own conversation for
+  each model), reading it back from its file, and the few lines a model is told of the requests
+  it took no part in.
 - `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
+  `agents.ts` also keeps the chat: in `chat.json` in VS Code's storage for the workspace
+  (`context.storageUri`), never in the project folder. It reaches the canvas as a message of its
+  own, apart from the state, because the state is what a shared copy is made from.
 - `src/webview/` is the canvas, built with React and React Flow.
 - `test/` holds the three test suites, with made-up projects to run them on.
 - `scripts/` holds the two steps `npm run package` adds to a build, described below.

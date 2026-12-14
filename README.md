@@ -14,6 +14,8 @@ the map and keeps it up to date as it works. You read it, and steer.
 - **A real example.** One press, and the agent runs one typical case through your code. The canvas
   plays it on the map: what each block made of it, travelling on to the next.
 - **Ask.** Type what you want under the map. Pick a block first and your words are about that block.
+- **Chat.** What you asked and what the agent answered stays at the side of the map, from one day
+  to the next, and the agent carries the conversation on.
 - **Sketch, plan, then build.** Draw a few boxes, let the agent turn them into a plan, and have it
   built only when the plan looks right.
 - **Check.** Ask the agent to try the system. Each block then shows whether it worked.
@@ -36,6 +38,10 @@ the map and keeps it up to date as it works. You read it, and steer.
 **A check** marks each block with how it did when the agent tried it:
 
 ![Blocks marked with a tick or a cross, and one line that sums up the check](docs/pictures/check.png)
+
+**The chat** keeps what you asked and what the agent answered, and the agent carries on from it:
+
+![The chat at the side of the map: yesterday's request, today's question with its answer, and the agent at work on what was asked next](docs/pictures/chat.png)
 
 **Found in the code** means every block and connection was looked up in your code. A sentence
 under Code opens the very line:
@@ -70,7 +76,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.3.0.vsix
+code --install-extension vibecanvas-0.2.2.vsix
 ```
 
 ## Use
@@ -102,6 +108,8 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   from the dot on a block's right edge to another block. Then click **Send to Claude Code**.
   Blocks you add by hand are a sketch: **Plan it** turns them into a plan before anything is built.
 - **When the map falls behind the code:** click **Update map**.
+- **To read what the agent answered, today or last week:** click **Chat**. Everything you asked
+  and everything it answered is there, and the agent carries the conversation on from it.
 
 **Try the example map** shows a sample system if you want to look around first.
 
@@ -140,8 +148,8 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **Share.** **Share** saves the map as one web page. Anyone can open it in a browser, without
   VS Code: they can open blocks, read them and press Play, but not change anything. It carries
   the map, the check results and, in words, where each part was found in the code. None of your
-  code goes with it, not even the lines the map points to, and no real example, because that is
-  your project's own data.
+  code goes with it, not even the lines the map points to, no real example, because that is
+  your project's own data, and nothing of your chat with the agent.
 - **What next?** While the ask bar is empty it offers up to three next steps drawn from the map:
   fix a part that failed, update a map that has fallen behind, link a map to the code when it
   never was, check what has not been tried, build a part that is only planned, show a real
@@ -149,11 +157,18 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
-- **Answers at the side.** The card over the map shows the first lines of what the agent
-  answered, and stays small. Press them, or **Show details**, and the whole answer opens at the
-  side of the map, laid out to be read, with its headings, lists and tables, and with every step
+- **The chat at the side.** The card over the map shows the first lines of what the agent
+  answered, and stays small. Press them, or **Chat** in the toolbar, and the chat opens at the
+  side of the map: everything you asked and everything the agent answered, oldest first, each
+  answer laid out to be read, with its headings, lists and tables, and one press from every step
   the agent took. The map makes room beside it. Pick a block and two tabs go between the block
-  and the answer. **Show less** puts the answer back in the card.
+  and the chat, which keeps its place while you look at the block.
+- **It remembers.** The chat is kept for each project from one day to the next, and the agent
+  carries the conversation on, so "do the same for the other block" means what you think it
+  means, also after VS Code was closed. **New chat**, at the foot of the chat, starts again with
+  nothing remembered, for when you move on to something else; what was said stays above the line
+  to be read. **Clear**, at the very top, removes it all. The chat is kept on your computer only,
+  outside the project folder.
 - **Undo.** Before the agent changes code, the canvas saves a restore point. When the task is done
   it says how many files changed and in which blocks, marks those blocks on the map, and offers
   **Undo** (then **Redo**) on the result card and in the toolbar.
@@ -252,8 +267,8 @@ its progress shown on the canvas; Codex runs in a VS Code terminal. Any other ag
 ### Where the agent runs
 
 **Claude Code works in the background.** A card on the canvas shows what it is doing, step by step,
-then the first lines of its answer. Press the answer, or **Show details**, to read all of it at
-the side of the map. **Stop** ends it. Nothing opens in the terminal.
+then the first lines of its answer. Press the answer, or **Show details**, to read all of it in
+the chat at the side of the map. **Stop** ends it. Nothing opens in the terminal.
 
 In the background it can read and edit files in the project without asking, because starting the
 task is the permission. Tasks that only touch the map (**Map this project**, **Draw what is
@@ -264,7 +279,8 @@ own sandbox: a command can write only inside the project folder (and the system'
 folder) and cannot reach the internet, and it cannot ask to leave the sandbox. So the agent can run the project's tests and
 programs, but cannot install packages or touch anything else on the machine. For those, open the
 card's details and choose **Continue in terminal**, which opens the same conversation in a VS Code
-terminal where Claude Code asks for each permission as usual. To keep the agent from running
+terminal where Claude Code asks for each permission as usual. The chat marks where the
+conversation went; what is said in the terminal stays in the terminal. To keep the agent from running
 anything, set **Agent → May it try what it builds** to No (or **Settings → VibeCanvas → Let Agent
 Try**); then commands are refused and listed in the card's details. The sandbox is not available on Windows,
 where the agent never runs commands in the background.
@@ -303,11 +319,15 @@ is not changed.
 A real example is something you wait for, and the map already tells the agent where each block's
 code is, so on Automatic it goes to the quicker model.
 
-Each model keeps its own conversation, and later tasks for that model carry it on. **Draw what is
-inside** is the exception: each block is drawn in a conversation of its own, so that what was read
-for one part of a large project is not carried along, and paid for again, with the next. The
-conversations do not share memory with each other; what they share is the code, the map and the
-guide. The model and the effort are only set when a session starts, because changing either inside
+Each model keeps its own conversation with Claude Code, and later tasks for that model carry it
+on, also after VS Code was closed and opened again. A task for one model is first told, in a few
+lines, what you asked the others since it last took part and what they answered, so a request
+can refer to what went before whichever model did it. If Claude Code no longer has a conversation
+(it keeps them for some weeks), the task starts a new one and is told the latest of the chat the
+same way; one of its steps says so. **Draw what is inside** is the exception: each block is drawn
+in a conversation of its own, so that what was read for one part of a large project is not
+carried along, and paid for again, with the next. Those tasks are shown in the chat and are not
+part of what the agent remembers. The model and the effort are only set when a session starts, because changing either inside
 a running Claude Code session would change your default for every session. A task in the
 background takes what is set at that moment, also when it carries on an earlier conversation; a
 terminal that is already open keeps the effort it started with. Codex always uses its own default
@@ -353,6 +373,10 @@ Everything else lives in `.vibecanvas/` in your project:
 Commit `graph.json`, the `inside` folder, `layout.json` and `AGENT_GUIDE.md` if you want the map to travel with the code.
 `example.json` and the `example` folder hold one case of your own data: commit them only if that
 is fine to share.
+
+The chat with the agent is not among these files. It is kept in VS Code's own storage for the
+workspace, on your computer, next to the restore points for Undo, so it never travels with the
+code, with a commit or with a shared copy.
 
 ## Limits
 
@@ -423,7 +447,15 @@ How it behaves:
   bold, lists, tables, code, quotes and links. A picture in an answer is shown as a link to it,
   and anything written as HTML is shown as typed. A link to a web address opens in your browser
   and a link to a file of the project opens that file; any other link is shown as plain words.
-  The canvas keeps the answer to the last task only.
+- The chat keeps a project's last 40 requests; older ones drop off the top. It holds what Claude
+  Code did in the background. What goes on in a terminal (Codex, Claude Code set to a terminal,
+  or a task carried on there) is not part of it. A terminal left open from before a **New chat**
+  stays open, and the canvas no longer types into it. The chat belongs to the folder as VS Code
+  knows it: move or rename the project folder and the chat starts empty.
+- The longer a chat, the more the agent carries along with every task, so tasks get slower and
+  use more of your plan. Start a **New chat** when you turn to something else. What a model is
+  told of requests it took no part in is short: the newest eight, each cut to its start and its
+  end. It knows what was asked and how it ended, not every detail of the work.
 - With an agent connected, requests are sent from the bar under the map. The panel's own request
   boxes appear only when no agent was found, for copying a prompt by hand.
 - A sketch is planned as a whole and never built as drawn, so its blocks cannot be sent one by one.

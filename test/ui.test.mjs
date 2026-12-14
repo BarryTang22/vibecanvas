@@ -72,6 +72,8 @@ async function open(state) {
       state = { ...state, ...patch };
       window.postMessage(state, '*');
     };
+    // The chat travels apart from the state, as it does from the extension.
+    window.__chat = (turns, fresh = false) => window.postMessage({ type: 'chat', turns, fresh }, '*');
     window.acquireVsCodeApi = () => ({
       getState: () => undefined,
       setState() {},
@@ -379,10 +381,10 @@ test('flags, errors and the empty state', async () => {
   // Before there is a map, what the agent is doing can be watched at the side all the same.
   await open({ ...none, agentRunning: true, activity: { title: 'Map this project', model: 'opus', running: true, steps: ['Read main.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } });
   await page.locator('#activity').getByRole('button', { name: 'Show details (1 step)' }).click();
-  assert.deepEqual(await page.locator('#reply .steps li').allInnerTexts(), ['Read main.py']);
+  assert.deepEqual(await page.locator('#chat .steps li').allInnerTexts(), ['Read main.py']);
   assert.match(await page.locator('#empty').innerText(), /Claude Code is working/);
   await page.evaluate(() => window.__push({ agentRunning: false, activity: null }));
-  await page.locator('#reply').waitFor({ state: 'detached' });
+  await page.locator('#chat').waitFor({ state: 'detached' });
   assert.equal(await page.locator('#side').count(), 0);
 
   // No agent installed: manual setup is still offered.
@@ -415,7 +417,7 @@ test('agent activity: progress, stop, result and commands it could not run', asy
   });
   await card.getByText('Done').waitFor();
   assert.match(await card.innerText(), /The map now includes the event log/);
-  assert.match(await card.innerText(), /could not run 1 command from here/);
+  assert.match(await card.innerText(), /could not run 1 command from here, so this may be unfinished or untested\. In a terminal it can ask your permission and carry on\./);
   assert.doesNotMatch(await card.innerText(), /python3 main\.py/, 'the command itself is a detail');
   await page.waitForTimeout(300);
   await shot('8-agent-finished');
@@ -424,11 +426,11 @@ test('agent activity: progress, stop, result and commands it could not run', asy
   assert.deepEqual(await sent('continueInTerminal'), [{ type: 'continueInTerminal' }]);
   // The details open at the side, where there is room for them: the card over the map stays small.
   await card.getByRole('button', { name: /Show details \(4 steps\)/ }).click();
-  const panel = page.locator('#reply');
+  const panel = page.locator('#chat');
   await panel.waitFor();
   assert.equal(await card.count(), 0, 'the card steps aside for the panel');
   assert.match(await panel.innerText(), /The map now includes the event log\.\nI could not run the script to check it\./);
-  assert.match(await panel.innerText(), /could not run 1 command from here/);
+  assert.match(await panel.innerText(), /could not run 1 command from here, so this may be unfinished or untested\. In a terminal it can ask your permission and carry on\./);
   assert.match(await panel.innerText(), /python3 main\.py/);
   assert.doesNotMatch(await panel.innerText(), /Wrote \.vibecanvas\/graph\.json/, 'the steps wait behind a link of their own');
   await panel.getByRole('button', { name: 'What it did (4 steps)' }).click();
@@ -437,12 +439,15 @@ test('agent activity: progress, stop, result and commands it could not run', asy
   await shot('8a-agent-finished-details');
   await panel.getByRole('button', { name: 'Continue in terminal' }).click();
   assert.equal((await sent('continueInTerminal')).length, 2);
-  await panel.getByRole('button', { name: 'Hide agent activity' }).click();
+  // Closing the chat puts the finished task away with it: nothing is left over the map.
+  await panel.getByRole('button', { name: 'Close the chat' }).click();
+  await panel.waitFor({ state: 'detached' });
   assert.deepEqual(await sent('dismissActivity'), [{ type: 'dismissActivity' }]);
   // The task is taken away, as VS Code's side does on that message. The next one starts as the small card again.
   await page.evaluate(() => window.__push({ activity: null }));
-  await panel.waitFor({ state: 'detached' });
+  await card.waitFor({ state: 'detached' });
   assert.equal(await page.locator('#side').count(), 0);
+  assert.equal(await page.locator('#tools').getByRole('button', { name: 'Chat', exact: true }).count(), 0, 'with nothing said and nothing kept there is no chat to open');
 
   // A task that changed code says where, marks those blocks, and can be undone and redone.
   const change = { title: 'Ignore low confidence', files: 2, blocks: ['decide', 'head'], undone: false };
@@ -510,7 +515,7 @@ test('a long answer is read at the side, laid out, while the card over the map s
   await open({ ...base, activity });
   await page.waitForSelector('.vc-node');
   const card = page.locator('#activity');
-  const panel = page.locator('#reply');
+  const panel = page.locator('#chat');
   const inSight = (edge) => page.waitForFunction((x) => [...document.querySelectorAll('.vc-node')].every((n) => n.getBoundingClientRect().right <= x), edge);
 
   // The card shows the first lines as plain words, without the marks the agent wrote, and stays small.
@@ -536,7 +541,11 @@ test('a long answer is read at the side, laid out, while the card over the map s
   const side = await page.locator('#side').boundingBox();
   assert.ok(side.width === 440 && side.x === 840, 'the side is wider while an answer is read there');
   await inSight(side.x);
-  assert.match(await panel.locator('.head').innerText(), /^Done\s+Keep a record of every decision the door makes, and tell me how to try it\s+took 2 min 37 s/);
+  assert.match(await panel.locator('.head').innerText(), /^Chat with Claude Code/);
+  // What was asked stands over the answer, as the user's own words; how long it took, quietly under it.
+  assert.equal(await panel.locator('.ask').innerText(), 'Keep a record of every decision the door makes, and tell me how to try it');
+  assert.match(await panel.locator('.did .when').innerText(), /took 2 min 37 s$/);
+  assert.equal(await page.locator('#tools').getByRole('button', { name: 'Chat', exact: true }).getAttribute('aria-pressed'), 'true');
 
   // The answer as the agent meant it to be read.
   const prose = panel.locator('.prose');
@@ -582,30 +591,49 @@ test('a long answer is read at the side, laid out, while the card over the map s
 
   // Something picked on the map shares the side with the answer: two tabs say which of them is showing.
   assert.equal(await page.getByRole('tab').count(), 0, 'no tabs while there is nothing to choose between');
+  // (The reader had gone some way down the answer, and had opened its steps.)
+  await panel.getByRole('button', { name: 'What it did (5 steps)' }).click();
+  await panel.locator('.body').evaluate((el) => (el.scrollTop = 140));
+  const chatButton = page.locator('#tools').getByRole('button', { name: 'Chat', exact: true });
   await block('Decision rules').click();
   await page.locator('#details h2').waitFor();
   assert.equal(await page.locator('#details h2').innerText(), 'Decision rules');
-  assert.equal(await panel.count(), 0);
+  assert.ok(await panel.isHidden());
   assert.equal(await card.count(), 0, 'the answer stays at the side, behind its tab');
-  assert.deepEqual(await page.getByRole('tab').allInnerTexts(), ['Claude Code', 'Decision rules']);
+  assert.equal(await chatButton.getAttribute('aria-pressed'), 'false', 'what is in sight is the block');
+  assert.deepEqual(await page.getByRole('tab').allInnerTexts(), ['Chat', 'Decision rules']);
   assert.equal(await page.getByRole('tab', { name: 'Decision rules' }).getAttribute('aria-selected'), 'true');
   assert.equal((await page.locator('#side').boundingBox()).width, 440, 'the side keeps its width from one tab to the other');
   await page.waitForTimeout(300);
   await shot('8e-answer-and-a-block');
-  await page.getByRole('tab', { name: 'Claude Code' }).click();
+  await page.getByRole('tab', { name: 'Chat' }).click();
   await panel.waitFor();
   assert.ok(await page.locator('#details').isHidden());
-  assert.equal(await page.getByRole('tab', { name: 'Claude Code' }).getAttribute('aria-selected'), 'true');
+  assert.equal(await page.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected'), 'true');
+  // The chat kept its place behind the tab: the reader is where they were, with what they had opened.
+  assert.equal(await panel.locator('.body').evaluate((el) => el.scrollTop), 140);
+  assert.deepEqual(await panel.locator('.steps li').allInnerTexts(), activity.steps);
   // Picking the same block again shows it again.
   await block('Decision rules').click();
   await page.locator('#details h2').waitFor();
-  assert.equal(await panel.count(), 0);
+  assert.ok(await panel.isHidden());
+  // The Chat button in the toolbar brings the chat back too. It does not close what the reader was looking for, nor put the task away.
+  await page.evaluate(() => (window.__sent.length = 0));
+  await chatButton.click();
+  await panel.waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected'), 'true');
+  assert.equal(await chatButton.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await sent('dismissActivity'), []);
+  assert.equal(await panel.locator('.body').evaluate((el) => el.scrollTop), 140);
+  await panel.getByRole('button', { name: 'Hide the steps' }).click();
+  await block('Decision rules').click();
+  await page.locator('#details h2').waitFor();
 
   // A task that starts while answers are read at the side is shown there, step by step.
   const next = { title: 'Make the door wait longer', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, lastChange: null }), next);
   await panel.getByText('Claude Code (sonnet) is working').waitFor();
-  assert.match(await page.getByRole('tab', { name: 'Claude Code' }).getAttribute('class'), /running/);
+  assert.match(await page.getByRole('tab', { name: 'Chat' }).getAttribute('class'), /running/);
   assert.deepEqual(await panel.locator('.steps li').allInnerTexts(), ['Read src/door.py']);
   assert.equal(await card.count(), 0);
   await page.evaluate((a) => window.__push({ activity: { ...a, steps: [...a.steps, 'Wrote src/door.py'] } }), next);
@@ -616,9 +644,11 @@ test('a long answer is read at the side, laid out, while the card over the map s
   await page.getByRole('tab', { name: 'Decision rules' }).click();
   await page.evaluate((a) => window.__push({ agentRunning: false, activity: { ...a, running: false, reply: 'The door now waits **five** seconds.', tookMs: 4000 } }), next);
   await page.waitForFunction(() => document.querySelector('#side .tabs button')?.className === 'done');
-  assert.equal(await panel.count(), 0);
-  await page.getByRole('tab', { name: 'Claude Code' }).click();
+  assert.ok(await panel.isHidden());
+  await page.getByRole('tab', { name: 'Chat' }).click();
   assert.equal(await panel.locator('.prose strong').innerText(), 'five');
+  // What arrived meanwhile is shown from its start.
+  assert.ok(await panel.locator('.body').evaluate((el) => { const turn = el.querySelector('.turn').getBoundingClientRect(); const box = el.getBoundingClientRect(); return turn.top >= box.top - 1 && turn.top < box.bottom; }), 'the request and its answer are in sight');
   // With nothing picked on the map the answer has the side to itself again.
   await page.locator('.react-flow__pane').click({ position: { x: 24, y: 120 } });
   await page.waitForFunction(() => document.querySelectorAll('[role=tab]').length === 0);
@@ -632,14 +662,19 @@ test('a long answer is read at the side, laid out, while the card over the map s
   assert.match(await prose.innerText(), /^<img src=x onerror="window\.__hacked=1"> <script>window\.__hacked=2<\/script>\s+press and that and up\s+<b>not bold<\/b>$/);
   assert.equal(await page.evaluate(() => window.__hacked), undefined);
 
-  // "Show less" puts it back in the small card over the map, and the map has its width back.
-  await panel.getByRole('button', { name: 'Show less' }).click();
-  await card.waitFor();
-  assert.equal(await panel.count(), 0);
+  // Closing the chat gives the map its width back, and the finished task goes with it.
+  await page.evaluate(() => (window.__sent.length = 0));
+  await panel.getByRole('button', { name: 'Close the chat' }).click();
+  await panel.waitFor({ state: 'detached' });
+  assert.deepEqual(await sent('dismissActivity'), [{ type: 'dismissActivity' }]);
+  await page.evaluate(() => window.__push({ activity: null }));
+  await card.waitFor({ state: 'detached' });
   assert.equal(await page.locator('#side').count(), 0);
   assert.doesNotMatch((await page.locator('#app').getAttribute('class')) ?? '', /reading/);
-  assert.match(await card.locator('.reply').innerText(), /^<img src=x/);
   await inSight(1280);
+  // On the card the same answer is plain words too.
+  await page.evaluate(([a, text]) => window.__push({ activity: { ...a, running: false, reply: text } }), [next, hostile]);
+  assert.match(await card.locator('.reply').innerText(), /^<img src=x/);
 
   // In a narrow pane the answer goes under the map, and takes half of the height.
   await page.evaluate((a) => window.__push({ activity: a }), activity);
@@ -652,6 +687,196 @@ test('a long answer is read at the side, laid out, while the card over the map s
   assert.ok(under.width === 700 && under.height <= 381 && Math.abs(under.y - (stage.y + stage.height)) <= 1, 'under the map, at most half of the height');
   assert.ok(await panel.locator('.body').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing wider than the pane');
   await shot('8f-answer-narrow');
+});
+
+test('the chat at the side keeps every request and its answer, carries on, and starts again when asked', async () => {
+  // Times are counted from noon today, so that the days come out the same whenever this runs.
+  const noon = new Date().setHours(12, 0, 0, 0);
+  const day = 86_400_000;
+  const turns = [
+    { id: 1, chat: 1, at: noon - 3 * day, title: 'Map this project', model: 'opus', reply: 'I drew the map: **six** main parts, from the camera to the pet door.', error: '', steps: ['Read main.py', 'Searched for **/*.py', 'Wrote .vibecanvas/graph.json'], denied: [], tookMs: 95000 },
+    { id: 2, chat: 1, at: noon - day, title: 'Suggest where it fits: Keep a diary of the door', kind: 'Suggest where it fits', words: 'Keep a diary of every time the door opened,\nso I can look back at it.', model: 'opus', reply: 'It fits at the end, after **Pet door**.', error: '', steps: ['Wrote .vibecanvas/proposal.json'], denied: [], tookMs: 41000 },
+    { id: 3, chat: 1, at: noon - day + 60000, title: 'Build: Keep a diary of the door', model: 'opus', effort: 'high', reply: '', error: 'Stopped.', steps: [], denied: [], tookMs: 9000, moved: true },
+    { id: 4, chat: 4, at: noon - 3600e3, title: 'Keep a record of every decision', words: 'Keep a record of every decision the door makes', model: 'opus', reply: '## What I changed\n\nI added an **event log**.\n\n' + Array.from({ length: 30 }, (_, i) => `${i + 1}. step ${i + 1} of trying it`).join('\n'), error: '', steps: ['Read main.py', 'Wrote src/log.py'], denied: ['python3 main.py'], tookMs: 157000 },
+    { id: 5, chat: 4, at: noon - 1800e3, title: 'Update the map', model: 'sonnet', reply: 'The map is back in step.', error: '', steps: ['Wrote .vibecanvas/graph.json'], denied: [], tookMs: 21000 },
+  ];
+  await open(base);
+  await page.waitForSelector('.vc-node');
+  const card = page.locator('#activity');
+  const panel = page.locator('#chat');
+  const toolbar = page.locator('#tools').getByRole('button', { name: 'Chat', exact: true });
+  const said = () => panel.locator('.turn');
+  const lines = () => panel.locator('.sep').allInnerTexts();
+  /** True when the newest request is where the reader is looking. */
+  const newestInSight = () =>
+    panel.locator('.body').evaluate((el) => {
+      const all = el.querySelectorAll('.turn');
+      const last = all[all.length - 1].getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return last.top >= box.top - 1 && last.top < box.bottom;
+    });
+
+  // Nothing said yet: nothing to open. A chat kept from an earlier day is one press away, and nothing is laid over the map for it.
+  assert.equal(await toolbar.count(), 0);
+  await page.evaluate((t) => window.__chat(t), turns);
+  await toolbar.waitFor();
+  assert.equal(await toolbar.getAttribute('aria-pressed'), 'false');
+  assert.equal((await card.count()) + (await page.locator('#side').count()), 0, 'the map is left as it was');
+  await toolbar.click();
+  await panel.waitFor();
+  assert.equal(await toolbar.getAttribute('aria-pressed'), 'true');
+  assert.match(await panel.getAttribute('class'), /idle/);
+  assert.equal(await panel.locator('.head').innerText(), 'Chat with Claude Code\n×');
+  assert.equal((await page.locator('#side').boundingBox()).width, 440);
+
+  // Every request with its answer, oldest first; a line says which day, and where a new chat began.
+  assert.equal(await said().count(), 5);
+  const days = await lines();
+  assert.ok(/\d/.test(days[0]) && !/Today|Yesterday|New chat/.test(days[0]), days[0]);
+  assert.deepEqual(days.slice(1), ['Yesterday', 'New chat · Today']);
+  assert.deepEqual(await panel.locator('.ask .words').allInnerTexts(), ['Map this project', 'Keep a diary of every time the door opened,\nso I can look back at it.', 'Build: Keep a diary of the door', 'Keep a record of every decision the door makes', 'Update the map']);
+  assert.deepEqual(await panel.locator('.ask .kind').allInnerTexts(), ['Suggest where it fits'], 'what was to be done with the words, where it was not simply "do this"');
+  assert.deepEqual(await panel.locator('.prose strong').allInnerTexts(), ['six', 'Pet door', 'event log'], 'each answer laid out');
+  assert.equal(await said().nth(2).locator('.problem').innerText(), 'Stopped.');
+  assert.match(await said().nth(2).getAttribute('class'), /failed/);
+  assert.equal(await said().nth(2).locator('.moved').innerText(), 'Carried on in a terminal from here.');
+  assert.match(await said().nth(2).locator('.ask').getAttribute('title'), /^Yesterday, .*· opus · high effort$/);
+  assert.match(await said().nth(3).locator('.denied').innerText(), /could not run 1 command from here[\s\S]*python3 main\.py/);
+  assert.equal(await said().nth(3).locator('.denied p').innerText(), 'It could not run 1 command from here, so this may be unfinished or untested.', 'an earlier answer does not offer what only the last task can do');
+  assert.match(await said().nth(4).locator('.did .when').innerText(), /11[:.]30.* · took 21 s$/);
+  // It opens where the reader left off: at the newest request.
+  assert.ok(await newestInSight());
+  await page.waitForTimeout(300);
+  await shot('8g-chat-at-the-side');
+
+  // The steps behind each answer are one press away, each answer's own.
+  await said().nth(4).getByRole('button', { name: 'What it did (1 step)' }).click();
+  assert.equal(await panel.locator('.steps').count(), 1);
+  assert.deepEqual(await said().nth(4).locator('.steps li').allInnerTexts(), ['Wrote .vibecanvas/graph.json']);
+  assert.equal(await said().nth(2).locator('.did .link').count(), 0, 'a task that did nothing has no steps to show');
+
+  // At the very top: where the chat is kept, and the way to remove it.
+  await panel.locator('.body').evaluate((el) => (el.scrollTop = 0));
+  assert.match(await panel.locator('.kept').innerText(), /^Kept on this computer only\.\s+Clear$/);
+  await page.waitForTimeout(200);
+  await shot('8h-chat-from-the-top');
+  await panel.getByRole('button', { name: 'Clear' }).click();
+  assert.deepEqual(await sent('clearChat'), [{ type: 'clearChat' }], 'the extension asks before it removes anything');
+
+  // A new request joins the chat at the end, in the user's own words, with what the agent is doing under it.
+  const next = { title: 'Make the door wait longer before it closes, say five s', words: 'Make the door wait longer before it closes, say five seconds.\nAnd tell me where you changed it.', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
+  await page.evaluate((a) => window.__push({ agentRunning: true, activity: a }), next);
+  await panel.getByText('Claude Code (sonnet) is working').waitFor();
+  assert.equal(await said().count(), 6, 'what was said before is still there');
+  assert.equal(await said().last().locator('.ask .words').innerText(), next.words);
+  assert.deepEqual(await said().last().locator('.steps li').allInnerTexts(), ['Read src/door.py']);
+  assert.ok(await newestInSight(), 'the reader is taken to it');
+  assert.equal(await card.count(), 0);
+  assert.ok(await panel.getByRole('button', { name: 'New chat' }).isDisabled(), 'not in the middle of a task');
+  await page.waitForTimeout(200);
+  await shot('8i-chat-new-request');
+  // Closing the chat while the agent works leaves the small card, with its progress and its Stop.
+  await panel.getByRole('button', { name: 'Close the chat' }).click();
+  await card.getByText('Claude Code (sonnet) is working').waitFor();
+  assert.equal(await panel.count(), 0);
+  assert.deepEqual(await sent('dismissActivity'), [], 'a running task is not put away');
+  await toolbar.click();
+  await panel.waitFor();
+  assert.equal(await said().count(), 6);
+
+  // The answer arrives in the same place, and stays one request when the extension has kept it.
+  const answer = 'The door now waits **five** seconds.\n\nI changed it in `src/door.py`.';
+  await page.evaluate(([a, reply]) => window.__push({ agentRunning: false, activity: { ...a, running: false, steps: [...a.steps, 'Wrote src/door.py'], reply, tookMs: 14000 }, lastChange: { title: a.title, files: 1, blocks: ['door'], undone: false } }), [next, answer]);
+  await said().last().locator('.prose strong').waitFor();
+  assert.equal(await panel.locator('.head').innerText(), 'Chat with Claude Code\n×');
+  assert.match(await panel.getAttribute('class'), /done/);
+  await said().last().getByRole('button', { name: 'What it did (2 steps)' }).click();
+  const kept = { id: 6, chat: 4, at: next.startedAt, title: next.title, words: next.words, model: 'sonnet', reply: answer, error: '', steps: [...next.steps, 'Wrote src/door.py'], denied: [], tookMs: 14000 };
+  await page.evaluate((t) => window.__chat(t), [...turns, kept]);
+  await page.waitForTimeout(200);
+  assert.equal(await said().count(), 6, 'the task and its kept record are one and the same request');
+  assert.deepEqual(await said().last().locator('.steps li').allInnerTexts(), kept.steps, 'what the reader had opened stays open');
+  // Only the newest answer has the way back: undoing is about the last change.
+  assert.equal(await panel.getByText('Changed 1 file in Pet door.').count(), 1);
+  assert.equal(await said().last().getByRole('button', { name: 'Undo' }).count(), 1);
+  assert.equal(await panel.getByRole('button', { name: 'Continue in terminal' }).count(), 1);
+  await page.waitForTimeout(200);
+  await shot('8j-chat-answered');
+
+  // A new chat: asked for with one press, shown as a line across the chat, and what was said stays to be read.
+  await page.evaluate(() => (window.__sent.length = 0));
+  await panel.getByRole('button', { name: 'New chat' }).click();
+  assert.deepEqual(await sent('newChat'), [{ type: 'newChat' }]);
+  await page.evaluate((t) => window.__chat(t, true), [...turns, kept]);
+  await panel.locator('.hint').waitFor();
+  assert.equal(await panel.locator('.hint').innerText(), 'The agent starts again from here. It does not remember what is above.');
+  assert.deepEqual((await lines()).slice(-2), ['New chat · Today', 'New chat']);
+  assert.ok(await panel.getByRole('button', { name: 'New chat' }).isDisabled(), 'it is new already');
+  assert.equal(await said().count(), 6);
+  assert.ok(await panel.locator('.hint').evaluate((el) => el.getBoundingClientRect().bottom <= el.closest('.body').getBoundingClientRect().bottom + 1), 'the line is brought into sight');
+  await page.waitForTimeout(200);
+  await shot('8k-new-chat');
+  // The first request of the new chat follows that line.
+  const first = { title: 'Add a sound when the door opens', words: 'Add a sound when the door opens', model: 'opus', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() + 5 };
+  await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, lastChange: null }), first);
+  await panel.getByText('Starting…').waitFor();
+  assert.equal(await panel.locator('.hint').count(), 0);
+  assert.deepEqual((await lines()).slice(-2), ['New chat · Today', 'New chat']);
+  assert.equal(await said().count(), 7);
+  const firstKept = { id: 7, chat: 7, at: first.startedAt, title: first.title, words: first.words, model: 'opus', reply: 'It chirps now.', error: '', steps: [], denied: [], tookMs: 3000 };
+  await page.evaluate(([a, t]) => { window.__push({ agentRunning: false, activity: { ...a, running: false, reply: 'It chirps now.', tookMs: 3000 } }); window.__chat(t, false); }, [first, [...turns, kept, firstKept]]);
+  await panel.getByText('It chirps now.').waitFor();
+  assert.deepEqual((await lines()).slice(-2), ['New chat · Today', 'New chat']);
+  assert.ok(await panel.getByRole('button', { name: 'New chat' }).isEnabled());
+
+  // Carried on in a terminal: the card is gone, the chat stays open and says where the conversation went.
+  await page.evaluate((t) => { window.__push({ activity: null }); window.__chat(t, false); }, [...turns, kept, { ...firstKept, moved: true }]);
+  await said().last().locator('.moved').waitFor();
+  assert.equal(await panel.count(), 1, 'the chat is there without a task');
+  assert.match(await panel.getAttribute('class'), /idle/);
+  assert.equal(await panel.getByRole('button', { name: 'Continue in terminal' }).count(), 0);
+
+  // Whatever was typed or answered comes out as words. Something long that was pasted in is cut to its start.
+  const pasted = Array.from({ length: 40 }, (_, i) => `line ${i + 1} of a log that was pasted in`).join('\n');
+  const odd = [
+    { id: 8, chat: 7, at: Date.now() + 10, title: '<img src=x onerror="window.__hacked=1">', kind: '<b>kind</b>', words: '<img src=x onerror="window.__hacked=1"> <script>window.__hacked=2</script>', model: 'opus', reply: 'Fine.', error: '', steps: ['<i>step</i>'], denied: ['<u>rm</u>'], tookMs: 1 },
+    { id: 9, chat: 7, at: Date.now() + 20, title: 'line 1 of a log', words: pasted, model: 'opus', reply: 'Read.', error: '', steps: [], denied: [], tookMs: 1 },
+  ];
+  await page.evaluate((t) => window.__chat(t, false), [...turns, kept, firstKept, ...odd]);
+  await panel.getByText('Read.').waitFor();
+  assert.equal(await panel.locator('img, script, b, i, u').count(), 0);
+  assert.equal(await said().nth(7).locator('.ask').innerText(), '<b>kind</b>\n<img src=x onerror="window.__hacked=1"> <script>window.__hacked=2</script>');
+  assert.equal(await page.evaluate(() => window.__hacked), undefined);
+  const long = said().last().locator('.ask');
+  assert.match(await long.getAttribute('class'), /cut/);
+  const cut = (await long.boundingBox()).height;
+  assert.ok(cut < 200, 'eight lines of it at most: ' + cut);
+  await long.getByRole('button', { name: 'Show all of it' }).click();
+  assert.ok((await long.boundingBox()).height > cut * 3);
+  await long.getByRole('button', { name: 'Show less' }).click();
+  assert.match(await long.getAttribute('class'), /cut/);
+  assert.ok(await panel.locator('.body').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing in the chat is wider than the panel');
+
+  // Closed with nothing going on, the map has its whole width again and the chat waits behind its button.
+  await page.evaluate(() => (window.__sent.length = 0));
+  await toolbar.click();
+  await panel.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#side').count(), 0);
+  assert.deepEqual(await sent('dismissActivity'), [], 'there was no task to put away');
+  assert.equal(await toolbar.getAttribute('aria-pressed'), 'false');
+
+  // Cleared: with nothing kept, the button goes too.
+  await page.evaluate(() => window.__chat([], false));
+  await toolbar.waitFor({ state: 'detached' });
+
+  // A record that has lost its times, as a file changed by hand might, still shows each request once, and no day is made up for it.
+  const bare = (id, title, reply) => ({ id, chat: 1, at: 0, title, model: '', reply, error: '', steps: [], denied: [] });
+  await page.evaluate((t) => window.__chat(t, false), [bare(1, 'First', 'One.'), bare(2, 'Second', 'Two.')]);
+  await toolbar.click();
+  await panel.waitFor();
+  assert.deepEqual(await panel.locator('.ask .words').allInnerTexts(), ['First', 'Second']);
+  assert.deepEqual(await panel.locator('.prose').allInnerTexts(), ['One.', 'Two.']);
+  assert.equal(await panel.locator('.sep').count(), 0);
 });
 
 test('the side panel stays hidden until needed; pointing at a block brings out its connections', async () => {

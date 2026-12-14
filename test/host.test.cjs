@@ -150,14 +150,56 @@ case "$*" in *"--model nosuchmodel"*)
   echo '[claude-code:unrecognized_model] {"model":"nosuchmodel","query_source":"sdk"}' >&2
   exit 1 ;;
 esac
+# Asked to carry on a conversation it no longer has, it says so and does nothing: here in plain words only, as an older Claude Code might.
+case "$*" in *"--resume conv-gone"*)
+  cat > /dev/null
+  printf 'GONE:%s\\n' "$*" >> '${log}'
+  echo 'No conversation found with session ID: conv-gone' >&2
+  exit 1 ;;
+esac
+# The same, the way Claude Code 2.1 says it (seen with the real one): one result with no answer, its reason in a list,
+# and the name of the conversation it was asked for, as if it had taken the task; the same words on standard error.
+case "$*" in *"--resume conv-lost"*)
+  cat > /dev/null
+  printf 'LOST:%s\\n' "$*" >> '${log}'
+  printf '%s\\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"conv-lost","errors":["No conversation found with session ID: conv-lost"]}'
+  echo 'No conversation found with session ID: conv-lost' >&2
+  exit 1 ;;
+esac
+# One that has outgrown the model fails before anything is done, every time it is tried.
+case "$*" in *"--resume conv-long"*)
+  cat > /dev/null
+  printf 'LONG:%s\\n' "$*" >> '${log}'
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"conv-long"}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"session_id":"conv-long","result":"API Error: 400 prompt is too long: 250000 tokens > 200000 maximum"}'
+  exit 1 ;;
+esac
+# And one that fails for a reason that has nothing to do with the conversation.
+case "$*" in *"--resume conv-limit"*)
+  cat > /dev/null
+  printf 'LIMIT:%s\\n' "$*" >> '${log}'
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"conv-limit"}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"session_id":"conv-limit","result":"You have reached your usage limit. It resets at 3pm."}'
+  exit 1 ;;
+esac
 case "$*" in *--output-format*)
   prompt=$(cat)
   printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${log}'
   printf 'LEAVE-MAP:%s\\n' "\${VIBECANVAS_LEAVE_MAP:-no}" >> '${log}'
+  # What it is asked to do now, without what it is told of the chat so far: words from an earlier request are not this task's.
+  task=\${prompt##*Now the task itself.}
+  # A task that cannot be done whatever conversation it is in.
+  case "$task" in *"cannot be done"*)
+    echo '{"type":"system","subtype":"init","session_id":"conv-2"}'
+    echo '{"type":"result","subtype":"success","is_error":true,"session_id":"conv-2","result":"API Error: 529 Overloaded"}'
+    exit 1 ;;
+  esac
+  # A task it is slow to take: nothing is said for a while, not even which conversation it is.
+  case "$task" in *"slow to start"*) sleep 30 ;; esac
   echo '{"type":"system","subtype":"init","session_id":"conv-1"}'
   echo 'not json'
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"'"$PWD"'/src/camera.py"}}]}}'
-  case "$prompt" in *slow*) sleep 30 ;; esac
+  case "$task" in *slow*) sleep 30 ;; esac
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"pytest"}}]}}'
   echo '{"type":"result","subtype":"success","is_error":false,"session_id":"conv-1","result":"All done.","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"pytest"}}]}'
   exit 0 ;;
@@ -196,6 +238,24 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   });
   assert.deepStrictEqual(terminals(), [], 'no terminal was opened');
 
+  // What was asked and what was answered is kept: the first request of this project's chat. It is kept outside the project folder.
+  const chatFile = path.join(c.context.storageUri.fsPath, 'chat.json');
+  const onDisk = async () => {
+    await c.agents.saved;
+    return JSON.parse(fs.readFileSync(chatFile, 'utf8'));
+  };
+  /** What a model is told first of the part of the chat it took no part in, when there is such a part. */
+  const TOLD = '(?:Before the task, for your information\\.[\\s\\S]*?\\n\\nNow the task itself\\.\\n\\n)?';
+  assert.strictEqual(c.agents.chat.turns.length, 1);
+  assert.deepStrictEqual({ ...c.agents.chat.turns[0], tookMs: 0 }, {
+    id: 1, chat: 1, at: startedAt, title: 'Update the map', model: 'sonnet', reply: 'All done.', error: '',
+    steps: ['Read src/camera.py', 'Command: pytest'], denied: ['pytest'], tookMs: 0,
+  });
+  assert.strictEqual(c.agents.chat.fresh, false);
+  assert.ok(path.relative(root, chatFile).startsWith('..'), 'not in the project folder');
+  assert.deepStrictEqual(await onDisk(), { version: 1, next: 2, chat: 1, held: { sonnet: { id: 'conv-1', seen: 1 } }, turns: c.agents.chat.turns });
+  assert.ok(!JSON.stringify(c.snapshot()).includes('"turns":'), 'the chat is no part of the state a shared copy is made from');
+
   // A project's map introduces itself once: after the first walk-through the canvas does not start another.
   // (The canvas that is open in this test has usually walked through the map already and said so itself.)
   await c.onMessage({ type: 'introduced' });
@@ -205,8 +265,11 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   c.agents.dismiss();
   await vscode.commands.executeCommand('vibecanvas.mapProject');
   await until('map task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Map this project' && !c.snapshot().activity.running);
-  assert.match(logged(), /BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model opus --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas.*map this existing project/);
+  // It goes to another model, which has a conversation of its own with Claude Code: it is first told what was said without it.
+  assert.match(logged(), /BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model opus --tools Read,Glob,Grep,Write,Edit\|Before the task, for your information\. This task is part of a chat the user is having with you[^\n]*\n\n<earlier_in_this_chat>\n<request>\n<user_asked>\nUpdate the map\n<\/user_asked>\n<answer>\nAll done\.\n<\/answer>\n<\/request>\n<\/earlier_in_this_chat>\n\n[^\n]*Do not do it again[^\n]*\n\nNow the task itself\.\n\nThis project uses VibeCanvas.*map this existing project/);
   assert.deepStrictEqual(terminals(), [], 'mapping opened no terminal');
+  assert.deepStrictEqual(c.agents.chat.turns.map((t) => [t.id, t.title, t.model]), [[1, 'Update the map', 'sonnet'], [2, 'Map this project', 'opus']]);
+  assert.deepStrictEqual((await onDisk()).held, { sonnet: { id: 'conv-1', seen: 1 }, opus: { id: 'conv-1', seen: 2 } }, 'each model has its own conversation, and the canvas knows how far each one has heard');
 
   // Adding something new: the agent is asked where it fits, and may not touch code. Its suggestion is shown, then dropped.
   c.agents.dismiss();
@@ -216,6 +279,9 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   // Suggesting where something fits is planning: it goes to the best model, in the conversation that drew the map.
   assert.match(logged(), /--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas[^\n]*BEFORE anything is built/);
   assert.strictEqual(c.snapshot().lastChange, null, 'a suggestion is not a change to undo');
+  // The chat keeps the user's own words, and what they asked to be done with them.
+  assert.deepStrictEqual([c.agents.chat.turns[2].title, c.agents.chat.turns[2].kind, c.agents.chat.turns[2].words], ['Suggest where it fits: Keep a diary of the door', 'Suggest where it fits', 'Keep a diary of the door']);
+  assert.deepStrictEqual([c.snapshot().activity.kind, c.snapshot().activity.words], ['Suggest where it fits', 'Keep a diary of the door']);
   const known = c.snapshot().graph.nodes[0].id;
   fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({ ask: 'Keep a diary of the door', summary: 'It fits at the end.', nodes: [{ id: 'diary', label: 'Door diary' }], edges: [{ from: known, to: 'diary', label: 'each visit' }, { from: 'diary', to: 'nowhere' }] }));
   await until('suggestion shown', () => c.snapshot().proposal);
@@ -371,7 +437,8 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   const SANDBOX = '--settings {"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}';
   await c.onMessage({ type: 'runAgent', task: 'check' });
   await until('check finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Check that it works' && !c.snapshot().activity.running);
-  assert.ok(logged().includes(`--model sonnet --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then check this system`), 'the check runs in the sandbox');
+  const quoted = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(logged(), new RegExp(quoted(`--model sonnet --resume conv-1 ${SANDBOX}|`) + TOLD + quoted('This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then check this system')), 'the check runs in the sandbox');
   assert.ok(logged().includes('LEAVE-MAP:no') && !logged().includes('LEAVE-MAP:1'), 'tasks so far may be reminded to bring the map up to date');
   assert.deepStrictEqual(c.snapshot().activity.denied, [], 'a refusal inside the sandbox is not reported as unfinished work');
   assert.strictEqual(c.snapshot().checks, null);
@@ -511,6 +578,8 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.ok(copyHtml.includes('Here a photo is taken.') && copyHtml.includes('"quote":""'), 'the copy says where the code is, in words');
   assert.ok(!copyHtml.includes('print(\\"frame\\")'), 'and carries none of the code the map quotes');
   assert.ok(c.snapshot().trace && !copyHtml.includes('A photo of the dog') && copyHtml.includes('"trace":null'), 'nor the real example, which is the project\'s own data');
+  assert.ok(c.agents.chat.turns.length > 10 && c.agents.chat.turns.every((t) => t.reply === 'All done.' || t.error), 'by now a good deal has been said');
+  assert.ok(!copyHtml.includes('All done.') && !copyHtml.includes('"turns":') && !copyHtml.includes('Keep a diary of the door'), 'nor anything of the chat with the agent');
   fs.rmSync(path.join(dir, 'example.json'));
   fs.rmSync(exampleDir, { recursive: true });
   await until('the example is gone', () => !c.snapshot().trace);
@@ -783,7 +852,11 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'runAgent', task: 'map' });
   await until('large map task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Map this project' && !c.snapshot().activity.running);
   const largeLog = logged().slice(beforeLarge.length);
-  assert.match(largeLog, /--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas\. Read \.vibecanvas\/AGENT_GUIDE\.md first\. Then map this existing project, in layers\./);
+  assert.match(largeLog, new RegExp('--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\\|' + TOLD + 'This project uses VibeCanvas\\. Read \\.vibecanvas\\/AGENT_GUIDE\\.md first\\. Then map this existing project, in layers\\.'));
+  // The insides drawn meanwhile stood by themselves: they are kept in the chat to be read, and the chat's models are not told of them.
+  assert.ok(c.agents.chat.turns.some((t) => t.apart && t.title === 'Draw what is inside “Sub part”'));
+  assert.doesNotMatch(largeLog, /Draw what is inside/);
+  assert.match(largeLog, /<user_asked>\nShow a real example: a photo of the dog\n<\/user_asked>/, 'what the user typed is told as they typed it');
   assert.ok(largeLog.includes(`the canvas counted ${c.sourceCount} source files`) && largeLog.includes('draw the top level only'));
   assert.ok(largeLog.includes('  many/  130\n    many/group0/  26\n'), 'the folders are named with how much code each holds');
   c.agents.dismiss();
@@ -801,7 +874,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the alert block, slow' });
   await until('second task running', () => c.snapshot().activity.running && c.snapshot().activity.steps.length === 1);
   assert.strictEqual(c.snapshot().workingOn, 'camera', 'the block whose file the agent is reading is the one it is working on');
-  assert.match(logged(), /BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --resume conv-1 --settings \{"sandbox":\{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false\}\}\|This project uses VibeCanvas[\s\S]*Rename the alert block, slow/);
+  assert.match(logged(), new RegExp('BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --resume conv-1 --settings \\{"sandbox":\\{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false\\}\\}\\|' + TOLD + 'This project uses VibeCanvas[\\s\\S]*Rename the alert block, slow'));
   assert.strictEqual(c.snapshot().agentRunning, true);
   const before = logged();
   await c.onMessage({ type: 'runAgent', task: 'sync' });
@@ -810,6 +883,9 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await until('stopped', () => !c.snapshot().activity.running);
   assert.strictEqual(c.snapshot().activity.error, 'Stopped.');
   assert.strictEqual(c.snapshot().workingOn, null, 'nothing is being worked on once the task has ended');
+  // A task that was stopped is part of the chat too: what was asked, and that it did not finish.
+  const stoppedTurn = c.agents.chat.turns[c.agents.chat.turns.length - 1];
+  assert.deepStrictEqual([stoppedTurn.title, stoppedTurn.words, stoppedTurn.error, stoppedTurn.steps], ['Rename the alert block, slow', 'Rename the alert block, slow', 'Stopped.', ['Read src/camera.py']]);
   assert.strictEqual(c.snapshot().agentRunning, false);
 
   // A restore point was saved before the task. What changed since can be undone and put back.
@@ -835,6 +911,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'continueInTerminal' });
   await until('terminal resumed', () => /ARGS:--model sonnet --resume conv-1/.test(logged()));
   assert.strictEqual(c.snapshot().activity, null);
+  assert.strictEqual(c.agents.chat.turns[c.agents.chat.turns.length - 1].moved, true, 'the chat says where the conversation went');
   await c.onMessage({ type: 'runAgent', task: 'sync' });
   await until('typed into the resumed terminal', () => /LINE:.*back in step with the code/.test(logged()));
   for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
@@ -1039,7 +1116,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
     throw new Error(`${err.message}; task shown: ${a ? JSON.stringify({ title: a.title, running: a.running, error: a.error }) : 'none'}; busy: ${c.agents.busy}; waiting on the canvas: ${JSON.stringify(c.snapshot().items.map((i) => [i.type, i.state]))}; map blocks: ${c.graph.nodes.length}`);
   });
   const freshLog = logged().slice(beforeFresh.length);
-  assert.match(freshLog, /--model opus [^|]*--tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas[^\n]*starting a new system[^\n]*SEE A PLAN/, 'the plan is made by the best model, which may read and write the plan only');
+  assert.match(freshLog, new RegExp('--model opus [^|]*--tools Read,Glob,Grep,Write,Edit\\|' + TOLD + 'This project uses VibeCanvas[^\\n]*starting a new system[^\\n]*SEE A PLAN'), 'the plan is made by the best model, which may read and write the plan only');
   assert.match(freshLog, /"title"[\s\S]*What the user wrote:\nA diary for our allotment group/);
   assert.strictEqual(c.snapshot().lastChange === null || c.snapshot().lastChange.title !== 'Plan: A diary for our allotment group', true, 'a plan is not a change to undo');
   fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({
@@ -1059,6 +1136,155 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await until('build of the new system finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Build: Allotment diary' && !c.snapshot().activity.running);
   assert.match(logged().slice(beforeFreshBuild.length), /approved the plan in \.vibecanvas\/proposal\.json[^\n]*its title and about when it has them/);
   assert.doesNotMatch(logged().slice(beforeFreshBuild.length), /also marked other changes/, 'nothing else was waiting, so nothing else is mentioned');
+
+  // ---- the chat: kept from one session to the next, carried on by the agent, and started again when asked ----
+  const lastTurn = () => c.agents.chat.turns[c.agents.chat.turns.length - 1];
+  const finished = (title) => until(`"${title}" finished`, () => c.snapshot().activity && c.snapshot().activity.title === title && !c.snapshot().activity.running);
+  /** Runs one task and gives back what the stand-in agent was started with for it. */
+  const runAndLog = async (message, title) => {
+    c.agents.dismiss();
+    const from = logged().length;
+    await c.onMessage(message);
+    await finished(title);
+    return logged().slice(from);
+  };
+  assert.deepStrictEqual([lastTurn().title, lastTurn().reply], ['Build: Allotment diary', 'All done.']);
+  const saidSoFar = c.agents.chat.turns.length;
+  assert.ok(saidSoFar >= 20 && saidSoFar <= 40, 'every task that ran in the background is there: ' + saidSoFar);
+  const planTurn = c.agents.chat.turns.find((t) => t.title === 'Plan: A diary for our allotment group');
+  assert.deepStrictEqual([planTurn.kind, planTurn.words], ['Plan', 'A diary for our allotment group']);
+  let disk = await onDisk();
+  assert.deepStrictEqual(disk.turns, JSON.parse(JSON.stringify(c.agents.chat.turns)), 'what is on disk is what the canvas shows');
+  assert.strictEqual(disk.next, lastTurn().id + 1);
+
+  // The window is closed and opened again: the chat is read back, and the next task carries on where its model left off.
+  disk.held.sonnet = { id: 'conv-from-disk', seen: lastTurn().id };
+  fs.writeFileSync(chatFile, JSON.stringify(disk));
+  await c.agents.load();
+  assert.strictEqual(c.agents.chat.turns.length, saidSoFar);
+  let ran = await runAndLog({ type: 'runAgent', task: 'sync' }, 'Update the map');
+  assert.match(ran, /^BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --resume conv-from-disk --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas/, 'carried on, with nothing to be told: it had heard everything');
+  assert.deepStrictEqual((await onDisk()).held.sonnet, { id: 'conv-1', seen: lastTurn().id }, 'the conversation goes on under the name Claude Code now gives it');
+
+  // A conversation that Claude Code no longer has does not stand in the way: the task starts once more in a new one,
+  // told what was said so far. (Claude Code has two ways of saying so; both are understood.)
+  for (const [gone, logs] of [['conv-gone', 'GONE'], ['conv-lost', 'LOST']]) {
+    disk = await onDisk();
+    disk.held.sonnet = { id: gone, seen: lastTurn().id };
+    fs.writeFileSync(chatFile, JSON.stringify(disk));
+    await c.agents.load();
+    ran = await runAndLog({ type: 'runAgent', task: 'sync' }, 'Update the map');
+    assert.match(ran, new RegExp(`^${logs}:-p [^\\n]*--model sonnet --resume ${gone} [^\\n]*\\nBG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --tools Read,Glob,Grep,Write,Edit\\|Before the task, for your information\\.`));
+    assert.strictEqual(ran.match(/<request>/g).length, 8, 'the newest eight requests of the chat');
+    assert.match(ran, /\(\d+ earlier requests are left out\)/);
+    assert.match(ran, /Now the task itself\.\n\nThis project uses VibeCanvas[^\n]*back in step with the code/);
+    assert.deepStrictEqual([c.snapshot().activity.error, c.snapshot().activity.reply, c.snapshot().activity.steps], ['', 'All done.', ['Started a new conversation: the earlier one could not be carried on', 'Read src/camera.py', 'Command: pytest']]);
+    assert.deepStrictEqual((await onDisk()).held.sonnet, { id: 'conv-1', seen: lastTurn().id });
+    assert.deepStrictEqual(lastTurn().steps, c.snapshot().activity.steps, 'the chat says that a new conversation was started');
+  }
+
+  // The same when the conversation has outgrown the model.
+  disk = await onDisk();
+  disk.held.sonnet = { id: 'conv-long', seen: lastTurn().id };
+  fs.writeFileSync(chatFile, JSON.stringify(disk));
+  await c.agents.load();
+  ran = await runAndLog({ type: 'runAgent', task: 'sync' }, 'Update the map');
+  assert.match(ran, /^LONG:[^\n]*--resume conv-long [^\n]*\nBG:-p [^|]*--model sonnet --tools Read,Glob,Grep,Write,Edit\|Before the task, for your information\./);
+  assert.deepStrictEqual([c.snapshot().activity.error, c.snapshot().activity.reply], ['', 'All done.']);
+  assert.strictEqual((await onDisk()).held.sonnet.id, 'conv-1');
+
+  // A task that fails for a reason of its own is not started again, and the conversation is kept for the next one.
+  disk = await onDisk();
+  disk.held.sonnet = { id: 'conv-limit', seen: lastTurn().id };
+  fs.writeFileSync(chatFile, JSON.stringify(disk));
+  await c.agents.load();
+  ran = await runAndLog({ type: 'runAgent', task: 'sync' }, 'Update the map');
+  assert.match(ran, /^LIMIT:[^\n]*--resume conv-limit [^\n]*\n$/, 'tried once');
+  assert.deepStrictEqual([c.snapshot().activity.error, c.snapshot().activity.steps], ['You have reached your usage limit. It resets at 3pm.', []]);
+  assert.strictEqual((await onDisk()).held.sonnet.id, 'conv-limit');
+  assert.strictEqual(lastTurn().error, 'You have reached your usage limit. It resets at 3pm.', 'what went wrong is part of the chat');
+
+  // Started again without the conversation and failing all the same: the fault was not the conversation's, so it is kept.
+  disk = await onDisk();
+  disk.held.opus = { id: 'conv-long', seen: lastTurn().id };
+  fs.writeFileSync(chatFile, JSON.stringify(disk));
+  await c.agents.load();
+  ran = await runAndLog({ type: 'runAgent', task: 'build', text: 'This cannot be done' }, 'This cannot be done');
+  assert.match(ran, /LONG:[^\n]*--model opus --resume conv-long [^\n]*\nBG:-p [^|]*--model opus --settings [^|]*\|Before the task/);
+  assert.deepStrictEqual([c.snapshot().activity.error, c.snapshot().activity.steps], ['API Error: 529 Overloaded', []]);
+  assert.strictEqual((await onDisk()).held.opus.id, 'conv-long');
+
+  // A new chat: the agent starts with nothing remembered, and what was said stays to be read.
+  // (The last task was carried on in a terminal, which is still open: it holds the conversation that ends here.)
+  await c.onMessage({ type: 'continueInTerminal' });
+  await until('carried on in a terminal', () => c.agents.has('claude', 'best') && /ARGS:--model opus --resume conv-2/.test(logged()));
+  assert.strictEqual(lastTurn().moved, true);
+  const saidBefore = c.agents.chat.turns.length;
+  await c.onMessage({ type: 'newChat' });
+  assert.strictEqual(c.agents.chat.fresh, true);
+  assert.strictEqual(c.agents.has('claude'), false, 'the canvas no longer types into that terminal');
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Claude Code (opus)'], 'which stays open, for the user to finish there');
+  assert.strictEqual(c.snapshot().agentRunning, false);
+  assert.strictEqual(c.agents.chat.turns.length, saidBefore);
+  disk = await onDisk();
+  assert.deepStrictEqual([disk.held, disk.chat], [{}, disk.next]);
+  ran = await runAndLog({ type: 'runAgent', task: 'sync' }, 'Update the map');
+  assert.match(ran, /^BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas/, 'no conversation is carried on, and nothing of the old chat is told');
+  assert.strictEqual(c.agents.chat.fresh, false);
+  assert.strictEqual(lastTurn().chat, lastTurn().id, 'the first request of the new chat');
+  // Another model in the new chat is told of the new chat only.
+  ran = await runAndLog({ type: 'runAgent', task: 'build', text: 'Add a welcome page' }, 'Add a welcome page');
+  assert.match(ran, /--model opus --settings [^|]*\|Before the task, for your information\./);
+  assert.deepStrictEqual(ran.match(/<user_asked>\n[^\n]*\n/g), ['<user_asked>\nUpdate the map\n']);
+  assert.deepStrictEqual([lastTurn().words, lastTurn().chat], ['Add a welcome page', lastTurn().id - 1]);
+  assert.doesNotMatch(logged(), /LINE:.*Add a welcome page/, 'nothing was typed into the terminal of the old chat');
+  for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
+  await until('that terminal is closed', () => terminals().length === 0);
+
+  // Cleared: nothing is kept, on the canvas or on disk, and the agent starts from nothing.
+  assert.strictEqual(c.snapshot().activity.reply, 'All done.');
+  await c.clearChat(true);
+  assert.deepStrictEqual([c.agents.chat.turns, c.agents.chat.fresh], [[], false]);
+  assert.strictEqual(c.snapshot().activity, null, 'the last answer goes with it: it was part of the chat');
+  assert.deepStrictEqual(await onDisk(), { version: 1, next: 1, chat: 1, held: {}, turns: [] });
+  ran = await runAndLog({ type: 'runAgent', task: 'sync' }, 'Update the map');
+  assert.match(ran, /^BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet --tools Read,Glob,Grep,Write,Edit\|This project uses VibeCanvas/);
+  assert.deepStrictEqual(c.agents.chat.turns.map((t) => [t.id, t.chat, t.title]), [[1, 1, 'Update the map']]);
+  // A file that cannot be read costs the chat and nothing else.
+  await c.agents.saved;
+  fs.writeFileSync(chatFile, '{ not json');
+  await c.agents.load();
+  assert.strictEqual(c.agents.chat.turns.length, 1, 'what this session knows is kept');
+
+  // The window is closed in the middle of a task: the chat keeps what was asked, and that it was not finished.
+  // (Last of all: this is the end of the agent side for this window.)
+  // First before Claude Code has so much as taken the task: its conversation then knows nothing of it, and is not said to.
+  c.agents.dismiss();
+  // (The file is still the damaged one from just above: what the session holds is what counts, and what is written next.)
+  const heldBefore = JSON.parse(JSON.stringify(Object.fromEntries(c.agents.kept.held)));
+  assert.deepStrictEqual(heldBefore, { sonnet: { id: 'conv-1', seen: 1 } });
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the alert block, slow to start' });
+  await until('the task is under way', () => c.snapshot().activity && c.snapshot().activity.running);
+  await new Promise((done) => setTimeout(done, 400));
+  assert.deepStrictEqual(c.snapshot().activity.steps, []);
+  c.agents.dispose();
+  let closed = JSON.parse(fs.readFileSync(chatFile, 'utf8'));
+  assert.deepStrictEqual(closed.turns.map((t) => [t.id, t.title, t.error, t.steps]), [
+    [1, 'Update the map', '', ['Read src/camera.py', 'Command: pytest']],
+    [2, 'Rename the alert block, slow to start', 'Stopped: the window was closed before it finished.', []],
+  ], 'written before the window is gone');
+  assert.deepStrictEqual(closed.held, heldBefore, 'the next task for that model is told of it');
+  await new Promise((done) => setTimeout(done, 300));
+  assert.strictEqual(c.agents.chat.turns.length, 2, 'the task that was cut short is kept once');
+  // And once Claude Code had taken the task: its conversation is there to be carried on, and knows what was asked.
+  const beforeLast = logged().length;
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the alert block, slow' });
+  await until('the last task is under way', () => c.snapshot().activity && c.snapshot().activity.running && c.snapshot().activity.steps.length === 1);
+  assert.match(logged().slice(beforeLast), /--model sonnet --resume conv-1 [^|]*\|Before the task[\s\S]*<user_asked>\nRename the alert block, slow to start\n<\/user_asked>\n<outcome>\nIt stopped without finishing: Stopped: the window was closed before it finished\.\n<\/outcome>/);
+  c.agents.dispose();
+  closed = JSON.parse(fs.readFileSync(chatFile, 'utf8'));
+  assert.deepStrictEqual(closed.turns.map((t) => [t.id, t.title, t.error, t.steps]).slice(-1), [[3, 'Rename the alert block, slow', 'Stopped: the window was closed before it finished.', ['Read src/camera.py']]]);
+  assert.deepStrictEqual(closed.held, { sonnet: { id: 'conv-1', seen: 3 } });
 
   console.log('HOST TESTS PASSED');
 };

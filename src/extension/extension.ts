@@ -8,7 +8,7 @@ import * as T from '../shared/trace.ts';
 import { sharePage, sharedState } from '../shared/share.ts';
 import type { AgentId, AgentSettings, AgentTask, CanvasState, ModelChoice, SettingKey, Drift, Graph, Item, Layout, WebviewMessage } from '../shared/model.ts';
 import { AgentRunner } from './agents.ts';
-import type { Tier } from './agents.ts';
+import type { How, Tier } from './agents.ts';
 import * as agentGuide from './agentGuide.ts';
 import * as example from './example.ts';
 import { Snapshots } from './snapshots.ts';
@@ -201,7 +201,8 @@ export class CanvasController implements vscode.Disposable {
       }
       working = this.agents.busy;
       this.post();
-    });
+      // The chat is kept outside the project folder, in VS Code's own storage for this workspace: it is the user's, not the project's.
+    }, context.storageUri ? path.join(context.storageUri.fsPath, 'chat.json') : null);
     const onSettings = vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration('vibecanvas')) return;
       this.agents.detect().then(() => this.post());
@@ -212,7 +213,8 @@ export class CanvasController implements vscode.Disposable {
     const onTabs = vscode.window.tabGroups.onDidChangeTabs(() => this.keepPane());
     const onPanes = vscode.window.tabGroups.onDidChangeTabGroups(() => this.keepPane());
     this.disposables.push(mapWatcher, codeWatcher, onSettings, onEditor, onTabs, onPanes, this.agents);
-    this.ready = this.agents.detect().then(() => this.reload());
+    // The chat is read before any agent is looked for: no task can start until one is found, so none can start without it.
+    this.ready = this.agents.load().then(() => this.agents.detect()).then(() => this.reload());
   }
 
   dispose() {
@@ -776,6 +778,20 @@ export class CanvasController implements vscode.Disposable {
 
   private post() {
     this.panel?.webview.postMessage(this.snapshot());
+    this.postChat();
+  }
+
+  /** How much of the chat the canvas has been sent. */
+  private chatSent = -1;
+
+  /**
+   * Sends the chat to the canvas when it has changed. It travels apart from the state: the state
+   * is what a shared copy is made from, and the chat is never to be part of one.
+   */
+  private postChat(again = false) {
+    if (!this.panel || (!again && this.chatSent === this.agents.chatChanges)) return;
+    this.chatSent = this.agents.chatChanges;
+    this.panel.webview.postMessage(this.agents.chat);
   }
 
   // ---- panel -------------------------------------------------------------
@@ -920,6 +936,7 @@ export class CanvasController implements vscode.Disposable {
       case 'ready':
         await this.ready;
         this.post();
+        this.postChat(true);
         break;
       case 'saveLayout':
         if (msg.layout && typeof msg.layout === 'object') {
@@ -994,6 +1011,12 @@ export class CanvasController implements vscode.Disposable {
         break;
       case 'dismissActivity':
         this.agents.dismiss();
+        break;
+      case 'newChat':
+        this.agents.newChat();
+        break;
+      case 'clearChat':
+        await this.clearChat();
         break;
       case 'setSetting':
         await this.setSetting(msg.key, msg.value);
@@ -1163,7 +1186,11 @@ export class CanvasController implements vscode.Disposable {
       : agentGuide.prompts[task];
     // Trying the system needs commands, like a build task; the restore point shows if it changed anything after all.
     // A real example changes neither code nor map, so the reminder about the map is kept out of it.
-    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' ? 'map' : 'build', task === 'build' ? words : undefined, false, task === 'trace');
+    await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' ? 'map' : 'build', {
+      ...(task === 'build' ? { followUp: words, words } : {}),
+      // A real example may name its case; the chat then shows those words under what was asked for.
+      ...(task === 'trace' ? { leaveMap: true, ...(words ? { words, kind: title } : {}) } : {}),
+    });
   }
 
   /**
@@ -1192,7 +1219,7 @@ export class CanvasController implements vscode.Disposable {
     const tier = await this.route('map', '');
     this.drawing = id;
     // Each block is drawn in a conversation of its own: nothing read for another block is carried along.
-    if (await this.handToAgent(`Draw what is inside “${node.label}”`, prompt, tier, 'map', undefined, true)) this.drawnSince.add(M.layerFile(id));
+    if (await this.handToAgent(`Draw what is inside “${node.label}”`, prompt, tier, 'map', { fresh: true })) this.drawnSince.add(M.layerFile(id));
     else this.drawing = null;
     this.post();
   }
@@ -1216,7 +1243,10 @@ export class CanvasController implements vscode.Disposable {
     // The block the user had open is passed on as a hint for where they mean.
     const open = inside ? this.graph.nodes.find((n) => n.id === inside) : undefined;
     const where = open ? { id: open.id, label: open.label } : null;
-    await this.handToAgent(title, revise && this.proposal ? agentGuide.prompts.revise(words) : agentGuide.prompts.propose(words, where), this.planTier(), 'map');
+    await this.handToAgent(title, revise && this.proposal ? agentGuide.prompts.revise(words) : agentGuide.prompts.propose(words, where), this.planTier(), 'map', {
+      words,
+      kind: revise ? 'Change the suggestion' : 'Suggest where it fits',
+    });
   }
 
   /**
@@ -1243,7 +1273,7 @@ export class CanvasController implements vscode.Disposable {
       ? 'Plan from your sketch' + (words ? ': ' + words.split('\n')[0].slice(0, 60) : '')
       : 'Plan: ' + words.split('\n')[0].slice(0, 80);
     const prompt = agentGuide.prompts.plan({ ask: words, sketch: drawn, fresh: this.graph.nodes.length === 0 });
-    await this.handToAgent(title, prompt, this.planTier(), 'map');
+    await this.handToAgent(title, prompt, this.planTier(), 'map', words ? { words, kind: sketch ? 'Plan from your sketch' : 'Plan' } : {});
   }
 
   /**
@@ -1291,12 +1321,30 @@ export class CanvasController implements vscode.Disposable {
     await this.handToAgent(`Build: ${ask.split('\n')[0].slice(0, 80)}`, agentGuide.prompts.buildProposal + (more ? agentGuide.prompts.alongside : ''), tier, 'build');
   }
 
+  /** Removes everything that is kept of the chat, once the user has said so. */
+  async clearChat(confirmed = false) {
+    if (this.agents.busy) {
+      vscode.window.showWarningMessage('VibeCanvas: the agent is still working. Wait for it, or stop it on the canvas.');
+      return;
+    }
+    if (!confirmed) {
+      const picked = await vscode.window.showWarningMessage(
+        'Clear the chat?',
+        { modal: true, detail: 'Everything you asked and everything the agent answered is removed from the canvas, and the agent starts with nothing remembered. Your code and the map are not touched.' },
+        'Clear'
+      );
+      if (picked !== 'Clear') return;
+    }
+    this.agents.clearChat();
+  }
+
   /**
    * Gives a task to the chosen agent. Claude Code runs in the background with its progress on
    * the canvas, unless the user prefers a terminal or already has one open for that model; then
    * the task goes there. Codex always runs in a terminal.
    */
-  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', followUp?: string, fresh = false, leaveMap = false): Promise<boolean> {
+  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', how: Omit<How, 'tryIt'> & { followUp?: string } = {}): Promise<boolean> {
+    const { followUp, ...rest } = how;
     const id = this.agent;
     if (id && reach === 'build' && !this.agents.busy) await this.beginChange(title);
     if (id === 'claude' && this.settings.runAgentIn !== 'terminal' && !this.agents.has(id, tier)) {
@@ -1304,7 +1352,7 @@ export class CanvasController implements vscode.Disposable {
         vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
         return true;
       }
-      if (this.agents.background(title, prompt, tier, reach, this.settings.letAgentTry === 'yes', fresh, leaveMap)) return true;
+      if (this.agents.background(title, prompt, tier, reach, { ...rest, tryIt: this.settings.letAgentTry === 'yes' })) return true;
     }
     // An open terminal session has already read the guide, so it only needs the user's own words.
     const typed = id && followUp && this.agents.has(id, tier) ? followUp : prompt;
