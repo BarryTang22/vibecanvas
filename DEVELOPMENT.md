@@ -46,7 +46,13 @@ to the program's path when it is somewhere else.
 - `scripts/` holds the two steps `npm run package` adds to a build, described below.
 - `media/icon.svg` is the activity-bar icon. `media/icon.png` is the store icon: `media/icon-store.svg`
   rendered at 256 pixels.
-- `docs/pictures/` holds the pictures the README shows.
+- `docs/guide.md` is the user guide: every button and what happens behind it. `docs/pictures/` holds
+  the pictures the README and the guide show; `demo.gif`, at the top of the README, was recorded
+  from the built canvas in headless Chrome, the same way the canvas tests drive it.
+- `.github/` holds what GitHub runs and shows: `workflows/ci.yml` (on every push and pull request:
+  the type check and unit tests on Node.js 24 and 26, the canvas tests in Chrome, and a `.vsix` kept
+  for two weeks), the forms for issues and pull requests, and `social-preview.png`, the picture
+  shown where the repository's link is shared (set under the repository's Settings, Social preview).
 
 ## Before a release
 
@@ -68,6 +74,9 @@ make it executable:
 #!/bin/sh
 exec node scripts/release-check.mjs --quiet
 ```
+
+Once the Marketplace has a new version, it gets a GitHub release with a tag `v<version>` on the
+commit it was built from, its changelog entry, and the very `.vsix` the Marketplace serves.
 
 ## Trying it with the real agent
 

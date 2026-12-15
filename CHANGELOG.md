@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+
+- **A clearer front page.** The README opens with a short demo of the canvas at work, then the
+  features in brief, what you need, how to install it, a quick start, how it works, privacy and
+  security, the settings and commands, and answers to common questions. The full description of
+  every button and what happens behind it moved to a [user guide](docs/guide.md). Nothing in the
+  extension itself has changed.
+
 ## 0.2.3
 
 - **Run buttons on the map.** The agent writes down the few commands that run a project, each
