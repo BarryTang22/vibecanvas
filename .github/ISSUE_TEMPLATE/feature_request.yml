@@ -1,0 +1,25 @@
+name: Idea
+description: Something VibeCanvas could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: trying
+    attributes:
+      label: What were you trying to do?
+      description: The task you had in mind, and where VibeCanvas got in the way or fell short.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you picture it working. A rough sketch or screenshot is welcome.
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent you use
+      options:
+        - Claude Code
+        - Codex
+        - Another agent
+        - None yet

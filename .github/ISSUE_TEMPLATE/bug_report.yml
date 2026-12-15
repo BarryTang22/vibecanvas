@@ -1,0 +1,72 @@
+name: Bug report
+description: Something does not work, or reads wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report this. Please leave out anything private, such as your
+        code or your project's name, unless you are happy to share it. Security problems go in a
+        private report instead: see the Security tab.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected to see instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: The steps, one per line, if you know them.
+      placeholder: |
+        1. Open the canvas on a project with ...
+        2. Press ...
+        3. See ...
+  - type: input
+    id: version
+    attributes:
+      label: VibeCanvas version
+      description: In the Extensions view, next to VibeCanvas.
+      placeholder: "0.2.4"
+    validations:
+      required: true
+  - type: input
+    id: vscode
+    attributes:
+      label: VS Code version
+      description: Under Help → About (on a Mac, Code → About Visual Studio Code).
+      placeholder: "1.107.0"
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options:
+        - Claude Code
+        - Codex
+        - None connected
+        - Another agent
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version
+      description: For example the output of `claude --version` or `codex --version`.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - A remote folder (SSH, container, WSL)
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots or messages
+      description: Drag a screenshot of the canvas here, or paste an error message.
