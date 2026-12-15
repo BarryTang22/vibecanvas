@@ -1210,6 +1210,44 @@ label { display: block; margin: 8px 0 3px; font-size: 12px; color: var(--muted);
 #runs .chevron { width: 9px; height: 9px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: 0.8; }
 #runs .run.open .chevron { transform: rotate(180deg); }
 #runs button.open svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+/* More: the ways used now and then, behind one button. */
+#app #runs .run > button.list { padding: 0 9px 0 12px; border-radius: 13px; color: var(--muted); }
+#app #runs .run.open > button.list, #app #runs .run > button.list:hover { color: var(--fg); }
+
+/* The list behind More. Where it stands is set as it opens. */
+#runs .run-list {
+  position: absolute;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
+  pointer-events: auto;
+}
+#runs .run-list .row { display: flex; align-items: stretch; height: 30px; border-radius: 4px; }
+/* Lit where the pointer is, or where the keyboard is when it was brought there by the keyboard. */
+#runs .run-list .row:hover, #runs .run-list .row:has(:focus-visible) { background: color-mix(in srgb, var(--fg) 9%, transparent); }
+#app #runs .run-list .row > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg);
+  font-size: 12px;
+}
+#app #runs .run-list .row > button:hover { filter: none; }
+#app #runs .run-list .row > button.go { flex: 1; min-width: 0; text-align: left; }
+#runs .run-list .go .name { flex: 1; max-width: none; }
+#app #runs .run-list .row > button.edit { padding: 0 9px; color: var(--muted); }
+#app #runs .run-list .row > button.edit:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+#runs .pencil { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linejoin: round; }
 
 /* The command of one button, to read and change before running it. Where it stands is set as it opens. */
 #runs .run-card {

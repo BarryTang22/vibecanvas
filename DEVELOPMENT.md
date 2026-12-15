@@ -40,7 +40,8 @@ to the program's path when it is somewhere else.
   with the command they were a change to, and dropped when the map's command changes.
 - `src/webview/` is the canvas, built with React and React Flow. `Pick.tsx` holds the three
   lists under the box a request is typed in: the chat, the model and the effort. `Run.tsx` holds
-  the run buttons along the top of the map and the card that shows a button's command.
+  the run buttons along the top of the map, the list behind More for the ones that are not marked
+  main, and the card that shows a command.
 - `test/` holds the three test suites, with made-up projects to run them on.
 - `scripts/` holds the two steps `npm run package` adds to a build, described below.
 - `media/icon.svg` is the activity-bar icon. `media/icon.png` is the store icon: `media/icon-store.svg`

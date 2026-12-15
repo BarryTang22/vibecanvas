@@ -2168,7 +2168,7 @@ test('a day in the chat is named the way a person would name it', () => {
 });
 
 
-test('the ways to run it: tidied as the map is read, offered once for code, and kept out of a shared copy', () => {
+test('the ways to run it: tidied as the map is read, a few marked main, offered once for code, and kept out of a shared copy', () => {
   const nodes = [
     { id: 'door', label: 'Pet door', status: 'built', files: ['src/door.py'] },
     { id: 'tests', label: 'Checks', status: 'built', files: ['tests'] },
@@ -2181,9 +2181,9 @@ test('the ways to run it: tidied as the map is read, offered once for code, and 
     nodes,
     edges: [],
     run: [
-      { name: '  Start   the door ', command: ' python src/door.py ', about: 'Starts watching at the door.', at: 'door' },
-      { name: 'Run the checks', command: 'pytest\t-q', at: 'nowhere' },
-      { name: 'Show the page', command: 'npm run dev', folder: './web/', opens: 'http://localhost:5173' },
+      { name: '  Start   the door ', command: ' python src/door.py ', about: 'Starts watching at the door.', at: 'door', main: true },
+      { name: 'Run the checks', command: 'pytest\t-q', at: 'nowhere', main: 'yes' },
+      { name: 'Show the page', command: 'npm run dev', folder: './web/', opens: 'http://localhost:5173', main: true },
       { name: 'Open it', command: 'npm start', opens: 'javascript:alert(1)' },
       { name: 'run the checks', command: 'pytest -x' },
       { name: 'Two lines', command: 'npm install\nnpm start' },
@@ -2192,18 +2192,19 @@ test('the ways to run it: tidied as the map is read, offered once for code, and 
       { name: 'From the top', command: 'ls', folder: '/etc' },
       { name: 'Nameless' },
       'not a button',
-      { name: 'Build it', command: 'npm run build', folder: '.' },
-      { name: 'Tidy', command: 'npm run lint' },
+      { name: 'Build it', command: 'npm run build', folder: '.', main: true },
+      { name: 'Tidy', command: 'npm run lint', main: true },
       { name: 'One too many', command: 'npm run more' },
       { name: 'Two too many', command: 'npm run more' },
     ],
   });
   assert.deepEqual(graph.run, [
-    { name: 'Start the door', command: 'python src/door.py', about: 'Starts watching at the door.', at: 'door' },
+    { name: 'Start the door', command: 'python src/door.py', about: 'Starts watching at the door.', at: 'door', main: true },
     { name: 'Run the checks', command: 'pytest -q', about: '' },
-    { name: 'Show the page', command: 'npm run dev', about: '', folder: 'web', opens: 'http://localhost:5173' },
+    { name: 'Show the page', command: 'npm run dev', about: '', folder: 'web', opens: 'http://localhost:5173', main: true },
     { name: 'Open it', command: 'npm start', about: '' },
-    { name: 'Build it', command: 'npm run build', about: '' },
+    { name: 'Build it', command: 'npm run build', about: '', main: true },
+    // Only a few stand on the map: one more marked main waits in the list with the others.
     { name: 'Tidy', command: 'npm run lint', about: '' },
   ]);
   assert.equal(graph.run.length, M.RUN_MAX);
@@ -2217,6 +2218,7 @@ test('the ways to run it: tidied as the map is read, offered once for code, and 
     'The run button "From the top" runs in a folder outside the project and was left out.',
     'A run button has no "name" or no "command" and was left out.',
     'A run button has no "name" or no "command" and was left out.',
+    'Only 3 run buttons stand on the map; "Tidy" waits in the list behind More.',
     'Only the first 6 run buttons are shown.',
   ]);
   assert.deepEqual(M.normalizeGraph({ nodes, edges: [], run: { name: 'x' } }).problems, ['"run" must be a list of run buttons; it was left out.']);
@@ -2230,6 +2232,11 @@ test('the ways to run it: tidied as the map is read, offered once for code, and 
   assert.ok(!M.nextSteps(bare, null, {}, false, {}).some((s) => s.task === 'run'), 'no code there, as in the example: nothing to run');
   assert.ok(!M.nextSteps(graph, null, {}, false, where).some((s) => s.task === 'run'), 'it has its list');
   assert.ok(!M.nextSteps(M.normalizeGraph({ nodes, edges: [], run: [] }).graph, null, {}, false, where).some((s) => s.task === 'run'), 'nothing to run');
+  // A list that marks none as the main one has nothing on the map: the agent is offered the choice, with one press.
+  const unmarked = M.normalizeGraph({ nodes, edges: [], run: [{ name: 'Go', command: 'make' }, { name: 'Check it', command: 'make test' }] }).graph;
+  assert.deepEqual(M.nextSteps(unmarked, null, {}, false, where)[0], { label: M.RUN_MAIN_STEP, task: 'run' });
+  assert.ok(!M.nextSteps(unmarked, null, {}, false, {}).some((s) => s.task === 'run'), 'no code there: nothing to run');
+  assert.ok(!M.nextSteps(unmarked, null, {}, true, where).some((s) => s.task === 'run'), 'updating the map marks it too');
   // Updating the map writes the list too, so the two are not offered together.
   assert.deepEqual(M.nextSteps(bare, null, {}, true, where).map((s) => s.label).slice(0, 1), ['Update the map']);
   assert.ok(!M.nextSteps(bare, null, {}, true, where).some((s) => s.task === 'run'));
@@ -2255,7 +2262,13 @@ test('the ways to run it: tidied as the map is read, offered once for code, and 
 
   // The agent is told where the list goes and what may never be on it, and is asked for it with one press.
   assert.match(guide, /## Ways to run it/);
-  assert.match(guide, /Never a command that deletes the\s+user's data, publishes, deploys,\s+pushes, or spends money/);
+  assert.match(guide, /Never a command that deletes\s+the\s+user's\s+data,\s+publishes,\s+deploys,\s+pushes,\s+or\s+spends\s+money/);
+  // It marks the main one, which alone stands on the map, and is told why.
+  assert.match(guide, /Only the\s+main one stands on the map as a button; the others wait in a list behind a "More" button/);
+  assert.match(guide, /`main`: set `"main": true` on the way the user will run it every time/);
+  assert.match(prompts.run, /with the main one marked: only that one stands on the map/);
+  assert.match(prompts.run, /keep the names of those that still fit/);
+  assert.match(prompts.sync(), /still fit the project, with the main one marked/);
   assert.match(guide, /"run": \[\]/);
   assert.match(prompts.run, /Ways to run it/);
   assert.match(prompts.run, /Do not change any code/);
@@ -2264,5 +2277,6 @@ test('the ways to run it: tidied as the map is read, offered once for code, and 
   // The sample in the guide is a map the canvas reads without a problem.
   const sample = JSON.parse(guide.match(/```json\n([\s\S]*?)```/)![1]);
   const read = M.normalizeGraph(sample);
-  assert.deepEqual([read.problems.filter((p) => /run/.test(p)), read.graph.run?.map((r) => r.name)], [[], ['Start the pet door', 'Run the checks']]);
+  assert.deepEqual([read.problems.filter((p) => /run/.test(p)), read.graph.run?.map((r) => r.name)], [[], ['Start the pet door', 'Get what it needs', 'Run the checks']]);
+  assert.deepEqual(read.graph.run?.filter((r) => r.main).map((r) => r.name), ['Start the pet door']);
 });

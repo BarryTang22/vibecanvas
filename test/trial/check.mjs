@@ -18,6 +18,8 @@ console.log(`title: ${graph.title}\nabout: ${graph.about}`);
 console.log(`blocks ${graph.nodes.length}, connections ${graph.edges.length} (main ${graph.edges.filter((e) => e.main).length}), max depth ${Math.max(...graph.nodes.map(depth))}`);
 console.log(`map files: graph.json${layers.map((l) => ', inside/' + l).join('')}`);
 console.log('problems:', problems);
+// The ways to run it: how many, and which ones stand on the map; the rest wait behind More.
+console.log(graph.run ? `ways to run it: ${graph.run.length}; on the map: ${graph.run.filter((r) => r.main).map((r) => r.name).join(', ') || 'none marked main'}` : 'ways to run it: none written');
 const show = (p, ind) => {
   for (const n of kids.get(p) || []) {
     const place = seen.places[n.id];

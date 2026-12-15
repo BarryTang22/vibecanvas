@@ -34,10 +34,12 @@ request goes to, the model that does the work and how hard it thinks:
 
 ![The bar under the map with a request typed in it and the list of chats open: a new chat, and three earlier ones to go back to](docs/pictures/ask.png)
 
-**Run buttons** along the top of the map start the project, try it or get it ready, with one
-press. The arrow beside a button shows its command, to change a little before running it:
+**Run buttons** along the top of the map: the agent puts the main way to run the project there,
+such as **Start the website**, one press away, and keeps the ones used now and then, such as
+getting what it needs or the checks, in a list behind **More**. The arrow beside a button shows
+its command, to change a little before running it:
 
-![Three run buttons along the top of the map: one running, one with a tick, and one that stopped with a problem, its card open with the command, Run and Ask the agent to fix it](docs/pictures/run.png)
+![The run button Start the website along the top of the map, running, and the list behind More open: Get what it needs with a tick, Run the checks with a cross, and Make it ready to hand over](docs/pictures/run.png)
 
 **A real example** follows one case through your own code, and shows what came out of each block:
 
@@ -113,12 +115,15 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   is in the code, and what it receives and produces. Click the background to close it.
 - **To see the code behind a block or a line:** click it, then click a sentence under **Code**.
   The file opens beside the map with that line picked out.
-- **To run the project:** press one of the buttons along the top of the map, such as **Start the
+- **To run the project:** press the button along the top of the map, such as **Start the
   website**. Its command runs in a window of its own at the bottom of VS Code, the terminal, and
   the button turns green while it runs; press it again to stop it. A tick or a cross says how the
-  last run went. The arrow beside a button shows its command: change it a little and press
-  **Run**, and the button runs your words from then on, until **Back to the original**. A map
-  that has no run buttons yet offers **Add ways to run it**.
+  last run went. The ways to run it that are used now and then are behind **More**: press one in
+  the list to run it, and it stands beside the main one until you run something else. The arrow
+  beside a button, or the pencil in the list, shows its command: change it a little and press
+  **Run**, and it runs your words from then on, until **Back to the original**. A map that has no
+  run buttons yet offers **Add ways to run it**, and one that lists some but marks none as the
+  main one offers **Pick the main way to run it**.
 - **To watch one real case go through:** click **Play**, then **Make a real example**. The agent
   picks a typical case, with nothing for you to type, and the example plays when it is ready,
   usually within a minute. From then on the tab reads **A real example** and plays the one you have.
@@ -164,10 +169,13 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   needs something installed or the internet is reported as not confirmed, never guessed.
 - **See it working.** While the agent works, the block whose code it is reading or writing lights
   up on the map.
-- **Run buttons.** When the agent maps or builds a project, it also writes down the two to five
-  commands that run it: start it, try it, get it ready to hand over, and get what it needs
-  installed first. They stand as buttons along the top of the map, each named for what it does.
-  Each runs as a VS Code task, in a terminal of its own, in the project folder or the folder the
+- **Run buttons.** When the agent maps or builds a project, it also writes down the few commands
+  that run it, each named for what it does, and marks the main one: the way this project is run
+  every time, such as starting the website or the robot. That one stands as a button along the
+  top of the map. The others, used now and then (getting what it needs installed, the checks,
+  making it ready to hand over), wait in a list behind **More**, so the map stays calm; one run
+  from that list stands beside the main one while it runs, and after, until something else is
+  run. Each runs as a VS Code task, in a terminal of its own, in the project folder or the folder the
   agent names, and the button follows it: green while it runs, then a tick, or a cross with the
   number the program ended with and **Ask the agent to fix it**, which hands the agent the
   command and how it ended. A program that shows web pages gets a small button that opens them
@@ -183,8 +191,8 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   your project's own data, and nothing of your chat with the agent.
 - **What next?** While the ask bar is empty it offers up to three next steps drawn from the map:
   fix a part that failed, update a map that has fallen behind, link a map to the code when it
-  never was, add ways to run a project that has code, check what has not been tried, build a part
-  that is only planned, show a real example. One click starts it.
+  never was, add ways to run a project that has code or pick the main one, check what has not been
+  tried, build a part that is only planned, show a real example. One click starts it.
 - **Introduces itself.** The first time a project's map is on screen, Play starts by itself and
   ends with one step on what you can do from there. The card for a running task counts the time,
   and says how long it took when it is done.
@@ -397,7 +405,7 @@ Everything else lives in `.vibecanvas/` in your project:
 
 | File | Written by | Purpose |
 |---|---|---|
-| `graph.json` | the agent | Blocks, their nesting, connections, status, files, where in the code each one is, and the commands of the run buttons. In a large project: the top level |
+| `graph.json` | the agent | Blocks, their nesting, connections, status, files, where in the code each one is, and the commands of the run buttons, the main one marked. In a large project: the top level |
 | `inside/<block id>.json` | the agent | In a large project: the inside of one block, written when you ask for it |
 | `feedback.md` | the canvas | Your requests; the agent deletes it when done |
 | `pending.json` | the canvas | Requests you have drafted or sent, and the blocks and connections of a sketch |
@@ -447,9 +455,10 @@ What has and has not been tried:
   than three minutes. Projects that need something installed or a paid service, larger projects,
   maps kept in layers, examples worked out by reading alone, and Codex have not been tried with it.
 - The run buttons have been tried in a real VS Code on macOS: a command that finishes, one that
-  fails, one that keeps going until it is stopped or run again, one in a folder of its own, and
-  a command changed by hand. That an agent writes good commands for them has not been tried with
-  a real agent yet. A command runs in the shell VS Code uses for its tasks.
+  fails, one that keeps going until it is stopped or run again, one in a folder of its own, and a
+  command changed by hand. That an agent writes good commands for them, and picks the right main
+  one, has not been tried with a real agent yet. A command runs in the shell VS Code uses for its
+  tasks.
 - VibeCanvas is built for projects made with a coding agent, including ones that have grown to a
   few hundred files. It can map a far larger codebase a layer at a time, but it is not tuned for
   that, and the bigger a part is, the less of it the agent can read before drawing it.

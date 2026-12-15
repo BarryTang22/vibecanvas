@@ -57,8 +57,9 @@ rather than a command.
       ] }
   ],
   "run": [
-    { "name": "Start the pet door", "command": "python src/door.py",
+    { "name": "Start the pet door", "command": "python src/door.py", "main": true,
       "about": "Starts watching at the door; stop it to keep the door shut." },
+    { "name": "Get what it needs", "command": "pip install -r requirements.txt" },
     { "name": "Run the checks", "command": "pytest" }
   ]
 }
@@ -162,14 +163,21 @@ it as well, as the next section says.
 
 ## Ways to run it
 
-The canvas shows the ways to run the project as buttons above the map, so the user never has to
+The canvas shows the ways to run the project along the top of the map, so the user never has to
 remember a command: one press runs it in a terminal, and they can change its words first. List
-them in \`run\` at the top of \`graph.json\`, never in the files of a map kept in layers.
+them in \`run\` at the top of \`graph.json\`, never in the files of a map kept in layers. Only the
+main one stands on the map as a button; the others wait in a list behind a "More" button, out of
+the way. So choose for this project, not for projects in general:
 
-- Two to five, the ones the user will want most: start the program or open what it makes, try it
-  with its checks, make it ready to hand over. When it needs something installed before it can
-  run, make that a button of its own ("Get what it needs"). Never a command that deletes the
-  user's data, publishes, deploys, pushes, or spends money.
+- \`main\`: set \`"main": true\` on the way the user will run it every time they sit down with it,
+  such as starting the program, the website or the robot, and list it first. Mark one; two or
+  three only when a person starts several things side by side, such as a website and the server
+  behind it. A project that is never started on its own, such as a library, has its checks as its
+  main way.
+- The others are what is used now and then: getting what it needs (when it needs something
+  installed before it can run, make that one of its own, "Get what it needs"), the checks, making
+  it ready to hand over. Six in all at most; leave out what the user would hardly ever press.
+- Never a command that deletes the user's data, publishes, deploys, pushes, or spends money.
 - \`name\`: what pressing it does, in two to five everyday words, such as "Start the website".
   The canvas keeps the user's own change to a command under its name, so keep the name of a
   button the user knows unless what it does has changed.
@@ -488,9 +496,9 @@ In the map files change one thing only: the "status" of a lowest-level block you
     }`,
   /** Brings a lagging map up to date. `noticed` is what the canvas already knows is out of step. */
   sync: (noticed = '') =>
-    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says, and that the ways to run it in "run" still fit the project (when the map has none, write them, as the guide's section "Ways to run it" says). Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
+    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says, and that the ways to run it in "run" still fit the project, with the main one marked (when the map has none, write them, as the guide's section "Ways to run it" says). Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
   /** Has the map say how the project is run, for the buttons above it. */
-  run: `${READ_GUIDE} Then write the ways to run this project into "run" in .vibecanvas/graph.json, as the guide's section "Ways to run it" says. Find them in what the project says about itself: its read-me, its package or project files and the scripts in them, and where the program starts. Do not change any code, and leave everything else in the map as it is.`,
+  run: `${READ_GUIDE} Then write the ways to run this project into "run" in .vibecanvas/graph.json, as the guide's section "Ways to run it" says, with the main one marked: only that one stands on the map, so choose it for this project. When "run" already lists some, keep the names of those that still fit. Find them in what the project says about itself: its read-me, its package or project files and the scripts in them, and where the program starts. Do not change any code, and leave everything else in the map as it is.`,
   feedback: 'Apply the canvas feedback in .vibecanvas/feedback.md, then follow the steps at the top of that file.',
   build: (task: string) =>
     `${READ_GUIDE} Before writing code, add the blocks you plan to build to the map with status "planned" (in .vibecanvas/graph.json, or in the file under .vibecanvas/inside/ that holds that level when the map is kept in layers), then update the map as each part is built.\n\nThe task:\n${task}`,

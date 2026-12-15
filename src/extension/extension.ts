@@ -1217,7 +1217,7 @@ export class CanvasController implements vscode.Disposable {
     }
     await this.setupAgent(true);
     const tier = await this.route(task, words);
-    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: M.TRACE_STEP, run: M.RUN_STEP, build: words.split('\n')[0].slice(0, 90) }[task];
+    const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: M.TRACE_STEP, run: this.graph.run?.length ? M.RUN_MAIN_STEP : M.RUN_STEP, build: words.split('\n')[0].slice(0, 90) }[task];
     // Setting up has just looked through the project, so its size and what is out of step are current.
     const prompt =
       task === 'build' ? agentGuide.prompts.build(words)

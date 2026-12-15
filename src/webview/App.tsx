@@ -70,6 +70,8 @@ export function App() {
   const [openedNote, setOpenedNote] = useState<{ file: string; block: string | null } | null>(null);
   /** The block where a run starts, while its button above the map is pointed at. */
   const [runAt, setRunAt] = useState<string | null>(null);
+  /** How tall the run buttons along the top of the map stand: more than one row in a narrow window. */
+  const [runsTall, setRunsTall] = useState(0);
 
   /** Lights a block up for a few seconds, to draw the eye to it. */
   const flash = useCallback((ids: string[]) => {
@@ -854,6 +856,7 @@ export function App() {
           <RunBar
             runs={runs}
             onPoint={setRunAt}
+            onTall={setRunsTall}
             onFix={agentName && !remote.agentRunning ? (b) => post({ type: 'runAgent', task: 'build', text: M.runFixRequest(b) }) : null}
           />
         )}
@@ -903,8 +906,8 @@ export function App() {
             drawnAs={proposal ? 'Suggested, not built yet' : sketch ? 'Your sketch, not built yet' : 'Requested by you'}
             fitKey={fitKey}
             // The bars under the map differ in height, so the map is fitted again when one takes another's place,
-            // and when run buttons come to lie along its top.
-            softFitKey={(showSide ? 1 : 0) + (readingNow ? 8 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0) + (runs.length ? 16 : 0)}
+            // and when the run buttons along its top come, go or take another row.
+            softFitKey={(showSide ? 1 : 0) + (readingNow ? 8 : 0) + (tourStep ? 0 : proposal ? 2 : sketch ? 4 : 0) + (runs.length ? 16 * runsTall : 0)}
             labels={labels}
             onSelect={(next) => {
               setSel(next);

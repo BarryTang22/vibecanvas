@@ -97,6 +97,8 @@ export interface RunCommand {
   command: string;
   /** One everyday sentence on what happens when it runs. Empty when the map has none. */
   about: string;
+  /** Set on the way the user runs the project every time: it stands on the map, the others wait in a list behind More. */
+  main?: boolean;
   /** The block where the run starts, lit while the button is pointed at. */
   at?: string;
   /** The folder inside the project the command runs in, when it is not the project folder. */
@@ -737,17 +739,21 @@ export function normalizeGraph(raw: unknown): { graph: Graph; problems: string[]
 
 // ---- ways to run it ----------------------------------------------------------
 
-/** The most run buttons shown above the map: a few, so they read at a glance. */
+/** The most ways to run it a map keeps: a few, so the list behind More reads at a glance. */
 export const RUN_MAX = 6;
+/** The most of them that stand on the map as buttons: the ones marked main. The others wait in the list. */
+export const RUN_MAIN_MAX = 3;
 /** The longest command a run button takes, from the map or typed by the user: longer is no command anyone types. */
 export const RUN_LENGTH = 2000;
 /** The step offered for a map of code that does not say yet how the project is run. */
 export const RUN_STEP = 'Add ways to run it';
+/** The step offered for a map that lists ways to run it but marks none as the main one, so none stands on the map. */
+export const RUN_MAIN_STEP = 'Pick the main way to run it';
 
 /**
  * The ways to run the project as the map lists them. One that could not be run as written is
  * left out, and the problems say why: no name or command, more than one line, a name used twice,
- * or a folder outside the project.
+ * or a folder outside the project. Past the first few marked main, the others go to the list.
  */
 function runList(raw: unknown, blocks: ReadonlyMap<string, GraphNode>, problems: string[]): RunCommand[] {
   if (!Array.isArray(raw)) {
@@ -789,10 +795,13 @@ function runList(raw: unknown, blocks: ReadonlyMap<string, GraphNode>, problems:
     const opens = str(entry.opens);
     const web = /^https?:\/\/[^\s"'<>\\]+$/i.test(opens) ? opens : '';
     if (opens && !web) problems.push(`The run button "${name}" opens "${opens}", which is not a web address.`);
+    const main = entry.main === true && out.filter((o) => o.main).length < RUN_MAIN_MAX;
+    if (entry.main === true && !main) problems.push(`Only ${RUN_MAIN_MAX} run buttons stand on the map; "${name}" waits in the list behind More.`);
     out.push({
       name,
       command,
       about: str(entry.about),
+      ...(main ? { main: true } : {}),
       ...(at && blocks.has(at) ? { at } : {}),
       ...(folder && folder !== '.' ? { folder } : {}),
       ...(web ? { opens: web } : {}),
@@ -1936,7 +1945,11 @@ export function nextSteps(
   if (stale) steps.push({ label: 'Update the map', task: 'sync' });
   else if (unproven) steps.push({ label: PROOF_STEP, task: 'sync' });
   // Only for a map of code that is there: an example, or a plan not built yet, has nothing to run.
-  else if (!graph.run && Object.values(where).some((p) => p.files > 0)) steps.push({ label: RUN_STEP, task: 'run' });
+  // A list that marks none as the main one has them all behind More, and none on the map.
+  else if (Object.values(where).some((p) => p.files > 0)) {
+    if (!graph.run) steps.push({ label: RUN_STEP, task: 'run' });
+    else if (graph.run.length && !graph.run.some((r) => r.main)) steps.push({ label: RUN_MAIN_STEP, task: 'run' });
+  }
   const closed = leaves.filter((n) => undrawn(n, 0, where[n.id]?.files));
   const largest = closed
     .filter((n) => here === undefined || (n.parent ?? null) === here)

@@ -2,16 +2,21 @@
 
 ## 0.2.3
 
-- **Run buttons on the map.** The few commands that run a project stand as buttons along the top
-  of the map, each named for what it does, so nobody has to remember them. Press one to run it in
-  a terminal of its own, and again to stop it. A tick or a cross says how the last run went, and
-  a run that ended with a problem goes to the agent with **Ask the agent to fix it**. The arrow
-  beside a button shows its command, to change a little before running it: the change is kept
-  until the agent rewrites the command, and **Back to the original** undoes it. A program that
-  shows web pages gets a button that opens them while it runs, and pointing at a run button lights
-  the block where the run starts. The agent writes the list when it maps or builds a project, and
-  is told never to put on it a command that deletes data, publishes, deploys, pushes or spends
-  money. A map of code that has none offers **Add ways to run it**: one press, on the quicker
+- **Run buttons on the map.** The agent writes down the few commands that run a project, each
+  named for what it does, so nobody has to remember them, and marks the main one: the way this
+  project is run every time, such as **Start the website**. That one stands as a button along the
+  top of the map. The others, used now and then (getting what it needs, the checks, making it
+  ready to hand over), wait in a list behind **More**, so the map stays calm. Press one to run it
+  in a terminal of its own, and again to stop it; one run from the list stands beside the main one
+  until something else is run. A tick or a cross says how the last run went, and a run that ended
+  with a problem goes to the agent with **Ask the agent to fix it**. The arrow beside a button, or
+  the pencil in the list, shows its command, to change a little before running it: the change is
+  kept until the agent rewrites the command, and **Back to the original** undoes it. A program
+  that shows web pages gets a button that opens them while it runs, and pointing at a run button
+  lights the block where the run starts. The agent writes the list when it maps or builds a
+  project, and is told never to put on it a command that deletes data, publishes, deploys, pushes
+  or spends money. A map of code that has none offers **Add ways to run it**, and a list that
+  marks none as the main one offers **Pick the main way to run it**: one press, on the quicker
   model.
 
 ## 0.2.2

@@ -3020,23 +3020,31 @@ test('a real example is made with one press, with nothing to type, and plays whe
 });
 
 
-test('the ways to run it are buttons along the top of the map: one press runs one, and its command can be changed first', async () => {
+test('the main way to run it is a button along the top of the map and the others wait behind More: one press runs one, and its command can be changed first', async () => {
   const graph = normalizeGraph({
     ...example,
     run: [
-      { name: 'Start the pet door', command: 'python src/door.py', about: 'Starts watching at the door; stop it to keep the door shut.', at: 'camera' },
-      { name: 'Run the checks', command: 'pytest' },
-      { name: 'Show the door page', command: 'python -m http.server 8000', folder: 'web', opens: 'http://localhost:8000' },
+      { name: 'Start the pet door', command: 'python src/door.py', about: 'Starts watching at the door; stop it to keep the door shut.', at: 'camera', main: true },
+      { name: 'Show the door page', command: 'python -m http.server 8000', folder: 'web', opens: 'http://localhost:8000', main: true },
+      { name: 'Get what it needs', command: 'pip install -r requirements.txt', about: 'Installs what the door needs, once.' },
+      { name: 'Run the checks', command: 'pytest', at: 'model' },
     ],
   }).graph;
-  const buttons = (as = {}) => graph.run.map((r) => ({ ...r, original: r.command, state: 'idle', ...as[r.name] }));
+  const buttons = (as = {}, list = graph.run) => list.map((r) => ({ ...r, original: r.command, state: 'idle', ...as[r.name] }));
   const push = (patch) => page.evaluate((p) => window.__push(p), patch);
+  /** The buttons that stand on the map, More aside. */
+  const onMap = () => page.locator('#runs > .run:not(.rest) > .go .name').allInnerTexts();
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
   await open({ ...base, graph, drift: {}, unmapped: [], runs: buttons() });
   const bar = page.locator('#runs');
   await bar.waitFor();
   await page.waitForSelector('.vc-node');
   await page.waitForTimeout(400);
-  assert.deepEqual(await bar.locator('.go .name').allInnerTexts(), ['Start the pet door', 'Run the checks', 'Show the door page']);
+  // Only the main ones stand on the map. The others are behind More, which names them when pointed at.
+  assert.deepEqual(await onMap(), ['Start the pet door', 'Show the door page']);
+  const more = page.getByRole('button', { name: 'More ways to run it (2)' });
+  assert.equal(await more.innerText(), 'More');
+  assert.equal(await more.getAttribute('title'), 'Get what it needs\nRun the checks');
   // The map is fitted below them: no block lies under the buttons.
   const barBox = await bar.boundingBox();
   for (const top of await page.locator('.vc-node').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))) {
@@ -3071,11 +3079,37 @@ test('the ways to run it are buttons along the top of the map: one press runs on
   await shot('22-run-buttons');
   await push({ agentRunning: false, activity: null });
 
+  // The list behind More: the keyboard is in it, and a press on one runs it.
+  await more.click();
+  const list = page.locator('.run-list');
+  await list.waitFor();
+  assert.deepEqual(await list.locator('.go .name').allInnerTexts(), ['Get what it needs', 'Run the checks']);
+  assert.equal(await focused(), 'Run “Get what it needs”');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focused(), 'Run “Run the checks”');
+  // The keyboard on one lights the block where it starts, as pointing does.
+  await page.waitForFunction(() => document.querySelector('.vc-node.lit')?.textContent.includes('Classifier'));
+  const listBox = await list.boundingBox();
+  assert.ok(listBox.y >= barBox.y + barBox.height, 'the list hides none of the buttons');
+  await page.waitForTimeout(200);
+  await shot('22d-run-list');
+  // (The pointer is moved off the bar first: the button that comes onto the map lands where More was.)
+  await page.mouse.move(640, 560);
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await sent('run')).at(-1), { type: 'run', name: 'Run the checks' });
+  assert.equal(await list.count(), 0, 'the list closes');
+  // The list takes its light with it.
+  await page.waitForFunction(() => !document.querySelector('.vc-node.lit'));
+  // It then stands on the map beside the main ones, with the keyboard on it, to be run again or stopped in one press.
+  assert.deepEqual(await onMap(), ['Start the pet door', 'Show the door page', 'Run the checks']);
+  assert.equal(await focused(), 'Run “Run the checks”');
+  assert.equal(await page.getByRole('button', { name: 'More ways to run it (1)' }).count(), 1);
+
   // A run that ended with a problem is marked, and its card says so and offers it to the agent.
   await push({ runs: buttons({ 'Run the checks': { state: 'failed', code: 2 }, 'Start the pet door': { state: 'done' } }) });
   await page.getByRole('button', { name: 'Run “Start the pet door”, ran without a problem last time' }).waitFor();
-  const more = page.getByRole('button', { name: 'See or change the command of “Run the checks”' });
-  await more.click();
+  const arrow = page.getByRole('button', { name: 'See or change the command of “Run the checks”' });
+  await arrow.click();
   const card = page.locator('.run-card');
   assert.match(await card.innerText(), /stopped with a problem \(exit code 2\)/);
   // A press on the card's own words leaves it open.
@@ -3096,33 +3130,33 @@ test('the ways to run it are buttons along the top of the map: one press runs on
   assert.equal(await card.count(), 0);
 
   // Its words can be changed first: Enter runs what was typed, and the card closes.
-  await more.click();
+  await arrow.click();
   await input.fill('pytest -x');
   await input.press('Enter');
   assert.deepEqual((await sent('run')).at(-1), { type: 'run', name: 'Run the checks', command: 'pytest -x' });
   assert.equal(await card.count(), 0);
   // Words changed and not run are kept when the card closes, for the next press.
-  await more.click();
+  await arrow.click();
   await input.fill('pytest -k door');
   await input.press('Escape');
   assert.deepEqual(await sent('editRun'), [{ type: 'editRun', name: 'Run the checks', command: 'pytest -k door' }]);
   assert.equal(await card.count(), 0);
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'See or change the command of “Run the checks”', 'the keyboard is back on the arrow');
+  assert.equal(await focused(), 'See or change the command of “Run the checks”', 'the keyboard is back on the arrow');
   // Closed with its own arrow, or by the keyboard moving on past it, the card keeps them too.
-  await more.click();
+  await arrow.click();
   await input.fill('pytest -k cat');
-  await more.click();
+  await arrow.click();
   assert.equal(await card.count(), 0);
   assert.deepEqual((await sent('editRun')).at(-1), { type: 'editRun', name: 'Run the checks', command: 'pytest -k cat' });
-  await more.click();
+  await arrow.click();
   await input.fill('pytest -k dog');
   for (let i = 0; i < 6 && (await card.count()); i++) await page.keyboard.press('Tab');
   assert.equal(await card.count(), 0);
   assert.deepEqual((await sent('editRun')).at(-1), { type: 'editRun', name: 'Run the checks', command: 'pytest -k dog' });
   // The extension keeps the change: the button runs it from then on, and the original can be had back.
   await push({ runs: buttons({ 'Run the checks': { command: 'pytest -k door' } }) });
-  await page.waitForFunction(() => document.querySelector('#runs .run:nth-child(2) .go')?.title === 'Runs: pytest -k door');
-  await more.click();
+  await page.waitForFunction(() => [...document.querySelectorAll('#runs > .run > .go')].find((b) => b.getAttribute('aria-label') === 'Run “Run the checks”')?.title === 'Runs: pytest -k door');
+  await arrow.click();
   assert.equal(await input.inputValue(), 'pytest -k door');
   await card.getByRole('button', { name: 'Back to the original' }).click();
   assert.deepEqual(await sent('resetRun'), [{ type: 'resetRun', name: 'Run the checks' }]);
@@ -3134,11 +3168,56 @@ test('the ways to run it are buttons along the top of the map: one press runs on
   assert.equal(await card.count(), 0);
   assert.equal((await sent('editRun')).length, 3, 'what was run is not kept a second time');
 
-  // In a narrow window the buttons wrap, and an open card stays inside the map, under all of them.
+  // Running something else puts it back in the list, with the mark of how it went.
+  await push({ runs: buttons({ 'Run the checks': { state: 'failed', code: 1 } }) });
+  await page.getByRole('button', { name: 'Run “Start the pet door”' }).click();
+  assert.deepEqual(await onMap(), ['Start the pet door', 'Show the door page']);
+  await more.click();
+  await list.getByRole('button', { name: 'Run “Run the checks”, stopped with a problem last time' }).waitFor();
+  // One from the list that is still running stays on the map, whatever else is run, until it ends.
+  await list.getByRole('button', { name: 'Run “Get what it needs”' }).click();
+  assert.deepEqual((await sent('run')).at(-1), { type: 'run', name: 'Get what it needs' });
+  await push({ runs: buttons({ 'Get what it needs': { state: 'running' } }) });
+  await page.getByRole('button', { name: 'Run “Start the pet door”' }).click();
+  assert.deepEqual(await onMap(), ['Start the pet door', 'Show the door page', 'Get what it needs']);
+  await push({ runs: buttons({ 'Get what it needs': { state: 'done' } }) });
+  await page.waitForFunction(() => document.querySelectorAll('#runs > .run:not(.rest)').length === 2);
+  await more.click();
+  await list.getByRole('button', { name: 'Run “Get what it needs”, ran without a problem last time' }).waitFor();
+
+  // The pencil beside one shows its command in a card, in the list's place, to read or change it first.
+  await list.getByRole('button', { name: 'See or change the command of “Get what it needs”' }).click();
+  assert.equal(await list.count(), 0);
+  assert.match(await card.innerText(), /Installs what the door needs, once\./);
+  assert.equal(await input.inputValue(), 'pip install -r requirements.txt');
+  // Escape closes it, keeps the changed words, and gives the keyboard back to More.
+  await input.fill('pip install --user -r requirements.txt');
+  await input.press('Escape');
+  assert.deepEqual((await sent('editRun')).at(-1), { type: 'editRun', name: 'Get what it needs', command: 'pip install --user -r requirements.txt' });
+  assert.equal(await card.count(), 0);
+  assert.equal(await focused(), 'More ways to run it (2)');
+  // Run from its card, it runs the words in it, and stands on the map.
+  await page.keyboard.press('Enter');
+  await list.waitFor();
+  await list.getByRole('button', { name: 'See or change the command of “Get what it needs”' }).click();
+  await input.fill('pip install -q -r requirements.txt');
+  await input.press('Enter');
+  assert.deepEqual((await sent('run')).at(-1), { type: 'run', name: 'Get what it needs', command: 'pip install -q -r requirements.txt' });
+  assert.equal(await card.count(), 0);
+  assert.deepEqual(await onMap(), ['Start the pet door', 'Show the door page', 'Get what it needs']);
+  assert.equal(await focused(), 'Run “Get what it needs”, ran without a problem last time');
+  // Escape in the list closes it and nothing else.
+  await page.getByRole('button', { name: 'More ways to run it (1)' }).click();
+  await list.waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await list.count(), 0);
+  assert.equal(await focused(), 'More ways to run it (1)');
+
+  // In a narrow window the buttons wrap, and an open card or list stays inside the map, under all of them.
   await page.setViewportSize({ width: 500, height: 700 });
   await page.waitForTimeout(400);
   const stage = await page.locator('#stage').boundingBox();
-  const boxes = await bar.locator('.run').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+  const boxes = await bar.locator('#runs > .run').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
   for (const b of boxes) assert.ok(b.left >= stage.x && b.right <= stage.x + stage.width, 'each button is inside the map');
   await page.getByRole('button', { name: 'See or change the command of “Show the door page”' }).click();
   const placed = await card.boundingBox();
@@ -3148,6 +3227,38 @@ test('the ways to run it are buttons along the top of the map: one press runs on
   await page.waitForTimeout(200);
   await shot('22c-run-narrow');
   await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'More ways to run it (1)' }).click();
+  const narrowList = await list.boundingBox();
+  assert.ok(narrowList.x >= stage.x && narrowList.x + narrowList.width <= stage.x + stage.width, 'the list is inside the map');
+  assert.ok(narrowList.y >= Math.max(...boxes.map((b) => b.bottom)), 'and hides none of the buttons');
+  await page.keyboard.press('Escape');
+  // When one run from the list takes the buttons onto a second row, the map is fitted again: no block lies under them.
+  await page.setViewportSize({ width: 500, height: 520 });
+  await page.getByRole('button', { name: /^Run “Start the pet door”/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#runs > .run:not(.rest)').length === 2);
+  await page.waitForTimeout(500);
+  const oneRow = await bar.boundingBox();
+  const under = async (box) => (await page.locator('.vc-node').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))).filter((top) => top < box.y + box.height);
+  assert.deepEqual(await under(oneRow), [], 'no block under the run buttons on one row');
+  await page.getByRole('button', { name: 'More ways to run it (2)' }).click();
+  await list.getByRole('button', { name: /^Run “Get what it needs”/ }).click();
+  await page.waitForFunction((h) => document.getElementById('runs').getBoundingClientRect().height > h + 10, oneRow.height);
+  await page.waitForTimeout(500);
+  assert.deepEqual(await under(await bar.boundingBox()), [], 'nor on two');
+  await page.close();
+
+  // A list that marks none as the main one stands behind one button, and the agent is offered the choice.
+  const unmarked = normalizeGraph({ ...example, run: graph.run.map(({ main, ...r }) => r) }).graph;
+  await open({ ...base, graph: unmarked, drift: {}, unmapped: [], runs: buttons({}, unmarked.run), places: { camera: { path: 'src/camera.py', folder: false, files: 1 } } });
+  const all = page.getByRole('button', { name: 'Ways to run it (4)' });
+  await all.waitFor();
+  assert.equal(await all.innerText(), 'Ways to run it');
+  assert.equal(await page.locator('#runs > .run:not(.rest)').count(), 0);
+  await page.locator('#next').getByRole('button', { name: 'Pick the main way to run it' }).waitFor();
+  await page.waitForTimeout(300);
+  await shot('22e-run-unmarked');
+  await page.locator('#next').getByRole('button', { name: 'Pick the main way to run it' }).click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'run' });
 
   // A map with none has no bar, and leaves no room for one.
   await push({ runs: [] });

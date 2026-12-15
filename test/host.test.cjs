@@ -1350,7 +1350,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   const runMap = hadMap ? JSON.parse(fs.readFileSync(path.join(dir, 'graph.json'), 'utf8')) : { title: 'Run buttons', nodes: [{ id: 'camera', label: 'Camera', status: 'built' }], edges: [] };
   fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
   runMap.run = [
-    { name: 'Say hello', command: 'echo hello > said.txt', at: 'camera' },
+    { name: 'Say hello', command: 'echo hello > said.txt', at: 'camera', main: true },
     { name: 'Fail on purpose', command: 'exit 3' },
     { name: 'Keep going', command: 'sleep 30' },
     { name: 'Where am I', command: 'pwd > where.txt', folder: 'sub' },
@@ -1360,7 +1360,8 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   const runOf = (name) => c.snapshot().runs.find((b) => b.name === name);
   const going = (name) => vscode.tasks.taskExecutions.filter((t) => t.task.definition.type === 'vibecanvas' && t.task.definition.name === name).length;
   const said = () => (fs.existsSync(path.join(root, 'said.txt')) ? fs.readFileSync(path.join(root, 'said.txt'), 'utf8').trim() : '');
-  assert.deepStrictEqual(runOf('Say hello'), { name: 'Say hello', command: 'echo hello > said.txt', about: '', at: 'camera', original: 'echo hello > said.txt', state: 'idle' });
+  assert.deepStrictEqual(runOf('Say hello'), { name: 'Say hello', command: 'echo hello > said.txt', about: '', main: true, at: 'camera', original: 'echo hello > said.txt', state: 'idle' });
+  assert.strictEqual(runOf('Fail on purpose').main, undefined, 'only the one marked main stands on the map');
   await c.onMessage({ type: 'run', name: 'Say hello' });
   await until('a run that finishes', () => runOf('Say hello').state === 'done', 20000);
   assert.strictEqual(said(), 'hello');
