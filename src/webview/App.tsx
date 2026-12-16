@@ -1143,7 +1143,7 @@ function SettingsPanel({ state, onClose }: { state: CanvasState; onClose(): void
           </select>
         </>
       )}
-      {state.agent === 'codex' && <p className="note">Codex works in a VS Code terminal, with the model it is set to itself.</p>}
+      {state.agent === 'codex' && <p className="note">Codex works in a VS Code terminal. Its model and effort are picked under the box you type a request in.</p>}
       {!state.agent && <p className="note">Neither Claude Code nor Codex was found. Install one, or set its location in the VS Code settings.</p>}
 
       <div className="actions">
@@ -1195,6 +1195,15 @@ function ModelSelect(props: { id: string; label: string; value: string; others?:
       </select>
     </>
   );
+}
+
+/**
+ * What a box says while nothing can be typed in it. Whether an agent has finished cannot be seen
+ * from here when it works in a terminal: the user sees that, and says so by closing it.
+ */
+function occupied(state: CanvasState): string {
+  const name = state.agents.find((a) => a.id === state.agent)?.label ?? 'The agent';
+  return state.activity?.running ? `${name} is working…` : `When ${name} has finished, close its terminal to go on here`;
 }
 
 /**
@@ -1277,7 +1286,7 @@ function AskBar(props: {
           value={text}
           disabled={busy}
           aria-label={about ? `Ask ${agentName} to change ${about}` : `Ask ${agentName} to build or change something`}
-          placeholder={busy ? `${agentName} is working…` : about ? 'What should change here?' : `Ask ${agentName} to build or change something`}
+          placeholder={busy ? occupied(props.state) : about ? 'What should change here?' : `Ask ${agentName} to build or change something`}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1371,7 +1380,7 @@ function SketchBar(props: { agentName: string; busy: boolean; blocks: number; li
           value={text}
           disabled={busy}
           aria-label="Anything to add about your sketch"
-          placeholder={busy ? `${agentName} is working…` : 'Anything to add? A few words help (optional)'}
+          placeholder={busy ? occupied(props.state) : 'Anything to add? A few words help (optional)'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && plan()}
         />
@@ -1468,7 +1477,7 @@ function ProposalBar(props: { proposal: M.Proposal; whole: boolean; busy: boolea
           value={text}
           disabled={busy || !props.canBuild}
           aria-label="What should be different about the suggestion"
-          placeholder={busy ? 'Working…' : 'Want it different? Say how, then press Enter'}
+          placeholder={busy ? occupied(props.state) : 'Want it different? Say how, then press Enter'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && revise()}
         />

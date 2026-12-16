@@ -208,7 +208,10 @@ export class CanvasController implements vscode.Disposable {
     }, context.storageUri ? path.join(context.storageUri.fsPath, 'chat.json') : null);
     const onSettings = vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration('vibecanvas')) return;
-      this.agents.detect().then(() => this.post());
+      this.agents.detect().then(() => {
+        this.post();
+        this.askModels();
+      });
       this.keepPane();
     });
     // The map follows the code: opening a file takes the canvas to the block that file belongs to.
@@ -587,6 +590,7 @@ export class CanvasController implements vscode.Disposable {
       activity: this.agents.activity,
       settings: this.settings,
       modelChoice: this.agent === 'claude' ? this.modelChoice : null,
+      codexModels: this.agent === 'codex' ? this.agents.codexModels : null,
       sourceCount: this.sourceCount,
       proposal: this.proposal,
       checks: this.checks,
@@ -705,7 +709,17 @@ export class CanvasController implements vscode.Disposable {
       balancedModel: this.agents.model('balanced'),
       fastModel: this.agents.model('fast'),
       planModel: this.agents.planModel,
+      codexModel: this.agents.codexModel || 'default',
+      codexEffort: oneOf('codex.effort', M.CODEX_EFFORTS, 'auto'),
     };
+  }
+
+  /**
+   * With Codex at work and the canvas open, asks it which models it offers, so that they can be
+   * picked from. The answer comes to the canvas by itself. An agent that is not used is asked nothing.
+   */
+  private askModels() {
+    if (this.panel && this.agent === 'codex') void this.agents.askCodexModels();
   }
 
   get modelChoice(): ModelChoice {
@@ -726,6 +740,9 @@ export class CanvasController implements vscode.Disposable {
       balancedModel: M.MODEL_NAME,
       fastModel: M.MODEL_NAME,
       planModel: OPTIONAL_MODEL,
+      // default, or the name of a model.
+      codexModel: M.MODEL_NAME,
+      codexEffort: M.CODEX_EFFORTS,
     };
     const rule = allowed[key];
     const text = typeof value === 'string' ? value.trim() : '';
@@ -734,7 +751,7 @@ export class CanvasController implements vscode.Disposable {
       this.post();
       return;
     }
-    const name = key.endsWith('Model') ? `claude.${key}` : key;
+    const name = key === 'codexModel' ? 'codex.model' : key === 'codexEffort' ? 'codex.effort' : key.endsWith('Model') ? `claude.${key}` : key;
     await vscode.workspace.getConfiguration('vibecanvas').update(name, text, vscode.ConfigurationTarget.Global);
     this.post();
   }
@@ -944,6 +961,7 @@ export class CanvasController implements vscode.Disposable {
         await this.ready;
         this.post();
         this.postChat(true);
+        this.askModels();
         break;
       case 'saveLayout':
         if (msg.layout && typeof msg.layout === 'object') {

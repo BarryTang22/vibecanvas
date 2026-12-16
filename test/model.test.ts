@@ -8,10 +8,10 @@ import { sharedState } from '../src/shared/share.ts';
 import { linkTarget, parseInline, parseProse, proseText } from '../src/shared/prose.ts';
 import type { Block, Inline } from '../src/shared/prose.ts';
 import * as C from '../src/shared/chat.ts';
-import { graph as example } from './fixture.ts';
+import { codexCatalogue, graph as example } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EXAMPLE_GUIDE, HOOK_FILE, exampleGuide, guide, hookScript, prompts, upsertPointer, withHook } from '../src/extension/agentGuide.ts';
@@ -1431,9 +1431,10 @@ test('holding the map against the code is offered for a map that never was, and 
 test('a copy for sharing says where each part is in the code, but carries none of the code', () => {
   const g = M.normalizeGraph(proven()).graph;
   const report = P.checkProof(g, readCode);
-  const state = { graph: g, proof: report, items: [], problems: [], drift: {}, unmapped: [] } as unknown as M.CanvasState;
+  const state = { graph: g, proof: report, items: [], problems: [], drift: {}, unmapped: [], codexModels: M.readCodexModels(codexCatalogue) } as unknown as M.CanvasState;
   const copy = sharedState(state, '13 December 2026');
   const text = JSON.stringify(copy);
+  assert.equal(copy.codexModels, null, 'what can be picked from is for whoever works on the project');
   assert.ok(!text.includes('def on_motion') && !text.includes('crop_to_animal(on_motion'), 'no quoted code in the copy');
   assert.deepEqual(copy.graph.nodes.find((n) => n.id === 'camera')!.proof, [{ file: 'src/camera.py', line: 4, quote: '', note: 'Here a photo is taken when something moves.' }]);
   assert.deepEqual(copy.graph.edges[0].proof![0].quote, '');
@@ -1748,6 +1749,93 @@ test('the model and the effort are picked from short lists, and what is set is s
   assert.equal(plan('sonnet', 'fable', 'sonnet'), 'Fable plans; Sonnet does the rest.');
   assert.equal(plan('opus', '', ''), 'Opus plans, draws the map and builds what is hard; your Claude Code default does the rest.');
   assert.equal(plan('', '', ''), 'Your Claude Code default does every task.');
+});
+
+test('the models of Codex are the ones it says it offers, the newest of each kind apart from the older ones', () => {
+  const models = M.readCodexModels(codexCatalogue);
+  assert.deepEqual(
+    models.map((m) => [m.id, m.label, m.hint, m.older]),
+    [
+      ['gpt-6.2-sol', 'GPT-6.2-Sol', 'fast, go-to model for coding and everyday work', false],
+      ['gpt-6.3-astra', 'GPT-6.3-Astra', 'most capable and intuitive model', false],
+      ['gpt-6.2-astra', 'GPT-6.2-Astra', 'previous generation model for complex coding and professional work', true],
+      ['gpt-6.1-terra', 'GPT-6.1 Terra', 'efficient model that excels at visual understanding and computer use', false],
+      ['gpt-6-sol', 'GPT-6-Sol', 'legacy model for coding and everyday work', true],
+      ['gpt-6-luna', 'GPT-6-Luna', 'fast and affordable model for easier tasks', false],
+      // Nothing else is called plain GPT, but Codex names the model that follows it.
+      ['gpt-5.5', 'GPT-5.5', 'legacy coding model', true],
+    ],
+    'in the order of its own picker, without the one that is not for picking'
+  );
+  assert.deepEqual(models.find((m) => m.id === 'gpt-6-luna')!.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+  // Codex lists "persistent" among the levels: it goes on for hours by itself, which is not what someone who picks an effort asks for.
+  assert.deepEqual(models.find((m) => m.id === 'gpt-6.3-astra')!.efforts, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+
+  // Versions are compared as numbers, and only when a name says which version it is.
+  const named = (...slugs: string[]) => M.readCodexModels({ models: slugs.map((slug) => ({ slug, visibility: 'list' })) });
+  const older = (...slugs: string[]) => named(...slugs).filter((m) => m.older).map((m) => m.id);
+  assert.deepEqual(older('gpt-9.9-sol', 'gpt-10-sol'), ['gpt-9.9-sol']);
+  assert.deepEqual(older('gpt-6', 'gpt-6.2', 'gpt-6.2-sol'), ['gpt-6']);
+  assert.deepEqual(older('gpt-6.0-sol', 'gpt-6-sol'), [], 'the same version said in two ways');
+  assert.deepEqual(older('gpt-oss-20b', 'gpt-oss-120b', 'o3', 'o4-mini', 'codex-latest'), [], 'a size is not a version');
+  assert.deepEqual(older('gpt-6-sol', 'gpt-7-sol-mini', 'other-7-sol'), [], 'another kind of model does not make one old');
+
+  // A name becomes a command-line argument, so anything that is not a plain name is left out; so is one that comes twice.
+  assert.deepEqual(named('--yolo', '-c', 'a b', '$(id)', '', 'gpt-6-sol', 'gpt-6-sol').map((m) => m.id), ['gpt-6-sol']);
+  assert.deepEqual(named('gpt-6-sol'), [{ id: 'gpt-6-sol', label: 'gpt-6-sol', hint: '', efforts: [], older: false }], 'a model Codex says nothing else about');
+  const hint = (description: string) => M.readCodexModels({ models: [{ slug: 'm', visibility: 'list', description }] })[0].hint;
+  assert.equal(hint('The strongest. It takes its time.'), 'strongest', 'the first sentence is enough');
+  assert.equal(hint('GPT for long answers!'), 'GPT for long answers', 'a name keeps its capitals');
+
+  // Whatever else is printed is the same as no answer.
+  for (const raw of [null, undefined, 'models', 3, [], {}, { models: 'all' }, { models: [null, 3, 'gpt-6-sol', {}, { slug: 'gpt-6-sol' }, { slug: 7, visibility: 'list' }] }]) {
+    assert.deepEqual(M.readCodexModels(raw), [], JSON.stringify(raw));
+  }
+});
+
+test('how far the effort goes depends on the Codex model that is picked', () => {
+  const models = M.readCodexModels(codexCatalogue);
+  assert.deepEqual([...M.CODEX_EFFORTS], ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.ok(M.CODEX_EFFORTS.every((e) => M.EFFORT_LABEL[e]));
+  assert.deepEqual(M.codexEfforts(models, 'gpt-6.2-sol'), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual(M.codexEfforts(models, 'gpt-6-luna'), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(M.codexEfforts(models, 'gpt-5.5'), ['low', 'medium', 'high', 'xhigh']);
+  // While Codex picks the model itself, or the one named is not on its list, only what every model has is offered.
+  for (const model of ['default', 'gpt-7-nova']) assert.deepEqual(M.codexEfforts(models, model), ['low', 'medium', 'high', 'xhigh'], model);
+  // With no list to go by there are the three everyday levels.
+  for (const none of [null, undefined, []]) assert.deepEqual(M.codexEfforts(none, 'gpt-6.2-sol'), ['low', 'medium', 'high']);
+  // A model that says nothing of effort has none to pick, and does not take it away from the others.
+  const silent = [...models, { id: 'plain', label: 'Plain', hint: '', efforts: [], older: false }];
+  assert.deepEqual(M.codexEfforts(silent, 'plain'), []);
+  assert.deepEqual(M.codexEfforts(silent, 'default'), ['low', 'medium', 'high', 'xhigh']);
+
+  // What was picked holds as far as the model goes; it is never more than was picked.
+  const used = (model: string, effort: M.CodexEffort, list: M.CodexModel[] | null = models) => M.effortFor(list, model, effort);
+  assert.equal(used('gpt-6.2-sol', 'ultra'), 'ultra');
+  assert.equal(used('gpt-6-luna', 'ultra'), 'max');
+  assert.equal(used('gpt-5.5', 'ultra'), 'xhigh');
+  assert.equal(used('default', 'max'), 'xhigh');
+  assert.equal(used('gpt-6.2-sol', 'max', null), 'high');
+  assert.equal(used('gpt-6-luna', 'medium'), 'medium');
+  assert.equal(used('plain', 'high', silent), 'auto');
+  assert.equal(used('deep', 'low', [{ id: 'deep', label: 'Deep', hint: '', efforts: ['high'], older: false }]), 'auto', 'never more than was picked');
+  for (const model of ['default', 'gpt-6.2-sol', 'gpt-5.5', 'gpt-7-nova']) assert.equal(used(model, 'auto'), 'auto', model);
+});
+
+test('what can be picked on the canvas can be picked in the settings of VS Code too', () => {
+  const { properties } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).contributes.configuration;
+  const setting = (name: string) => properties['vibecanvas.' + name];
+  assert.deepEqual(setting('model').enum, ['auto', ...M.MODELS.map((m) => m.id), 'default']);
+  assert.deepEqual(setting('effort').enum, [...M.EFFORTS]);
+  assert.deepEqual(setting('codex.effort').enum, [...M.CODEX_EFFORTS]);
+  // The models of Codex are whatever it has at the time, so they are not listed there.
+  assert.equal(setting('codex.model').enum, undefined);
+  assert.equal(setting('codex.model').default, 'default');
+  for (const [name, s] of Object.entries<{ enum?: string[]; enumDescriptions?: string[]; default: unknown }>(properties)) {
+    if (!s.enum) continue;
+    assert.equal(s.enumDescriptions?.length, s.enum.length, name + ' says what each choice means');
+    assert.ok(s.enum.includes(String(s.default)), name);
+  }
 });
 
 // ---- what the agent wrote, read into something the canvas can lay out ----

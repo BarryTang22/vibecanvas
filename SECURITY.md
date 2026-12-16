@@ -16,11 +16,13 @@ and a fix is published there once it is out.
 
 ## What VibeCanvas does that matters for security
 
-- **It starts your coding agent.** Claude Code or Codex is started only when you press a button that
-  says so, with your own sign-in and plan. Claude Code's background tasks that only draw the map get
-  file tools only. Tasks that build, check or follow a real example may run commands inside
-  Claude Code's own sandbox, which allows writing only inside the project folder (and the system's
-  temporary folder) and no internet. The **May it try what it builds** setting turns commands off.
+- **It starts your coding agent.** Claude Code or Codex is given a task only when you press a button
+  that says so, with your own sign-in and plan. When Codex is your agent, the canvas also asks the
+  program which models it has (`codex debug models`), which uses nothing of your plan. Claude Code's
+  background tasks that only draw the map get file tools only. Tasks that build, check or follow a
+  real example may run commands inside Claude Code's own sandbox, which allows writing only inside
+  the project folder (and the system's temporary folder) and no internet. The **May it try what it
+  builds** setting turns commands off.
 - **It runs your project's commands.** A run button runs the command written in the project's map,
   in a VS Code terminal, only when you press it. The agent is told never to list a command that
   deletes data, publishes, deploys, pushes or spends money, but the commands come from the project:

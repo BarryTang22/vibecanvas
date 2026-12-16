@@ -1030,8 +1030,129 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await vscode.workspace.getConfiguration('vibecanvas').update('claude.balancedModel', undefined, vscode.ConfigurationTarget.Global);
 
   // Closing the terminals ends the sessions.
-  for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
-  await until('sessions ended', () => c.snapshot().agentRunning === false);
+  const closeTerminals = async () => {
+    for (const t of vscode.window.terminals) if (t.name.startsWith('VibeCanvas')) t.dispose();
+    await until('sessions ended', () => c.snapshot().agentRunning === false && terminals().length === 0);
+  };
+  await closeTerminals();
+
+  // ---- Codex, with a stand-in that says which models it has and records what it is started with ----
+  const codexLog = path.join(path.dirname(root), 'codex.log');
+  const heard = () => (fs.existsSync(codexLog) ? fs.readFileSync(codexLog, 'utf8') : '');
+  const codexModel = (slug, description, priority, levels) => ({
+    slug, display_name: slug.toUpperCase(), description, visibility: 'list', priority, upgrade: null,
+    supported_reasoning_levels: levels.split(' ').map((effort) => ({ effort, description: '' })),
+    // The real list is long, for all that Codex tells each model about itself.
+    base_instructions: 'x'.repeat(700000),
+  });
+  const catalogue = path.join(path.dirname(root), 'codex-models.json');
+  fs.writeFileSync(catalogue, JSON.stringify({ models: [
+    codexModel('gpt-6.3-astra', 'Our most capable and intuitive model.', 2, 'low medium high xhigh max ultra persistent'),
+    codexModel('gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.', 1, 'low medium high xhigh max ultra'),
+    codexModel('gpt-6-luna', 'Fast and affordable model for easier tasks.', 3, 'low medium high xhigh max'),
+  ] }));
+  const standIn = (name, answer) => {
+    const file = path.join(path.dirname(root), name);
+    fs.writeFileSync(
+      file,
+      `#!/bin/sh
+if [ "$1 $2" = "debug models" ]; then echo ASKED >> '${codexLog}'; ${answer}; fi
+printf 'ARGS:%s\\n' "$*" >> '${codexLog}'
+stty -icanon 2>/dev/null
+while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
+`,
+      { mode: 0o755 }
+    );
+    return file;
+  };
+  const setting = (name, value) => vscode.workspace.getConfiguration('vibecanvas').update(name, value, vscode.ConfigurationTarget.Global);
+  await setting('codexPath', standIn('fake-codex', `cat '${catalogue}'; exit 0`));
+  await until('both agents found', () => c.snapshot().agents.length === 2);
+  assert.ok(c.panel, 'the canvas is open');
+  await c.onMessage({ type: 'ready' });
+  await sleep(300);
+  assert.strictEqual(c.snapshot().agent, 'claude');
+  assert.strictEqual(heard(), '', 'an agent that is not used is asked nothing');
+  assert.strictEqual(c.snapshot().codexModels, null);
+
+  // Once Codex is the one at work it is asked which models it has, and the canvas can offer them.
+  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'codex' });
+  await until('Codex has said which models it has', () => c.snapshot().agent === 'codex' && c.snapshot().codexModels);
+  assert.deepStrictEqual(c.snapshot().codexModels.map((m) => [m.id, m.label, m.hint, m.efforts.at(-1)]), [
+    ['gpt-6.2-sol', 'GPT-6.2-SOL', 'fast, go-to model for coding and everyday work', 'ultra'],
+    ['gpt-6.3-astra', 'GPT-6.3-ASTRA', 'most capable and intuitive model', 'ultra'],
+    ['gpt-6-luna', 'GPT-6-LUNA', 'fast and affordable model for easier tasks', 'max'],
+  ]);
+  assert.ok(!heard().includes('ARGS:'), 'asking is not starting a task');
+  assert.strictEqual(c.snapshot().modelChoice, null);
+
+  // With nothing picked, nothing is said about the model or the effort: Codex goes by its own settings.
+  assert.deepStrictEqual([c.snapshot().settings.codexModel, c.snapshot().settings.codexEffort], ['default', 'auto']);
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('Codex started as it is set itself', () => /ARGS:This project uses VibeCanvas.*back in step/.test(heard()));
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex']);
+  assert.strictEqual(c.snapshot().agentRunning, true);
+  await closeTerminals();
+
+  // What is picked is saved as a setting of its own and goes to the next session, whose terminal is named after it.
+  await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6.2-sol' });
+  await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'high' });
+  await until('saved', () => c.snapshot().settings.codexModel === 'gpt-6.2-sol' && c.snapshot().settings.codexEffort === 'high');
+  const kept = vscode.workspace.getConfiguration('vibecanvas');
+  assert.deepStrictEqual([kept.get('codex.model'), kept.get('codex.effort')], ['gpt-6.2-sol', 'high']);
+  assert.deepStrictEqual([kept.get('model'), kept.get('effort')], ['auto', 'auto'], 'what Claude Code is set to is left alone');
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a weekly total' });
+  await until('Codex started with the model and the effort', () => /ARGS:--model gpt-6\.2-sol --config model_reasoning_effort=high This project uses VibeCanvas[\s\S]*Add a weekly total/.test(heard()));
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol, high)']);
+  // That session keeps both: a later task for the same model is typed into it, whatever effort is picked by then, and no command goes with it.
+  await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'ultra' });
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a monthly total' });
+  await until('typed into the open session', () => /LINE:.*Add a monthly total/.test(heard()));
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol, high)']);
+  assert.ok(!/LINE:\s*\//.test(heard()));
+
+  // Another model has a terminal of its own. This one does not go as far as Ultra, so it gets the most it has.
+  await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6-luna' });
+  await until('the other model saved', () => c.snapshot().settings.codexModel === 'gpt-6-luna');
+  // A task that comes before Codex has said how far that is waits for the answer.
+  c.agents.codexModels = null;
+  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a yearly total' });
+  await until('Codex started on the other model', () => /ARGS:--model gpt-6-luna --config model_reasoning_effort=max This project uses VibeCanvas[\s\S]*Add a yearly total/.test(heard()));
+  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6-luna, max)', 'VibeCanvas: Codex (gpt-6.2-sol, high)']);
+  await closeTerminals();
+
+  // What is no model's name, or no level of effort, is not saved; typed by hand, it is passed over.
+  await c.onMessage({ type: 'setSetting', key: 'codexModel', value: '--yolo' });
+  await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'persistent' });
+  assert.deepStrictEqual([c.snapshot().settings.codexModel, c.snapshot().settings.codexEffort], ['gpt-6-luna', 'ultra']);
+  await setting('codex.model', '--yolo');
+  await setting('codex.effort', 'high -c sandbox_mode=danger-full-access');
+  assert.deepStrictEqual([c.agents.codexModel, c.agents.codexEffort], ['', '']);
+  assert.deepStrictEqual([c.snapshot().settings.codexModel, c.snapshot().settings.codexEffort], ['default', 'auto']);
+
+  // A Codex from before it could be asked: the model can still be named by hand, and the effort stays within what every model has.
+  await setting('codex.model', 'gpt-6.2-sol');
+  await setting('codex.effort', 'max');
+  await setting('codexPath', standIn('old-codex', `echo "error: unrecognized subcommand 'models'" >&2; exit 2`));
+  await until('the older Codex could not say', () => c.snapshot().codexModels && c.snapshot().codexModels.length === 0);
+  fs.writeFileSync(codexLog, '');
+  await c.onMessage({ type: 'runAgent', task: 'sync' });
+  await until('the older Codex started', () => /ARGS:--model gpt-6\.2-sol --config model_reasoning_effort=high This project/.test(heard()));
+  await closeTerminals();
+  // A program that cannot be started at all is no answer either, and nothing else comes of it.
+  const broken = path.join(path.dirname(root), 'broken-codex');
+  fs.writeFileSync(broken, 'not a program', { mode: 0o755 });
+  await setting('codexPath', broken);
+  await until('the broken one is found', () => c.agents.found.get('codex') === broken);
+  await c.agents.askCodexModels();
+  assert.deepStrictEqual(c.snapshot().codexModels, []);
+
+  // Back to Claude Code alone, as the rest of this test has it.
+  for (const name of ['codex.model', 'codex.effort']) await setting(name, undefined);
+  await setting('codexPath', '/nonexistent/codex');
+  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'auto' });
+  await until('Claude Code alone again', () => c.snapshot().agents.length === 1 && c.snapshot().agent === 'claude');
+  console.log('CODEX: yes');
 
   // ---- closing the canvas gives its pane back ----
   const panes = () => vscode.window.tabGroups.all.map((g) => `${g.viewColumn}:${g.tabs.map((t) => t.label).join(',')}`).join(' | ');

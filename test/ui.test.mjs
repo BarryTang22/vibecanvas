@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
-import { graph as example, big, bigFiles, bigInside, bigOpened } from './fixture.ts';
+import { graph as example, big, bigFiles, bigInside, bigOpened, codexCatalogue } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
-import { mergeLayers, normalizeGraph, places } from '../src/shared/model.ts';
+import { mergeLayers, normalizeGraph, places, readCodexModels } from '../src/shared/model.ts';
 import { chatsOf } from '../src/shared/chat.ts';
 import { sharePage, sharedState } from '../src/shared/share.ts';
 import { checkProof } from '../src/shared/proof.ts';
@@ -36,12 +36,22 @@ const base = {
   agentRunning: false,
   modelChoice: 'auto',
   activity: null,
-  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', balancedModel: 'sonnet', fastModel: 'haiku', planModel: '' },
+  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', balancedModel: 'sonnet', fastModel: 'haiku', planModel: '', codexModel: 'default', codexEffort: 'auto' },
   sourceCount: 12,
   lastChange: null,
   proposal: null,
   checks: null,
 };
+
+/** The same with Codex at work in place of Claude Code, once it has said which models it offers. */
+const withCodex = (settings = {}) => ({
+  ...base,
+  agents: [...base.agents, { id: 'codex', label: 'Codex' }],
+  agent: 'codex',
+  modelChoice: null,
+  codexModels: readCodexModels(codexCatalogue),
+  settings: { ...base.settings, agent: 'codex', ...settings },
+});
 
 /** A large project as the canvas shows it: the map put together from its layers, and what its files say. */
 const large = (top, layers = []) => {
@@ -62,6 +72,15 @@ const pick = (which, bar = '#ask') => page.locator(`${bar} .pick.${which} > butt
 const listOf = (which, bar = '#ask') => page.locator(`${bar} .pick.${which} .list`);
 /** What a list offers, each choice on one line. */
 const choices = async (list) => (await list.getByRole('menuitemradio').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+/** True when the end of some words is left off for want of room. A hair too little is enough for that, so it is measured against the words at full width. */
+const cutShort = (el) => {
+  const whole = el.cloneNode(true);
+  Object.assign(whole.style, { position: 'fixed', maxWidth: 'none', width: 'max-content' });
+  el.parentElement.append(whole);
+  const short = whole.getBoundingClientRect().width > el.getBoundingClientRect().width;
+  whole.remove();
+  return short;
+};
 /** The choice that is ticked. */
 const ticked = async (list) => (await list.locator('[aria-checked="true"]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
 /**
@@ -468,6 +487,158 @@ test('the model and the effort that are set show under the request, in their lis
   await page.close();
 });
 
+test('with Codex at work its own models are offered, and the effort goes as far as the model that is picked', async () => {
+  await open({ ...withCodex(), drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  const models = listOf('model');
+  const efforts = listOf('effort');
+  const last = async () => (await sent('setSetting')).at(-1);
+
+  // Until something is picked, both are left as Codex itself is set.
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: As Codex is set');
+  assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Default');
+  await pick('model').click();
+  const newest = [
+    'GPT-6.2-Sol fast, go-to model for coding and everyday work',
+    'GPT-6.3-Astra most capable and intuitive model',
+    'GPT-6.1 Terra efficient model that excels at visual understanding and computer use',
+    'GPT-6-Luna fast and affordable model for easier tasks',
+  ];
+  assert.deepEqual(await choices(models), ['As Codex is set', ...newest]);
+  assert.deepEqual(await ticked(models), ['As Codex is set']);
+  assert.equal(await models.locator('.note').count(), 0);
+  await page.waitForTimeout(200);
+  await shot('9h-codex-models');
+
+  // The older ones wait behind a line of their own, by name only: what Codex says of them is there on pointing.
+  const fold = models.getByRole('menuitem', { name: 'Older models' });
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  await fold.click();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(await choices(models), ['As Codex is set', ...newest, 'GPT-6.2-Astra', 'GPT-6-Sol', 'GPT-5.5']);
+  assert.equal(await models.getByRole('menuitemradio', { name: 'GPT-5.5' }).getAttribute('title'), 'legacy coding model');
+  await page.waitForTimeout(200);
+  await shot('9i-codex-older-models');
+  // By keyboard: opening them leads to the first of them, and the arrows go on from there.
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  assert.equal(await focused(), 'GPT-6.2-Astra');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false', 'and they can be put away again');
+  assert.equal(await models.count(), 1, 'the list itself stays open');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focused(), 'GPT-5.5');
+
+  // Picking one closes the list and is saved; the button says which it is.
+  await models.getByRole('menuitemradio', { name: 'GPT-6.2-Sol' }).click();
+  assert.equal(await models.count(), 0);
+  assert.deepEqual(await last(), { type: 'setSetting', key: 'codexModel', value: 'gpt-6.2-sol' });
+  await page.locator('#ask .pick.model > button[aria-label="Model: GPT-6.2-Sol"]').waitFor();
+
+  // This one goes all the way to Ultra.
+  await pick('effort').click();
+  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra helpers share the work']);
+  assert.deepEqual(await ticked(efforts), ['Default as Codex is set']);
+  assert.match(await efforts.locator('.note').innerText(), /slower, and it uses more of your plan/);
+  await page.waitForTimeout(200);
+  await shot('9j-codex-effort');
+  await efforts.getByRole('menuitemradio', { name: 'Ultra' }).click();
+  assert.deepEqual(await last(), { type: 'setSetting', key: 'codexEffort', value: 'ultra' });
+  await page.locator('#ask .pick.effort > button[aria-label="Effort: Ultra"]').waitFor();
+
+  // Another one stops at Max: that is then what a task gets, so that is what is shown.
+  await pick('model').click();
+  await models.getByRole('menuitemradio', { name: 'GPT-6-Luna' }).click();
+  await page.locator('#ask .pick.effort > button[aria-label="Effort: Max"]').waitFor();
+  await pick('effort').click();
+  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+  assert.deepEqual(await ticked(efforts), ['Max']);
+  await page.keyboard.press('Escape');
+
+  // An older one that is picked is in sight the next time, with the rest still put away.
+  await page.evaluate((s) => window.__push({ settings: s }), withCodex({ codexModel: 'gpt-5.5', codexEffort: 'ultra' }).settings);
+  await page.locator('#ask .pick.effort > button[aria-label="Effort: Extra high"]').waitFor();
+  await pick('model').click();
+  assert.deepEqual(await choices(models), ['As Codex is set', ...newest, 'GPT-5.5 legacy coding model']);
+  assert.deepEqual(await ticked(models), ['GPT-5.5 legacy coding model']);
+  await page.keyboard.press('Escape');
+
+  // One that was typed into the VS Code settings stays on the list, with the levels every model has.
+  await page.evaluate((s) => window.__push({ settings: s }), withCodex({ codexModel: 'gpt-7-nova', codexEffort: 'high' }).settings);
+  await page.locator('#ask .pick.model > button[aria-label="Model: gpt-7-nova"]').waitFor();
+  await pick('model').click();
+  assert.deepEqual(await ticked(models), ['gpt-7-nova']);
+  await page.keyboard.press('Escape');
+  await pick('effort').click();
+  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high']);
+  await page.keyboard.press('Escape');
+
+  // Before Codex has answered nothing is said about it. A Codex that cannot say which models it has is told apart from that.
+  await page.evaluate((s) => window.__push({ settings: s, codexModels: null }), withCodex().settings);
+  await page.locator('#ask .pick.model > button[aria-label="Model: As Codex is set"]').waitFor();
+  await pick('model').click();
+  assert.deepEqual(await choices(models), ['As Codex is set']);
+  assert.equal(await models.locator('.note').count(), 0);
+  await page.evaluate(() => window.__push({ codexModels: [] }));
+  await models.getByText('This Codex does not say which models it has. Update Codex to pick one here.').waitFor();
+  await page.keyboard.press('Escape');
+  await pick('effort').click();
+  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High']);
+
+  // While its terminal is open: what that terminal goes on with, and how to get to the next request.
+  await page.evaluate(() => window.__push({ agentRunning: true }));
+  await efforts.getByText('A terminal that is already open keeps the model and the effort it started with.').waitFor();
+  await page.keyboard.press('Escape');
+  const words = page.locator('#ask textarea');
+  assert.ok(await words.isDisabled());
+  assert.equal(await words.getAttribute('placeholder'), 'When Codex has finished, close its terminal to go on here');
+  await page.evaluate(() => window.__push({ agentRunning: false }));
+  await page.locator('#ask textarea[placeholder="Ask Codex to build or change something"]').waitFor();
+
+  // Where the rest is set it says where these two are picked.
+  await pick('model').click();
+  await models.getByRole('menuitem', { name: 'More settings…' }).click();
+  const more = page.getByRole('dialog', { name: 'More settings' });
+  assert.match(await more.innerText(), /Codex works in a VS Code terminal\. Its model and effort are picked under the box you type a request in\./);
+  assert.equal(await more.getByLabel('Where Claude Code works').count(), 0);
+  await page.close();
+
+  // Claude Code has its own two, and neither agent's choice touches the other's.
+  await open({ ...withCodex({ agent: 'claude', codexModel: 'gpt-6.2-sol', codexEffort: 'ultra' }), agent: 'claude', modelChoice: 'auto', codexModels: null, drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: Automatic');
+  assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Default');
+  await page.close();
+
+  // In a slim column beside code, with a chat to choose as well: everything stays inside, and it is what Codex says of a model that gives way, not its name.
+  await open({ ...withCodex({ codexModel: 'gpt-6.3-astra', codexEffort: 'xhigh' }), drift: {}, unmapped: [] });
+  await page.setViewportSize({ width: 420, height: 700 });
+  await page.waitForSelector('.vc-node');
+  await chats([{ id: 1, chat: 1, at: Date.now() - 3600e3, title: 'x', words: 'Keep a record of every decision the door makes', model: 'opus', reply: 'Done.', error: '', steps: [], denied: [] }], 1);
+  await pick('chats').waitFor();
+  await page.waitForTimeout(300);
+  const bar = await page.locator('#ask').boundingBox();
+  for (const what of [pick('chats'), pick('model'), pick('effort'), page.locator('#ask button.send')]) {
+    const b = await what.boundingBox();
+    assert.ok(b.x >= bar.x && b.x + b.width <= bar.x + bar.width + 0.5, 'each button is inside the bar');
+  }
+  for (const which of ['model', 'effort']) assert.equal(await pick(which).locator('b').evaluate(cutShort), false, `the ${which} is not cut short`);
+  await pick('model').click();
+  const list = listOf('model');
+  const b = await list.boundingBox();
+  assert.ok(b.x >= bar.x - 0.5 && b.x + b.width <= bar.x + bar.width + 0.5, 'the list is no wider than the bar');
+  const terra = list.getByRole('menuitemradio', { name: 'GPT-6.1 Terra' });
+  assert.equal(await terra.locator('.name').evaluate(cutShort), false);
+  assert.equal(await terra.locator('.hint').evaluate(cutShort), true);
+  assert.equal(await terra.getAttribute('title'), 'efficient model that excels at visual understanding and computer use', 'the whole of it is there on pointing');
+  assert.equal(await list.evaluate((el) => el.scrollWidth > el.clientWidth), false, 'nothing sticks out of the list');
+  await page.waitForTimeout(200);
+  await shot('9k-codex-slim');
+  await page.close();
+});
+
 test('dragging a block saves its position; new blocks from the agent are highlighted', async () => {
   await open(base);
   await page.waitForSelector('.vc-node');
@@ -527,10 +698,11 @@ test('flags, errors and the empty state', async () => {
   await shot('5-empty-existing-project');
 
   // A new project: no code to map, and both agents to choose from.
-  await open({ ...none, sourceCount: 0, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', modelChoice: null });
-  // Codex is set to its model by itself: where the model would be picked, one button says who does the work and leads to where that is changed.
-  assert.equal(await page.locator('#empty .pick').count(), 1, 'no model or effort to choose for Codex');
-  await page.getByRole('button', { name: 'Agent: Codex' }).click();
+  await open({ ...withCodex(), ...none, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', sourceCount: 0 });
+  // Codex has a model and an effort to pick here as well. Which of the two agents does the work is changed behind them.
+  assert.equal(await pick('effort', '#empty').getAttribute('aria-label'), 'Effort: Default');
+  await pick('model', '#empty').click();
+  await listOf('model', '#empty').getByRole('menuitem', { name: 'More settings…' }).click();
   await page.getByLabel('What should the agent build').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Map this project' }).count(), 0);
   await page.getByLabel('Coding agent').selectOption('claude');

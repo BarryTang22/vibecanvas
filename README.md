@@ -109,9 +109,12 @@ conversation on.
 
 ## Install
 
-**From the VS Code Marketplace.** Open the Extensions view (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd>,
-or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> on a Mac), search for **VibeCanvas** and click **Install**.
-Or open the [Marketplace page](https://marketplace.visualstudio.com/items?itemName=BarryTang.vibecanvas).
+**From the VS Code Marketplace.** Open the [Marketplace page](https://marketplace.visualstudio.com/items?itemName=BarryTang.vibecanvas)
+and click **Install**. Or stay in VS Code: open the Extensions view (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd>,
+or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> on a Mac), type `@id:BarryTang.vibecanvas` and click **Install**.
+
+> Typing only the name in VS Code may find nothing for now. Its search currently leaves out extensions
+> first published since 4 December 2026, a fault [reported to Microsoft](https://github.com/microsoft/vsmarketplace/issues/2393).
 
 **From a release file.** Download the `.vsix` from [Releases](https://github.com/BarryTang22/vibecanvas/releases),
 then run `code --install-extension vibecanvas-<version>.vsix`, or use **Install from VSIX…** in the
@@ -124,7 +127,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.4.vsix
+code --install-extension vibecanvas-0.2.5.vsix
 ```
 
 ## Quick start
@@ -162,7 +165,7 @@ More about where the agent runs, which model does what, and every file VibeCanva
 - **No account and no tracking.** VibeCanvas never goes online itself and collects no usage data.
   Only the agent you connect does, as it always does.
 - **Your own agent, your own plan.** Tasks run through your Claude Code or Codex and count against
-  your own plan, just as if you had typed the request yourself. Nothing starts without a press.
+  your own plan, just as if you had typed the request yourself. No task starts without a press.
 - **A sandbox for background work.** Tasks that only draw the map get file tools only. Tasks that
   build, check or follow a real example may also run commands, inside Claude Code's sandbox: a
   command can write only inside the project (and the system's temporary folder) and cannot reach the
@@ -190,6 +193,8 @@ The model and the effort are also picked under the box a request is typed in; th
 | `vibecanvas.claude.planModel` | *(empty)* | On `auto`: the model for plans. Empty means the model for complex tasks. |
 | `vibecanvas.claude.balancedModel` | `sonnet` | On `auto`: the model for simple tasks, map updates and real examples. |
 | `vibecanvas.claude.fastModel` | `haiku` | On `auto`: the model that judges how hard a task is. |
+| `vibecanvas.codex.model` | `default` | Which Codex model does the tasks: `default` for your own Codex setting, or a model's name, such as `gpt-6.2-sol`. |
+| `vibecanvas.codex.effort` | `auto` | How hard Codex thinks: `low`, `medium`, `high`, `xhigh`, `max` or `ultra`, as far as the model goes. `auto` leaves your own setting. |
 | `vibecanvas.claudePath`, `vibecanvas.codexPath` | *(empty)* | Where the agent's program is, when it is not found by itself. |
 | `vibecanvas.showInFileList` | `true` | Open the folder of the part you pick in VS Code's file list. |
 | `vibecanvas.followOpenedFile` | `true` | Take the map to the part a file you open belongs to, and open the code beside the map. |
@@ -237,7 +242,9 @@ It is on the VS Code Marketplace only, and has not been tried in other editors y
 
 - Built and tested on macOS with Claude Code 2.1. Not yet run on Windows or Linux, nor on a folder
   opened over a remote connection (SSH, a container, WSL).
-- Codex is offered when it is installed, but has not been tried with the real program yet.
+- With Codex, starting a task on the model and effort you pick has been tried with the real program
+  (version 0.177, against a stand-in for its service). How well Codex keeps the map has not been
+  tried yet.
 - Made for projects built with a coding agent, up to a few hundred files. Larger codebases can be
   mapped a layer at a time, but it is not tuned for them.
 - The map is written by the agent, so it can be wrong. See the FAQ above.

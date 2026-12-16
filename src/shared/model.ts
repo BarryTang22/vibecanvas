@@ -297,6 +297,8 @@ export interface CanvasState {
   activity: Activity | null;
   /** How tasks are matched to models: auto, default or a model's name; null when the agent has no model routing. */
   modelChoice: ModelChoice | null;
+  /** The models Codex says it offers, while it is the agent: null until it has said, empty when it cannot say. */
+  codexModels?: CodexModel[] | null;
   /** How many source files the project already has. */
   sourceCount: number;
   /** What the agent's last task changed, when it can be undone. */
@@ -473,6 +475,10 @@ export interface AgentSettings {
   fastModel: string;
   /** The model that plans: turns a sketch or a wish into a plan before anything is built. Empty means the best model. */
   planModel: string;
+  /** The Codex model that does every task; default leaves it as Codex itself is set. */
+  codexModel: string;
+  /** How hard Codex thinks about each task. auto leaves it as Codex itself is set. */
+  codexEffort: CodexEffort;
 }
 export type SettingKey = keyof AgentSettings;
 
@@ -551,7 +557,85 @@ export function modelLabel(name: string): string {
 /** How hard the agent thinks about a task, from least to most. auto leaves it as Claude Code itself is set. */
 export const EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
-export const EFFORT_LABEL: Record<Effort, string> = { auto: 'Default', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+/** The same for Codex, which has one level more: ultra, where helpers share the work. Which of them there are depends on the model. */
+export const CODEX_EFFORTS = [...EFFORTS, 'ultra'] as const;
+export type CodexEffort = (typeof CODEX_EFFORTS)[number];
+export const EFFORT_LABEL: Record<CodexEffort, string> = { auto: 'Default', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+
+/** One model Codex offers, as Codex itself describes it. */
+export interface CodexModel {
+  /** The name Codex is started with, such as gpt-6.2-sol. */
+  id: string;
+  label: string;
+  /** What it is good for, in Codex's own words. */
+  hint: string;
+  /** The levels of effort it has, from least to most. */
+  efforts: CodexEffort[];
+  /** True when there is a newer one of its kind. */
+  older: boolean;
+}
+/** Which kind of model a name stands for, and which version of it: "gpt-6.2-sol" is version 6.2 of "gpt sol". Null when the name does not say. */
+function versionOf(id: string): { kind: string; version: number[] } | null {
+  const said = /^([a-z]+)-(\d+(?:\.\d+)*)(?:-(.+))?$/i.exec(id);
+  return said && { kind: `${said[1]} ${said[3] ?? ''}`, version: said[2].split('.').map(Number) };
+}
+function newer(a: number[], b: number[]): boolean {
+  const at = a.findIndex((n, i) => n !== (b[i] ?? 0));
+  return at >= 0 && a[at] > (b[at] ?? 0);
+}
+/** What Codex says a model is good for, short enough to stand beside its name: "Our most capable model." becomes "most capable model". */
+function inShort(description: string): string {
+  const said = description.split(/(?<=[.!?])\s/)[0].replace(/[.!]+$/, '').replace(/^(?:our|the|an?)\s+/i, '');
+  return /^[A-Z][a-z]/.test(said) ? said[0].toLowerCase() + said.slice(1) : said;
+}
+/**
+ * The models Codex offers, read from the list it prints when it is asked for them: those its own
+ * picker shows, in its order. It keeps the old ones beside the new, more than anyone wants to
+ * choose from, so one with a newer version, or with a follow-up Codex itself names, is marked.
+ */
+export function readCodexModels(raw: unknown): CodexModel[] {
+  const list = raw && typeof raw === 'object' ? (raw as { models?: unknown }).models : null;
+  if (!Array.isArray(list)) return [];
+  const offered = new Map<string, Record<string, unknown>>();
+  for (const m of list) {
+    // The name becomes a command-line argument, so it must be a name and nothing else.
+    if (m && typeof m === 'object' && m.visibility === 'list' && MODEL_NAME.test(str(m.slug)) && !offered.has(str(m.slug))) offered.set(str(m.slug), m);
+  }
+  const versions = [...offered.keys()].map(versionOf);
+  return [...offered]
+    .sort(([, a], [, b]) => (Number(a.priority) || 0) - (Number(b.priority) || 0))
+    .map(([id, m]) => {
+      const own = versionOf(id);
+      const levels = (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []).map((l: unknown) => str((l as { effort?: unknown } | null)?.effort));
+      return {
+        id,
+        label: str(m.display_name) || id,
+        hint: inShort(str(m.description)),
+        // Only levels the canvas knows: Codex also lists a way of working there, going on for hours by itself, which is no level of effort.
+        efforts: CODEX_EFFORTS.filter((level) => level !== 'auto' && levels.includes(level)),
+        older: !!m.upgrade || (!!own && versions.some((v) => v?.kind === own.kind && newer(v.version, own.version))),
+      };
+    });
+}
+/**
+ * The levels of effort there are to pick from: those of the model that is picked. While Codex
+ * picks the model itself, or the one picked is not on its list, those that every model has.
+ */
+export function codexEfforts(models: CodexModel[] | null | undefined, model: string): CodexEffort[] {
+  const picked = models?.find((m) => m.id === model);
+  if (picked) return picked.efforts;
+  const known = (models ?? []).filter((m) => m.efforts.length);
+  return known.length ? known[0].efforts.filter((level) => known.every((m) => m.efforts.includes(level))) : ['low', 'medium', 'high'];
+}
+/**
+ * The effort a task is started with: the one that was picked or, for a model that does not go
+ * that far, the most it has below that. Codex itself does not look: it passes on any word it is
+ * given, also a level the model does not have.
+ */
+export function effortFor(models: CodexModel[] | null | undefined, model: string, picked: CodexEffort): CodexEffort {
+  const most = CODEX_EFFORTS.indexOf(picked);
+  return codexEfforts(models, model).filter((level) => CODEX_EFFORTS.indexOf(level) <= most).at(-1) ?? 'auto';
+}
 /** In one sentence, which model does what while tasks are matched to models automatically. */
 export function modelPlan(s: Pick<AgentSettings, 'bestModel' | 'planModel' | 'balancedModel'>): string {
   // A level with no model named is left to whatever the user set in Claude Code itself.

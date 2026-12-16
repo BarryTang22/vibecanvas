@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.5
+
+- **Model and Effort for Codex.** With Codex at work, the two lists under the box a request is typed
+  in now offer Codex's own models and levels of effort, as they do for Claude Code. The models are
+  the ones your Codex says it has, each with what it is good for; older ones wait behind **Older
+  models**. How far the effort goes depends on the model, up to **Ultra** for some. Until you pick
+  something, both stay as Codex itself is set, and your own Codex settings are never changed. This
+  replaces the **Agent Codex** button; which agent does the work is still changed under **More
+  settings…**, at the foot of the Model list.
+- **What to do while a terminal is open.** The canvas cannot see whether an agent in a terminal has
+  finished, yet the box under the map said that it was working. It now says to close the terminal
+  once the agent has finished.
+- **Installing it from VS Code.** VS Code's own search currently leaves out extensions that are new to
+  the Marketplace, so the README gives two ways that do work.
+- In a narrow canvas a model's name is no longer cut short while the name of the chat can still give
+  way.
+
 ## 0.2.4
 
 - **A clearer front page.** The README opens with a short demo of the canvas at work, then the

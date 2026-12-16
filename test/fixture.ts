@@ -107,3 +107,32 @@ export function bigFiles(): string[] {
     'README.md',
   ];
 }
+
+/** One model as Codex prints it, with only what the canvas reads of it: Codex says a great deal more. */
+const codexModel = (slug: string, display_name: string, description: string, priority: number, levels: string, more: object = {}) => ({
+  slug,
+  display_name,
+  description,
+  visibility: 'list',
+  priority,
+  supported_reasoning_levels: levels.split(' ').map((effort) => ({ effort, description: 'What Codex says of ' + effort })),
+  upgrade: null,
+  ...more,
+});
+/**
+ * What Codex prints when it is asked for its models, a few of each sort: new and old, one that
+ * has been followed up, one that is not for picking, and one with a way of working among its
+ * levels that is no level of effort. They are not printed in the order its own picker has them in.
+ */
+export const codexCatalogue = {
+  models: [
+    codexModel('gpt-6.3-astra', 'GPT-6.3-Astra', 'Our most capable and intuitive model.', 2, 'low medium high xhigh max ultra persistent'),
+    codexModel('gpt-6.2-sol', 'GPT-6.2-Sol', 'Fast, go-to model for coding and everyday work.', 1, 'low medium high xhigh max ultra'),
+    codexModel('gpt-6.2-astra', 'GPT-6.2-Astra', 'Previous generation model for complex coding and professional work.', 3, 'low medium high xhigh max ultra'),
+    codexModel('gpt-6.1-terra', 'GPT-6.1 Terra', 'Efficient model that excels at visual understanding and computer use.', 4, 'low medium high xhigh max ultra'),
+    codexModel('gpt-6-sol', 'GPT-6-Sol', 'Legacy model for coding and everyday work.', 7, 'low medium high xhigh max ultra'),
+    codexModel('gpt-6-luna', 'GPT-6-Luna', 'Fast and affordable model for easier tasks.', 8, 'low medium high xhigh max'),
+    codexModel('gpt-5.5', 'GPT-5.5', 'Legacy coding model.', 14, 'low medium high xhigh', { upgrade: { model: 'gpt-6-sol' } }),
+    codexModel('codex-auto-review', 'Codex Auto Review', 'Automatic approval review model for Codex.', 43, 'low medium high xhigh max', { visibility: 'hide' }),
+  ],
+};

@@ -30,14 +30,16 @@ to the program's path when it is somewhere else.
   the agent as they are kept (each request and its answer, and for each chat Claude Code's own
   conversation for each model), starting a new one, going back to an earlier one, reading them
   back from their file, and the few lines a model is told of the requests it took no part in.
-- `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS Code.
-  `agents.ts` also keeps the chats: in `chat.json` in VS Code's storage for the workspace
-  (`context.storageUri`), never in the project folder. They reach the canvas as a message of
-  their own, apart from the state, because the state is what a shared copy is made from.
-  `runs.ts` runs the commands of the run buttons, the `run` list of `graph.json`, as VS Code
-  tasks of the kind `vibecanvas` that `package.json` declares, one terminal for each button, and
-  follows how each run ends. The user's own changes to a command are kept in `workspaceState`,
-  with the command they were a change to, and dropped when the map's command changes.
+- `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS
+  Code. `agents.ts` asks Codex which models it has (`codex debug models`; `readCodexModels` in
+  `model.ts` reads the answer) and starts it with the model and the effort that were picked. It also
+  keeps the chats: in `chat.json` in VS Code's storage for the workspace (`context.storageUri`),
+  never in the project folder. They reach the canvas as a message of their own, apart from the
+  state, because the state is what a shared copy is made from. `runs.ts` runs the commands of the
+  run buttons, the `run` list of `graph.json`, as VS Code tasks of the kind `vibecanvas` that
+  `package.json` declares, one terminal for each button, and follows how each run ends. The user's
+  own changes to a command are kept in `workspaceState`, with the command they were a change to, and
+  dropped when the map's command changes.
 - `src/webview/` is the canvas, built with React and React Flow. `Pick.tsx` holds the three
   lists under the box a request is typed in: the chat, the model and the effort. `Run.tsx` holds
   the run buttons along the top of the map, the list behind More for the ones that are not marked
@@ -80,18 +82,17 @@ commit it was built from, its changelog entry, and the very `.vsix` the Marketpl
 
 ## Trying it with the real agent
 
-The test suites use a stand-in for Claude Code. `test/trial/` holds small tools for trying the
-canvas's tasks against the real one, outside VS Code, on any project folder. They start Claude
-Code exactly as the extension does, so they use your Claude usage. `inside` with a block id is
+The test suites use a stand-in for Claude Code and for Codex. `test/trial/` holds small tools for
+trying the canvas's tasks against the real Claude Code, outside VS Code, on any project folder. They
+start it exactly as the extension does, so they use your Claude usage. `inside` with a block id is
 **Draw what is inside**, `plan` is **Plan it**, read from the sketch saved in the project, and
 `trace` is **A real example**, with the case to follow as its words. Like the extension, the tool
 starts that task with `VIBECANVAS_LEAVE_MAP=1`, which keeps the map reminder (`check-map.sh`) from
-sending the agent back to a map it was told to leave alone.
-`TRIAL_DRY=1` prints the task's words without running it, `TRIAL_NO_MCP=1` keeps your own connected
-services away from a project you downloaded, `TRIAL_FRESH=1` starts a conversation of its own
-instead of carrying on an earlier one, `TRIAL_EFFORT=high` passes the effort level a user would
-pick on the canvas, and `TRIAL_BUDGET=1.50` stops a run once it has used that much, counted in
-dollars at list prices.
+sending the agent back to a map it was told to leave alone. `TRIAL_DRY=1` prints the task's words
+without running it, `TRIAL_NO_MCP=1` keeps your own connected services away from a project you
+downloaded, `TRIAL_FRESH=1` starts a conversation of its own instead of carrying on an earlier one,
+`TRIAL_EFFORT=high` passes the effort level a user would pick on the canvas, and `TRIAL_BUDGET=1.50`
+stops a run once it has used that much, counted in dollars at list prices.
 
 ```
 node test/trial/trial.mjs <project> map|inside|sync|plain|check|trace|propose|revise|plan|build|buildProposal|feedback ["words"] [blockId]
@@ -99,3 +100,10 @@ node test/trial/check.mjs <project>        # is the map it wrote sound: files, l
 node test/trial/checkplan.mjs <project>    # does a plan keep to the sketch it was made from
 node test/trial/feedback.mjs <project> '<items json>'   # writes the requests file as the canvas would
 ```
+
+Codex can be tried for free, as far as starting it goes. `node test/trial/codex.mjs` (after
+`npm run build`) opens a separate VS Code window, picks a few models and efforts on the canvas and
+starts a task with each in the real Codex. In place of OpenAI's service Codex talks to a stand-in on
+your computer, and it keeps its settings in a throwaway folder, so your plan, your sign-in and your
+own settings are not touched. It prints what each pick came to. Run it when a new Codex is out: the
+names of its options and the shape of its model list are Codex's to change.

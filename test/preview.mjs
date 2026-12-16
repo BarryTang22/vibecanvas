@@ -34,7 +34,7 @@ const state = {
   problems: map.problems, error: null, items: [], layout: {}, drift: {}, awaitingAgent: false,
   unmapped: seen ? seen.unclaimed.slice(0, 200) : [], unmappedCount: seen ? seen.unclaimed.length : 0, places: seen ? seen.places : {}, drawing: null,
   agents: [{ id: 'claude', label: 'Claude Code' }], agent: 'claude', agentRunning: false, modelChoice: 'auto', activity: null,
-  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku' },
+  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku', codexModel: 'default', codexEffort: 'auto' },
   sourceCount: seen ? seen.sources.length : 10, lastChange: null, proposal: null,
   checks: null,
   // In a project, the map is held against the code as the canvas holds it.

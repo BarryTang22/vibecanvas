@@ -2,7 +2,7 @@
   "name": "vibecanvas",
   "displayName": "VibeCanvas",
   "description": "For people who do not program: see what Claude Code or Codex is building for you as a live block diagram in everyday words. Ask for changes by pointing at it, plan before anything is built, and check that it works.",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "publisher": "BarryTang",
   "private": true,
   "license": "Apache-2.0",
@@ -244,31 +244,61 @@
           "description": "While the model is set to Automatic: the Claude Code model that judges how hard a task is before it is assigned.",
           "order": 8
         },
+        "vibecanvas.codex.model": {
+          "type": "string",
+          "default": "default",
+          "description": "Which Codex model does the tasks the canvas starts. The word default leaves it as Codex itself is set. The canvas offers the models Codex has, under the box a request is typed in; one that is not offered there can be named here in full, for example gpt-6.2-sol.",
+          "order": 9
+        },
+        "vibecanvas.codex.effort": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "As Codex itself is set.",
+            "Low: the quickest, and the least thorough.",
+            "Medium.",
+            "High.",
+            "Extra high.",
+            "Max: thinks the longest.",
+            "Ultra: helpers share the work. Max and ultra use up your plan faster."
+          ],
+          "description": "How hard Codex thinks about each task the canvas starts. More effort takes longer and uses more of your plan. Not every model goes as far as max or ultra: one that does not gets the most it has. It holds for those tasks only and does not change your own Codex settings.",
+          "order": 10
+        },
         "vibecanvas.claudePath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "description": "Full path to the Claude Code program (claude). Leave empty to find it automatically.",
-          "order": 9
+          "order": 11
         },
         "vibecanvas.codexPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "description": "Full path to the Codex program (codex). Leave empty to find it automatically.",
-          "order": 10
+          "order": 12
         },
         "vibecanvas.showInFileList": {
           "type": "boolean",
           "default": true,
           "description": "When you click or open a block on the canvas, show the folder that holds its code in VS Code's file list.",
-          "order": 11
+          "order": 13
         },
         "vibecanvas.followOpenedFile": {
           "type": "boolean",
           "default": true,
           "description": "When you open a file, take the canvas to the block that file belongs to, and open the code beside the canvas instead of on top of it.",
-          "order": 12
+          "order": 14
         }
       }
     },

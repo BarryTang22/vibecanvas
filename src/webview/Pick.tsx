@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import * as M from '../shared/model.ts';
-import type { Activity, CanvasState, SettingKey } from '../shared/model.ts';
+import type { Activity, AgentSettings, CanvasState, CodexEffort, SettingKey } from '../shared/model.ts';
 import { dayLabel } from '../shared/chat.ts';
 import type { ChatState } from '../shared/chat.ts';
 import { post } from './vscode.ts';
@@ -102,89 +102,191 @@ function Choice(props: { label: string; hint?: string; checked: boolean; disable
 
 /** The choice that leaves the model alone: whatever the user set in Claude Code itself holds. */
 export const OWN_SETTING = 'As Claude Code is set';
+const CODEX_OWN_SETTING = 'As Codex is set';
+
+interface PickersProps {
+  state: CanvasState;
+  onMore(): void;
+}
+
+/** Saves what was picked, when it is not what stands already, and closes the list. */
+const picked = (s: AgentSettings, key: SettingKey, value: string, close: () => void) => () => {
+  if (s[key] !== value) post({ type: 'setSetting', key, value });
+  close();
+};
 
 /**
  * Who does the work: the model, and how hard it thinks. Two short lists, right where a request is
  * typed, and what is picked holds for everything the canvas starts from then on. `onMore` opens
  * the few settings that are made once and then left alone.
  */
-export function Pickers({ state, onMore }: { state: CanvasState; onMore(): void }) {
-  const s = state.settings;
-  const set = (key: SettingKey, value: string, close: () => void) => () => {
-    if (s[key] !== value) post({ type: 'setSetting', key, value });
-    close();
-  };
+export function Pickers(props: PickersProps) {
   // Without an agent there is nobody to pick a model for.
-  if (!state.agent) return null;
-  // Codex chooses its own model: there is nothing to pick here. The button says who does the work, and leads to where that is changed.
-  if (state.agent !== 'claude') {
-    return (
-      <span className="pick">
-        <button type="button" className="quiet" aria-label="Agent: Codex" title="Codex does the work, with the model it is set to itself. Press to change the coding agent." onClick={onMore}>
-          <span className="cap">Agent</span>
-          <b>Codex</b>
-        </button>
-      </span>
-    );
-  }
+  if (!props.state.agent) return null;
+  return props.state.agent === 'codex' ? <CodexPickers {...props} /> : <ClaudePickers {...props} />;
+}
 
+function ClaudePickers({ state, onMore }: PickersProps) {
+  const s = state.settings;
   const model = s.model === 'auto' ? 'Automatic' : s.model === 'default' ? OWN_SETTING : M.modelLabel(s.model);
   // A full model name typed into the VS Code settings is not one of the listed ones; it is shown as what is set.
   const listed = s.model === 'auto' || s.model === 'default' || M.MODELS.some((m) => m.id === s.model);
-  // A terminal that is open was started with an effort, and keeps it.
-  const terminalOpen = state.agentRunning && !state.activity?.running;
   return (
     <>
-      <Menu
-        className="model"
-        name={`Model: ${model}`}
-        title="Which model does the work"
-        side="right"
+      <ModelMenu
+        model={model}
+        onMore={onMore}
         list={(close) => (
           <>
-            <Choice label="Automatic" hint="a fitting model for each task" checked={s.model === 'auto'} onPick={set('model', 'auto', close)} />
+            <Choice label="Automatic" hint="a fitting model for each task" checked={s.model === 'auto'} onPick={picked(s, 'model', 'auto', close)} />
             {M.MODELS.map((m) => (
-              <Choice key={m.id} label={m.label} hint={m.hint} checked={s.model === m.id} onPick={set('model', m.id, close)} />
+              <Choice key={m.id} label={m.label} hint={m.hint} checked={s.model === m.id} onPick={picked(s, 'model', m.id, close)} />
             ))}
             {!listed && <Choice label={s.model} checked onPick={close} />}
-            <Choice label={OWN_SETTING} checked={s.model === 'default'} onPick={set('model', 'default', close)} />
+            <Choice label={OWN_SETTING} checked={s.model === 'default'} onPick={picked(s, 'model', 'default', close)} />
             {s.model === 'auto' && <p className="note">{M.modelPlan(s)}</p>}
-            <hr />
-            <button
-              type="button"
-              role="menuitem"
-              className="more"
-              onClick={() => {
-                close();
-                onMore();
-              }}
-            >
-              More settings…
-            </button>
           </>
         )}
-      >
-        <span className="cap">Model</span>
-        <b>{model}</b>
-      </Menu>
-      <Menu
-        className="effort"
-        name={`Effort: ${M.EFFORT_LABEL[s.effort]}`}
-        title="How hard the model thinks about each task"
-        side="right"
+      />
+      <EffortMenu state={state} setting="effort" effort={s.effort} levels={M.EFFORTS} own="as Claude Code is set" kept="the effort" />
+    </>
+  );
+}
+
+/**
+ * The same two lists for Codex. The models are the ones Codex itself says it offers, the newest of
+ * each kind first and the older ones behind a line of their own. How far the effort goes depends
+ * on the model, so the second list follows what is picked in the first.
+ */
+function CodexPickers({ state, onMore }: PickersProps) {
+  const s = state.settings;
+  const models = state.codexModels;
+  const current = models?.find((m) => m.id === s.codexModel);
+  // The one that is picked is always in sight, old or not.
+  const older = models?.filter((m) => m.older && m !== current) ?? [];
+  // What Codex says of an older one is, above all, that it is older: that line says so already.
+  const choice = (m: M.CodexModel, close: () => void, folded = false) => (
+    <Choice key={m.id} label={m.label} hint={folded ? undefined : m.hint} title={m.hint} checked={m === current} onPick={picked(s, 'codexModel', m.id, close)} />
+  );
+  return (
+    <>
+      <ModelMenu
+        model={s.codexModel === 'default' ? CODEX_OWN_SETTING : (current?.label ?? s.codexModel)}
+        onMore={onMore}
         list={(close) => (
           <>
-            {M.EFFORTS.map((level) => (
-              <Choice key={level} label={M.EFFORT_LABEL[level]} hint={level === 'auto' ? 'as Claude Code is set' : undefined} checked={s.effort === level} onPick={set('effort', level, close)} />
-            ))}
-            <p className="note">More effort thinks longer: slower, and it uses more of your plan.</p>
-            {terminalOpen && <p className="note">A terminal that is already open keeps the effort it started with.</p>}
+            <Choice label={CODEX_OWN_SETTING} checked={s.codexModel === 'default'} onPick={picked(s, 'codexModel', 'default', close)} />
+            {models?.filter((m) => !older.includes(m)).map((m) => choice(m, close))}
+            {s.codexModel !== 'default' && !current && <Choice label={s.codexModel} checked onPick={close} />}
+            {older.length > 0 && <Folded label="Older models">{older.map((m) => choice(m, close, true))}</Folded>}
+            {models?.length === 0 && <p className="note">This Codex does not say which models it has. Update Codex to pick one here.</p>}
           </>
         )}
-      >
-        <span className="cap">Effort</span>
-        <b>{M.EFFORT_LABEL[s.effort]}</b>
-      </Menu>
+      />
+      <EffortMenu
+        state={state}
+        setting="codexEffort"
+        effort={M.effortFor(models, s.codexModel, s.codexEffort)}
+        levels={['auto', ...M.codexEfforts(models, s.codexModel)]}
+        own="as Codex is set"
+        kept="the model and the effort"
+      />
+    </>
+  );
+}
+
+/** The button that names the model, and the list it is picked from. At its foot is the way to the settings that are made once. */
+function ModelMenu({ model, list, onMore }: { model: string; list(close: () => void): ReactNode; onMore(): void }) {
+  return (
+    <Menu
+      className="model"
+      name={`Model: ${model}`}
+      title="Which model does the work"
+      side="right"
+      list={(close) => (
+        <>
+          {list(close)}
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            className="more"
+            onClick={() => {
+              close();
+              onMore();
+            }}
+          >
+            More settings…
+          </button>
+        </>
+      )}
+    >
+      <span className="cap">Model</span>
+      <b>{model}</b>
+    </Menu>
+  );
+}
+
+/** The button that says how hard the model thinks, and the levels there are to pick from. */
+function EffortMenu(props: {
+  state: CanvasState;
+  setting: 'effort' | 'codexEffort';
+  effort: CodexEffort;
+  levels: readonly CodexEffort[];
+  /** What holds while no level is picked. */
+  own: string;
+  /** What a terminal that is open goes on with, whatever is picked meanwhile. */
+  kept: string;
+}) {
+  const { state, effort } = props;
+  return (
+    <Menu
+      className="effort"
+      name={`Effort: ${M.EFFORT_LABEL[effort]}`}
+      title="How hard the model thinks about each task"
+      side="right"
+      list={(close) => (
+        <>
+          {props.levels.map((level) => (
+            <Choice
+              key={level}
+              label={M.EFFORT_LABEL[level]}
+              hint={level === 'auto' ? props.own : level === 'ultra' ? 'helpers share the work' : undefined}
+              checked={effort === level}
+              onPick={picked(state.settings, props.setting, level, close)}
+            />
+          ))}
+          <p className="note">More effort thinks longer: slower, and it uses more of your plan.</p>
+          {state.agentRunning && !state.activity?.running && <p className="note">A terminal that is already open keeps {props.kept} it started with.</p>}
+        </>
+      )}
+    >
+      <span className="cap">Effort</span>
+      <b>{M.EFFORT_LABEL[effort]}</b>
+    </Menu>
+  );
+}
+
+/** Choices that are seldom wanted, behind a line of their own in the same list. Opening it brings the keyboard, and with it the list, to the first of them. */
+function Folded({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const inside = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open) inside.current?.querySelector('button')?.focus();
+  }, [open]);
+  return (
+    <>
+      <button type="button" role="menuitem" className="more fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {label}
+        <svg className="chevron" viewBox="0 0 10 10" aria-hidden="true">
+          <path d={open ? 'M2 6.5 5 3.5 8 6.5' : 'M2 3.5 5 6.5 8 3.5'} />
+        </svg>
+      </button>
+      {open && (
+        <div ref={inside} role="group" aria-label={label}>
+          {children}
+        </div>
+      )}
     </>
   );
 }

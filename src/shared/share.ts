@@ -35,6 +35,7 @@ export function sharedState(state: CanvasState, when: string): CanvasState {
     agentRunning: false,
     activity: null,
     modelChoice: null,
+    codexModels: null,
     lastChange: null,
     proposal: null,
     // A real example holds the project's own data (a photo, a customer's record), so a copy does not carry it.

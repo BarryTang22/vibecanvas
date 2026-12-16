@@ -5,8 +5,9 @@ import * as os from 'node:os';
 import { promises as fsp, constants as fsc, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { EFFORTS, MODEL_NAME, modelName } from '../shared/model.ts';
-import type { Activity, AgentId, AgentInfo } from '../shared/model.ts';
+import { promisify } from 'node:util';
+import { CODEX_EFFORTS, EFFORTS, MODEL_NAME, effortFor, modelName, readCodexModels } from '../shared/model.ts';
+import type { Activity, AgentId, AgentInfo, CodexEffort, CodexModel } from '../shared/model.ts';
 import * as C from '../shared/chat.ts';
 
 interface AgentSpec extends AgentInfo {
@@ -64,6 +65,23 @@ async function locate(agent: AgentSpec): Promise<string | null> {
   }
   const fromShell = await askShell(agent.bin);
   return fromShell && (await executable(fromShell)) ? fromShell : null;
+}
+
+/**
+ * The models Codex offers: the list its own picker shows, with the levels of effort each has. This
+ * asks the program, not a model, so nothing of the user's plan is used. Empty when it cannot say.
+ */
+async function listCodexModels(file: string, cwd: string): Promise<CodexModel[]> {
+  try {
+    // On Windows the program can be a small script, which only the system's own shell can start.
+    const script = /\.cmd$/i.test(file);
+    // The list is about a million letters long: it holds everything Codex tells each model about itself.
+    const { stdout } = await promisify(execFile)(script ? `"${file}"` : file, ['debug', 'models'], { cwd, shell: script, timeout: 10000, maxBuffer: 64 * 1024 * 1024 });
+    return readCodexModels(JSON.parse(stdout));
+  } catch {
+    // A Codex from before it could be asked, or one that does not start. What is wrong with it is seen in its terminal.
+    return [];
+  }
 }
 
 /** Follow-up prompts are typed into the agent's input box, where a newline would submit early. */
@@ -590,7 +608,35 @@ export class AgentRunner implements vscode.Disposable {
       const file = await locate(agent);
       if (file) found.set(agent.id, file);
     }
+    // Another Codex, or none: what the last one offered no longer says anything.
+    if (found.get('codex') !== this.found.get('codex')) this.codexModels = null;
     this.found = found;
+  }
+
+  /** The models Codex says it offers: null until it has said, empty when it cannot say. */
+  codexModels: CodexModel[] | null = null;
+  /** The question that is being put to Codex, and to which program. */
+  private question: { file: string; answered: Promise<void> } | null = null;
+
+  /** Asks Codex which models it offers, and tells the canvas when the answer is a new one. */
+  askCodexModels(): Promise<void> {
+    const file = this.found.get('codex');
+    if (!file) return Promise.resolve();
+    if (this.question?.file === file) return this.question.answered;
+    const question: { file: string; answered: Promise<void> } = {
+      file,
+      answered: listCodexModels(file, this.root).then((models) => {
+        if (this.question === question) this.question = null;
+        if (this.found.get('codex') !== file) return;
+        // A question that goes unanswered once does not take away the list that is there.
+        if (!models.length && this.codexModels) return;
+        if (JSON.stringify(models) === JSON.stringify(this.codexModels)) return;
+        this.codexModels = models;
+        this.changed();
+      }),
+    };
+    this.question = question;
+    return question.answered;
   }
 
   get available(): AgentInfo[] {
@@ -631,9 +677,22 @@ export class AgentRunner implements vscode.Disposable {
     return value !== 'auto' && (EFFORTS as readonly string[]).includes(value) ? value : '';
   }
 
+  /** The Codex model the user picked for every task; empty leaves it as Codex itself is set. */
+  get codexModel(): string {
+    const value = (vscode.workspace.getConfiguration('vibecanvas').get<string>('codex.model', 'default') ?? '').trim();
+    return value !== 'default' && value !== 'auto' && MODEL_NAME.test(value) ? value : '';
+  }
+
+  /** The effort to start Codex with, as far as the model goes; empty leaves it as Codex itself is set. */
+  get codexEffort(): string {
+    const value = vscode.workspace.getConfiguration('vibecanvas').get<string>('codex.effort', 'auto') as CodexEffort;
+    const effort = CODEX_EFFORTS.includes(value) ? effortFor(this.codexModels, this.codexModel, value) : 'auto';
+    return effort === 'auto' ? '' : effort;
+  }
+
   /** The model and the effort a terminal is started with, for its name: " (opus, high)". */
-  private inBrackets(model: string): string {
-    const said = [model, this.effort].filter(Boolean);
+  private inBrackets(model: string, effort = this.effort): string {
+    const said = [model, effort].filter(Boolean);
     return said.length ? ` (${said.join(', ')})` : '';
   }
 
@@ -645,6 +704,12 @@ export class AgentRunner implements vscode.Disposable {
   private sessionArgs(model: string): string[] {
     const effort = this.effort;
     return [...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
+  }
+
+  /** The same for Codex, where it holds for that session only too: the user's own Codex settings are not changed. */
+  private codexArgs(model: string): string[] {
+    const effort = this.codexEffort;
+    return [...(model ? ['--model', model] : []), ...(effort ? ['--config', `model_reasoning_effort=${effort}`] : [])];
   }
 
   /**
@@ -663,7 +728,7 @@ export class AgentRunner implements vscode.Disposable {
 
   /** One terminal per agent and model: tasks for the same model share it, whichever way they were matched to it. */
   private sessionKey(id: AgentId, tier: Tier): string {
-    return `${id}:${id === 'claude' ? this.model(tier) : ''}`;
+    return `${id}:${id === 'claude' ? this.model(tier) : this.codexModel}`;
   }
 
   /**
@@ -692,6 +757,8 @@ export class AgentRunner implements vscode.Disposable {
    * their sessions. The agent asks for permissions in the terminal exactly as it normally does.
    */
   async run(id: AgentId, prompt: string, tier: Tier = 'best'): Promise<boolean> {
+    // How far a model's effort goes is for Codex to say: a task that comes before it has said waits for the answer.
+    if (id === 'codex' && !this.codexModels) await this.askCodexModels();
     const key = this.sessionKey(id, tier);
     const open = this.sessions.get(key);
     if (open) {
@@ -705,12 +772,12 @@ export class AgentRunner implements vscode.Disposable {
     const file = this.found.get(id);
     if (!file) return false;
 
-    const model = id === 'claude' ? this.model(tier) : '';
+    const model = id === 'claude' ? this.model(tier) : this.codexModel;
     const terminal = vscode.window.createTerminal({
-      name: `VibeCanvas: ${spec(id).label}` + (id === 'claude' ? this.inBrackets(model) : ''),
+      name: `VibeCanvas: ${spec(id).label}` + (id === 'claude' ? this.inBrackets(model) : this.inBrackets(model, this.codexEffort)),
       cwd: this.root,
       shellPath: file,
-      shellArgs: [...(id === 'claude' ? this.sessionArgs(model) : []), prompt],
+      shellArgs: [...(id === 'claude' ? this.sessionArgs(model) : this.codexArgs(model)), prompt],
       isTransient: true,
     });
     this.sessions.set(key, terminal);
