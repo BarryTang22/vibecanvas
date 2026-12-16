@@ -156,10 +156,10 @@
           ],
           "default": "background",
           "enumDescriptions": [
-            "Claude Code works in the background and the canvas shows its progress. It can edit files in the project, and try what it builds if that is allowed below.",
-            "Claude Code runs in a VS Code terminal and asks for each permission there."
+            "The agent works in the background and the canvas shows its progress and its answer. It can edit files in the project, and try what it builds if that is allowed below.",
+            "The agent works in a VS Code terminal. Claude Code asks for each permission there; Codex goes by your own Codex settings."
           ],
-          "description": "Where Claude Code runs when the canvas gives it a task. Codex always runs in a terminal.",
+          "description": "Where the agent works when the canvas gives it a task. On Windows, Codex always works in a terminal.",
           "order": 3
         },
         "vibecanvas.letAgentTry": {
@@ -170,10 +170,10 @@
           ],
           "default": "yes",
           "enumDescriptions": [
-            "Claude Code may run the project's own programs to try what it builds and to check that it works. They run inside Claude Code's sandbox: shut inside the project folder, with no internet. Not available on Windows.",
-            "Claude Code only reads and writes files in the background. What it builds stays untried until you continue in a terminal."
+            "The agent may run the project's own programs to try what it builds and to check that it works. They run inside the agent's own sandbox: shut inside the project folder, with no internet. Not available on Windows.",
+            "Nothing of the project is run in the background, so what is built stays untried until you continue in a terminal. Claude Code then only reads and writes files. Codex reads files by running small commands, so those go on, inside its sandbox; it is told not to run your project."
           ],
-          "description": "Whether Claude Code may try what it builds when it works in the background.",
+          "description": "Whether the agent may try what it builds when it works in the background.",
           "order": 4
         },
         "vibecanvas.model": {
@@ -246,8 +246,8 @@
         },
         "vibecanvas.codex.model": {
           "type": "string",
-          "default": "default",
-          "description": "Which Codex model does the tasks the canvas starts. The word default leaves it as Codex itself is set. The canvas offers the models Codex has, under the box a request is typed in; one that is not offered there can be named here in full, for example gpt-6.2-sol.",
+          "default": "auto",
+          "description": "Which Codex model does the tasks the canvas starts. The word auto gives each task a fitting model: plans, the first map and complex tasks go to the best model, simple tasks, map updates and real examples to the balanced one. The word default leaves it as Codex itself is set. The canvas offers the models Codex has, under the box a request is typed in; one that is not offered there can be named here in full, for example gpt-6.2-sol.",
           "order": 9
         },
         "vibecanvas.codex.effort": {
@@ -259,7 +259,8 @@
             "high",
             "xhigh",
             "max",
-            "ultra"
+            "ultra",
+            "persistent"
           ],
           "default": "auto",
           "enumDescriptions": [
@@ -269,36 +270,61 @@
             "High.",
             "Extra high.",
             "Max: thinks the longest.",
-            "Ultra: helpers share the work. Max and ultra use up your plan faster."
+            "Ultra: helpers share the work. Max and ultra use up your plan faster.",
+            "Persistent: goes on by itself until it finds nothing left to improve, for hours, up to a day, using far more of your plan. Only building goes on like this; everything else gets max."
           ],
-          "description": "How hard Codex thinks about each task the canvas starts. More effort takes longer and uses more of your plan. Not every model goes as far as max or ultra: one that does not gets the most it has. It holds for those tasks only and does not change your own Codex settings.",
+          "description": "How hard Codex thinks about each task the canvas starts. More effort takes longer and uses more of your plan. Not every model goes as far as max, ultra or persistent: one that does not gets the most it has. It holds for those tasks only and does not change your own Codex settings.",
           "order": 10
+        },
+        "vibecanvas.codex.bestModel": {
+          "type": "string",
+          "default": "astra",
+          "description": "While the Codex model is set to auto: the model for complex tasks, for the first map of a project and for drawing the inside of a block. One word such as astra is the newest model of that kind Codex has; a full name such as gpt-6.3-astra is that one model. Clear it to leave it as Codex itself is set.",
+          "order": 11
+        },
+        "vibecanvas.codex.planModel": {
+          "type": "string",
+          "default": "",
+          "description": "While the Codex model is set to auto: the model for planning, which turns a sketch or a wish into a plan you can see before anything is built. Leave empty to use the best model.",
+          "order": 12
+        },
+        "vibecanvas.codex.balancedModel": {
+          "type": "string",
+          "default": "sol",
+          "description": "While the Codex model is set to auto: the model for simple tasks, for keeping the map up to date and for a real example.",
+          "order": 13
+        },
+        "vibecanvas.codex.fastModel": {
+          "type": "string",
+          "default": "luna",
+          "description": "While the Codex model is set to auto: the model that judges how hard a task is before it is assigned.",
+          "order": 14
         },
         "vibecanvas.claudePath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "description": "Full path to the Claude Code program (claude). Leave empty to find it automatically.",
-          "order": 11
+          "order": 15
         },
         "vibecanvas.codexPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "description": "Full path to the Codex program (codex). Leave empty to find it automatically.",
-          "order": 12
+          "order": 16
         },
         "vibecanvas.showInFileList": {
           "type": "boolean",
           "default": true,
           "description": "When you click or open a block on the canvas, show the folder that holds its code in VS Code's file list.",
-          "order": 13
+          "order": 17
         },
         "vibecanvas.followOpenedFile": {
           "type": "boolean",
           "default": true,
           "description": "When you open a file, take the canvas to the block that file belongs to, and open the code beside the canvas instead of on top of it.",
-          "order": 14
+          "order": 18
         }
       }
     },
@@ -321,7 +347,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && node --test test/model.test.ts",
+    "test": "npm run typecheck && node --test test/model.test.ts test/agents.test.ts",
     "test:ui": "npm run build && node --test test/ui.test.mjs",
     "test:host": "npm run build && test/run-host.sh",
     "notices": "node scripts/notices.mjs",

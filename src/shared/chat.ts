@@ -1,6 +1,7 @@
 // The chats between the user and the agent, as the canvas keeps them: what was asked and what was
 // answered in each, and what a model has to be told of the part it took no part in.
 import { MODEL_NAME } from './model.ts';
+import type { AgentId } from './model.ts';
 
 /** One request to the agent and what came of it. */
 export interface Turn {
@@ -16,6 +17,8 @@ export interface Turn {
   words?: string;
   /** What they asked to be done with those words, when it is not simply "do this". */
   kind?: string;
+  /** The agent that did it. Not said for Claude Code: there was no other when chats were first kept. */
+  agent?: AgentId;
   /** The model that did it, or empty for the user's own default. */
   model: string;
   effort?: string;
@@ -33,17 +36,19 @@ export interface Turn {
   moved?: boolean;
 }
 
-/** Claude Code's own conversation for one model, and the last request it took part in or was told of. */
+/** The agent's own conversation for one model, and the last request it took part in or was told of. */
 export interface Held {
   id: string;
   seen: number;
 }
+/** What a conversation is kept under: the model that holds it and, for any agent but Claude Code, the agent too. */
+export const holder = (agent: AgentId, model: string): string => (agent === 'claude' ? model : `${agent}:${model}`);
 
 /** Everything that is kept of a project's chats from one session of VS Code to the next. */
 export interface Kept {
   /** The requests of every chat, in the order they were made. */
   turns: Turn[];
-  /** Claude Code's conversations of the chat under way, one for each model that took part in it. */
+  /** The agent's conversations of the chat under way, one for each model that took part in it. */
   held: Map<string, Held>;
   /** The same for the other chats, by the chat's number: one that is picked again carries on where it stopped. */
   shelved: Map<number, Map<string, Held>>;
@@ -85,7 +90,7 @@ const REPLY_MAX = 60_000;
 const WORDS_MAX = 8_000;
 const LINE_MAX = 300;
 const LINES_MAX = 40;
-/** What a conversation id may look like: it is handed to Claude Code as a command-line argument. */
+/** What a conversation id may look like: it is handed to the agent as a command-line argument. */
 export const CONVERSATION_ID = /^[A-Za-z0-9][\w.-]{0,99}$/;
 
 export const emptyKept = (): Kept => ({ turns: [], held: new Map(), shelved: new Map(), next: 1, chat: 1 });
@@ -115,6 +120,7 @@ function tidy(from: Record<string, unknown>, id: number, chat: number): Turn {
   if (kind) turn.kind = kind;
   const effort = text(from.effort, 20);
   if (effort) turn.effort = effort;
+  if (from.agent === 'codex') turn.agent = 'codex';
   if (typeof from.tookMs === 'number' && from.tookMs >= 0 && Number.isFinite(from.tookMs)) turn.tookMs = from.tookMs;
   if (from.apart === true) turn.apart = true;
   if (from.moved === true) turn.moved = true;
@@ -125,10 +131,10 @@ function tidy(from: Record<string, unknown>, id: number, chat: number): Turn {
 function readHeld(raw: unknown, next: number): Map<string, Held> {
   const held = new Map<string, Held>();
   if (!raw || typeof raw !== 'object') return held;
-  for (const [model, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!value || typeof value !== 'object' || (model && !MODEL_NAME.test(model))) continue;
+  for (const [by, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || (by && !MODEL_NAME.test(by))) continue;
     const { id, seen } = value as Record<string, unknown>;
-    if (typeof id === 'string' && CONVERSATION_ID.test(id)) held.set(model, { id, seen: Math.min(whole(seen), next - 1) });
+    if (typeof id === 'string' && CONVERSATION_ID.test(id)) held.set(by, { id, seen: Math.min(whole(seen), next - 1) });
   }
   return held;
 }
@@ -295,8 +301,8 @@ function ends(said: string, start: number, end: number): string {
 
 /**
  * The words that tell a model what it missed of the chat, to go in front of its task. Empty when
- * it missed nothing. Each model keeps a conversation of its own with Claude Code, so a request
- * handled by one is unknown to the other until it is told; and a conversation whose record is
+ * it missed nothing. Each model has a conversation of its own, and so has each agent, so a request
+ * handled by one is unknown to the others until they are told; and a conversation whose record is
  * gone knows nothing at all.
  */
 export function retell(turns: Turn[]): string {

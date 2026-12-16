@@ -523,12 +523,12 @@ export function Requests({ items, unlisted, withPlan, awaitingAgent, agentName, 
   const drafts = items.filter((i) => i.state !== 'sent' && !unlisted?.has(i.id));
   const sent = items.filter((i) => i.state === 'sent');
   const nothing = !drafts.length && !note.trim();
-  const send = (via: 'clipboard' | 'agent') => () => {
+  const copy = () => {
     if (note.trim()) {
       setItems(R.addNote(items, note.trim()));
       setNote('');
     }
-    post({ type: 'send', via });
+    post({ type: 'send', via: 'clipboard' });
   };
   const waiting = (sent.length > 0 || awaitingAgent) && (
     <>
@@ -559,7 +559,7 @@ export function Requests({ items, unlisted, withPlan, awaitingAgent, agentName, 
             ) : (
               <p className="hint">
                 Press send in the bar below the map, with or without more words.{' '}
-                <button className="link" type="button" onClick={send('clipboard')} title="Copies a prompt you can paste into another agent">
+                <button className="link" type="button" onClick={copy} title="Copies a prompt you can paste into another agent">
                   Copy as a prompt instead
                 </button>
               </p>
@@ -588,25 +588,14 @@ export function Requests({ items, unlisted, withPlan, awaitingAgent, agentName, 
         placeholder="Anything else to tell the agent, such as a new feature to build (optional)"
       />
       <div className="actions">
-        {agentName && (
-          <button
-            className="primary"
-            type="button"
-            disabled={nothing}
-            onClick={send('agent')}
-            title={`Writes the requests to .vibecanvas/feedback.md and gives them to ${agentName} in the VS Code terminal`}
-          >
-            Send to {agentName}
-          </button>
-        )}
         <button
-          className={agentName ? undefined : 'primary'}
+          className="primary"
           type="button"
           disabled={nothing}
-          onClick={send('clipboard')}
+          onClick={copy}
           title="Writes the requests to .vibecanvas/feedback.md and copies a prompt that points your agent at it"
         >
-          {agentName ? 'Copy prompt' : 'Copy prompt for agent'}
+          Copy prompt for agent
         </button>
       </div>
 

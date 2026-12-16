@@ -25,7 +25,7 @@ checks the map against the real code, and lets you ask for changes by pointing a
 
 Free and open source. It works through the Claude Code or Codex you already use.
 
-> **Status:** an early, actively developed version, built and tested on macOS with Claude Code.
+> **Status:** an early, actively developed version, built and tested on macOS.
 > What has not been tried yet is listed under [Limitations](#limitations).
 
 ## Features
@@ -103,8 +103,8 @@ conversation on.
 ## Requirements
 
 - **VS Code 1.85 or later.** Tested on macOS; Windows and Linux have not been tried yet.
-- **Claude Code** or **Codex**, installed and signed in on the same computer. Claude Code has the
-  fullest support: its tasks run in the background with their progress on the map.
+- **Claude Code** or **Codex** (0.169 or later), installed and signed in on the same computer. With
+  either one, tasks run in the background with their progress on the map, and chats carry on.
 - **git**, for **Undo**. The project itself does not have to be a git repository.
 
 ## Install
@@ -154,8 +154,8 @@ The [user guide](docs/guide.md) describes every button and what happens behind i
 3. **VibeCanvas draws and checks it.** The canvas lays the map out, looks up every place in the code
    the map points to, and notices files that changed, went missing or belong to no part.
 4. **You steer from the picture.** Your request goes to the agent along with the part you picked and
-   anything you drew. Claude Code works in the background with its progress on the map; Codex works
-   in a terminal.
+   anything you drew. The agent works in the background with its progress on the map, or in a
+   terminal if you prefer to watch it there.
 
 More about where the agent runs, which model does what, and every file VibeCanvas writes:
 [How it works with the agent](docs/guide.md#how-it-works-with-the-agent) and [Files](docs/guide.md#files).
@@ -166,10 +166,11 @@ More about where the agent runs, which model does what, and every file VibeCanva
   Only the agent you connect does, as it always does.
 - **Your own agent, your own plan.** Tasks run through your Claude Code or Codex and count against
   your own plan, just as if you had typed the request yourself. No task starts without a press.
-- **A sandbox for background work.** Tasks that only draw the map get file tools only. Tasks that
-  build, check or follow a real example may also run commands, inside Claude Code's sandbox: a
-  command can write only inside the project (and the system's temporary folder) and cannot reach the
-  internet. Set **May it try what it builds** to **No** to stop commands altogether.
+- **A sandbox for background work.** Whatever the agent runs in the background runs inside its own
+  sandbox: a command can write only inside the project (and the system's temporary folder) and
+  cannot reach the internet. Claude Code gets no commands at all for tasks that only draw the map, or
+  when you set **May it try what it builds** to **No**. Codex reads files with commands, so it is
+  told instead not to run your project.
 - **A restore point before every change,** so **Undo** can take the agent's last task back.
 - **Your chats stay on your computer,** in VS Code's own storage, outside the project folder, so they
   never travel with a commit or a shared copy.
@@ -185,16 +186,17 @@ The model and the effort are also picked under the box a request is typed in; th
 | Setting | Default | What it does |
 |---|---|---|
 | `vibecanvas.agent` | `auto` | Which agent gets the tasks: `auto`, `claude` or `codex`. |
-| `vibecanvas.model` | `auto` | Which Claude Code model does them: `auto` picks one per task; or `fable`, `opus`, `sonnet`, `haiku`, or `default` for your own Claude Code setting. |
+| `vibecanvas.runAgentIn` | `background` | Where the agent works: `background`, with its progress on the map, or `terminal`. |
+| `vibecanvas.letAgentTry` | `yes` | Whether the agent may run what it builds, inside its sandbox, when it works in the background. |
+| `vibecanvas.model` | `auto` | Which Claude Code model does the tasks: `auto` picks one per task; or `fable`, `opus`, `sonnet`, `haiku`, or `default` for your own Claude Code setting. |
 | `vibecanvas.effort` | `auto` | How hard Claude Code thinks: `low`, `medium`, `high`, `xhigh` or `max`. `auto` leaves your own setting. |
-| `vibecanvas.runAgentIn` | `background` | Where Claude Code works: `background`, with its progress on the map, or `terminal`. Codex always uses a terminal. |
-| `vibecanvas.letAgentTry` | `yes` | Whether Claude Code may run what it builds, inside its sandbox, when it works in the background. |
 | `vibecanvas.claude.bestModel` | `opus` | On `auto`: the model for complex tasks, first maps and the inside of a block. |
 | `vibecanvas.claude.planModel` | *(empty)* | On `auto`: the model for plans. Empty means the model for complex tasks. |
 | `vibecanvas.claude.balancedModel` | `sonnet` | On `auto`: the model for simple tasks, map updates and real examples. |
 | `vibecanvas.claude.fastModel` | `haiku` | On `auto`: the model that judges how hard a task is. |
-| `vibecanvas.codex.model` | `default` | Which Codex model does the tasks: `default` for your own Codex setting, or a model's name, such as `gpt-6.2-sol`. |
-| `vibecanvas.codex.effort` | `auto` | How hard Codex thinks: `low`, `medium`, `high`, `xhigh`, `max` or `ultra`, as far as the model goes. `auto` leaves your own setting. |
+| `vibecanvas.codex.model` | `auto` | Which Codex model does the tasks: `auto` picks one per task; or a model's name, such as `gpt-6.2-sol`, or `default` for your own Codex setting. |
+| `vibecanvas.codex.effort` | `auto` | How hard Codex thinks: `low`, `medium`, `high`, `xhigh`, `max`, `ultra` or `persistent`, as far as the model goes. `auto` leaves your own setting. |
+| `vibecanvas.codex.bestModel`, `codex.planModel`, `codex.balancedModel`, `codex.fastModel` | `astra`, *(empty)*, `sol`, `luna` | The same four for Codex. A name such as `astra` is the newest model of that kind. |
 | `vibecanvas.claudePath`, `vibecanvas.codexPath` | *(empty)* | Where the agent's program is, when it is not found by itself. |
 | `vibecanvas.showInFileList` | `true` | Open the folder of the part you pick in VS Code's file list. |
 | `vibecanvas.followOpenedFile` | `true` | Take the map to the part a file you open belongs to, and open the code beside the map. |
@@ -240,11 +242,11 @@ It is on the VS Code Marketplace only, and has not been tried in other editors y
 
 ## Limitations
 
-- Built and tested on macOS with Claude Code 2.1. Not yet run on Windows or Linux, nor on a folder
-  opened over a remote connection (SSH, a container, WSL).
-- With Codex, starting a task on the model and effort you pick has been tried with the real program
-  (version 0.177, against a stand-in for its service). How well Codex keeps the map has not been
-  tried yet.
+- Built and tested on macOS with Claude Code 2.1 and Codex 0.177 and 0.178. Not yet run on Windows
+  or Linux, nor on a folder opened over a remote connection (SSH, a container, WSL). On Windows,
+  Codex works in a terminal only.
+- Codex has been tried with the real program against a stand-in for its service. How well its models
+  keep the map has not been tried yet.
 - Made for projects built with a coding agent, up to a few hundred files. Larger codebases can be
   mapped a layer at a time, but it is not tuned for them.
 - The map is written by the agent, so it can be wrong. See the FAQ above.

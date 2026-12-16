@@ -33,8 +33,12 @@ const state = {
   graph: map.graph,
   problems: map.problems, error: null, items: [], layout: {}, drift: {}, awaitingAgent: false,
   unmapped: seen ? seen.unclaimed.slice(0, 200) : [], unmappedCount: seen ? seen.unclaimed.length : 0, places: seen ? seen.places : {}, drawing: null,
-  agents: [{ id: 'claude', label: 'Claude Code' }], agent: 'claude', agentRunning: false, modelChoice: 'auto', activity: null,
-  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku', codexModel: 'default', codexEffort: 'auto' },
+  agents: [{ id: 'claude', label: 'Claude Code' }], agent: 'claude', agentRunning: false, background: true, activity: null,
+  settings: {
+    agent: 'auto', runAgentIn: 'background', letAgentTry: 'yes',
+    model: 'auto', effort: 'auto', bestModel: 'opus', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku',
+    codexModel: 'auto', codexEffort: 'auto', codexBestModel: 'astra', codexPlanModel: '', codexBalancedModel: 'sol', codexFastModel: 'luna',
+  },
   sourceCount: seen ? seen.sources.length : 10, lastChange: null, proposal: null,
   checks: null,
   // In a project, the map is held against the code as the canvas holds it.
@@ -45,9 +49,9 @@ const LIGHT = `:root{--vscode-editor-background:#ffffff;--vscode-editor-foregrou
 if (existsSync(checksFile)) state.checks = normalizeChecks(JSON.parse(readFileSync(checksFile, 'utf8')), state.graph);
 if (inProject) state.trace = traceOf(path.dirname(path.dirname(path.resolve(graphFile))), state.graph)?.trace ?? null;
 if (process.env.PREVIEW_REPLY) {
-  state.activity = { title: process.env.PREVIEW_TASK || 'Show a real example', model: 'opus', running: false, steps: [], reply: readFileSync(process.env.PREVIEW_REPLY, 'utf8').trim(), error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 201000 };
+  state.activity = { agent: 'claude', title: process.env.PREVIEW_TASK || 'Show a real example', model: 'opus', running: false, steps: [], reply: readFileSync(process.env.PREVIEW_REPLY, 'utf8').trim(), error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 201000 };
 }
-// PREVIEW_STATE lays a few fields over the state, as JSON: {"agentRunning":true,"settings":{"runAgentIn":"terminal"}}.
+// PREVIEW_STATE lays a few fields over the state, as JSON: {"agentRunning":true,"background":false,"settings":{"runAgentIn":"terminal"}}.
 if (process.env.PREVIEW_STATE) {
   const { settings, ...over } = JSON.parse(process.env.PREVIEW_STATE);
   Object.assign(state, over, { settings: { ...state.settings, ...settings } });

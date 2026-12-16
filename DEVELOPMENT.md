@@ -6,7 +6,7 @@ Needs Node.js 24 or later.
 npm install
 npm run build       # bundle the extension and the canvas into dist/
 npm run watch       # rebuild on change; press F5 in VS Code to try it
-npm test            # type-check and unit-test the graph logic
+npm test            # type-check, and unit-test the logic of the map, the chats and the agents
 npm run test:ui     # drive the canvas in headless Chrome (needs Google Chrome)
 npm run test:host   # run inside a separate VS Code window with a throwaway profile
 npm run package     # build, write the third-party notices, run the release check, make the .vsix
@@ -27,19 +27,23 @@ to the program's path when it is somewhere else.
   across a level of the map. `prose.ts`: reading the Markdown of an agent's answer into a small
   tree, and deciding where a link in it may lead. It never makes HTML: `src/webview/Reply.tsx`
   draws the tree with React, so a tag in an answer comes out as text. `chat.ts`: the chats with
-  the agent as they are kept (each request and its answer, and for each chat Claude Code's own
+  the agent as they are kept (each request and its answer, and for each chat the agent's own
   conversation for each model), starting a new one, going back to an earlier one, reading them
   back from their file, and the few lines a model is told of the requests it took no part in.
 - `src/extension/` watches the files, checks them against the code, runs the agents and talks to VS
-  Code. `agents.ts` asks Codex which models it has (`codex debug models`; `readCodexModels` in
-  `model.ts` reads the answer) and starts it with the model and the effort that were picked. It also
-  keeps the chats: in `chat.json` in VS Code's storage for the workspace (`context.storageUri`),
-  never in the project folder. They reach the canvas as a message of their own, apart from the
-  state, because the state is what a shared copy is made from. `runs.ts` runs the commands of the
-  run buttons, the `run` list of `graph.json`, as VS Code tasks of the kind `vibecanvas` that
-  `package.json` declares, one terminal for each button, and follows how each run ends. The user's
-  own changes to a command are kept in `workspaceState`, with the command they were a change to, and
-  dropped when the map's command changes.
+  Code. `agents.ts` runs a task in the background or in a terminal, whichever agent does it, and
+  works out its model and effort. What is particular to an agent is in a file of its own,
+  `claude.ts` or `codex.ts`: the command line for each kind of task, what the lines it prints mean,
+  and its errors in words that help. Both follow `program.ts`. Codex reads and searches with
+  commands, where Claude Code has tools for it, so `shell.ts` says in words what such a command
+  does. `agents.ts` also asks Codex which models it has (`codex debug models`; `readCodexModels` in
+  `model.ts` reads the answer) and keeps the chats: in `chat.json` in VS Code's storage for the
+  workspace (`context.storageUri`), never in the project folder. They reach the canvas as a message
+  of their own, apart from the state, because the state is what a shared copy is made from.
+  `runs.ts` runs the commands of the run buttons, the `run` list of `graph.json`, as VS Code tasks
+  of the kind `vibecanvas` that `package.json` declares, one terminal for each button, and follows
+  how each run ends. The user's own changes to a command are kept in `workspaceState`, with the
+  command they were a change to, and dropped when the map's command changes.
 - `src/webview/` is the canvas, built with React and React Flow. `Pick.tsx` holds the three
   lists under the box a request is typed in: the chat, the model and the effort. `Run.tsx` holds
   the run buttons along the top of the map, the list behind More for the ones that are not marked
@@ -101,9 +105,12 @@ node test/trial/checkplan.mjs <project>    # does a plan keep to the sketch it w
 node test/trial/feedback.mjs <project> '<items json>'   # writes the requests file as the canvas would
 ```
 
-Codex can be tried for free, as far as starting it goes. `node test/trial/codex.mjs` (after
-`npm run build`) opens a separate VS Code window, picks a few models and efforts on the canvas and
-starts a task with each in the real Codex. In place of OpenAI's service Codex talks to a stand-in on
-your computer, and it keeps its settings in a throwaway folder, so your plan, your sign-in and your
-own settings are not touched. It prints what each pick came to. Run it when a new Codex is out: the
-names of its options and the shape of its model list are Codex's to change.
+Codex can be tried for free, in everything but what its models make of a task. `node
+test/trial/codex.mjs` (after `npm run build`) opens a separate VS Code window and gives the real
+Codex tasks from the canvas: in the background, carried on, stopped, with its conversation gone or
+still open elsewhere, and in a terminal. In place of OpenAI's service Codex talks to a stand-in on
+your computer that tells it what to read, write and run, and it keeps its settings in a throwaway
+folder, so your plan, your sign-in and your own settings are not touched. Those throwaway settings
+allow Codex everything, and the trial looks whether a task in the background got out of the project
+folder all the same. It prints what each task came to. Run it when a new Codex is out: the names of
+its options, the lines it prints and the shape of its model list are Codex's to change.

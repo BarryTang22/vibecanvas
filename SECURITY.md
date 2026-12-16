@@ -18,11 +18,21 @@ and a fix is published there once it is out.
 
 - **It starts your coding agent.** Claude Code or Codex is given a task only when you press a button
   that says so, with your own sign-in and plan. When Codex is your agent, the canvas also asks the
-  program which models it has (`codex debug models`), which uses nothing of your plan. Claude Code's
-  background tasks that only draw the map get file tools only. Tasks that build, check or follow a
-  real example may run commands inside Claude Code's own sandbox, which allows writing only inside
-  the project folder (and the system's temporary folder) and no internet. The **May it try what it
-  builds** setting turns commands off.
+  program for its version, which models it has (`codex debug models`) and which tools you gave it
+  (`codex mcp list`), which uses nothing of your plan. Hooks you have set up and trusted in your
+  agent run in these tasks too.
+- **Work in the background is shut in.** Nobody is asked there, so nothing may leave the agent's own
+  sandbox: a command can write only inside the project folder (and the system's temporary folder) and
+  has no internet. Claude Code gets file tools only for tasks that just draw the map, and when **May
+  it try what it builds** is set to No. Codex always has commands, because it reads files with them.
+  It is started with its sandbox switched on whatever your own Codex settings say, without the
+  exceptions you saved, and without your own tool servers, apps and plugins, which work outside that
+  sandbox. If the canvas cannot find out which tool servers those are, the task is not started;
+  neither is it with a Codex older than 0.169, which would mark the project as trusted in your own
+  settings. On Windows, Codex works in a terminal only, under your own Codex settings.
+- **In a terminal the agent asks.** **Continue in terminal** takes a conversation out of the
+  background. Claude Code then goes by your own settings; Codex works freely inside the project
+  folder and asks before anything else, except commands you once allowed for good.
 - **It runs your project's commands.** A run button runs the command written in the project's map,
   in a VS Code terminal, only when you press it. The agent is told never to list a command that
   deletes data, publishes, deploys, pushes or spends money, but the commands come from the project:

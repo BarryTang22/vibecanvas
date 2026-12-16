@@ -17,6 +17,12 @@ import path from 'node:path';
 import { EXAMPLE_GUIDE, HOOK_FILE, exampleGuide, guide, hookScript, prompts, upsertPointer, withHook } from '../src/extension/agentGuide.ts';
 
 const { graph, problems } = M.normalizeGraph(example);
+/** The defaults of someone who has changed nothing. */
+const asShipped: M.AgentSettings = {
+  agent: 'auto', runAgentIn: 'background', letAgentTry: 'yes',
+  model: 'auto', effort: 'auto', bestModel: 'opus', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku',
+  codexModel: 'auto', codexEffort: 'auto', codexBestModel: 'astra', codexPlanModel: '', codexBalancedModel: 'sol', codexFastModel: 'luna',
+};
 
 test('example is clean', () => {
   assert.deepEqual(problems, []);
@@ -1431,10 +1437,11 @@ test('holding the map against the code is offered for a map that never was, and 
 test('a copy for sharing says where each part is in the code, but carries none of the code', () => {
   const g = M.normalizeGraph(proven()).graph;
   const report = P.checkProof(g, readCode);
-  const state = { graph: g, proof: report, items: [], problems: [], drift: {}, unmapped: [], codexModels: M.readCodexModels(codexCatalogue) } as unknown as M.CanvasState;
+  const state = { graph: g, proof: report, items: [], problems: [], drift: {}, unmapped: [], settings: { ...asShipped, codexModel: 'gpt-7-nova' }, codexModels: M.readCodexModels(codexCatalogue) } as unknown as M.CanvasState;
   const copy = sharedState(state, '13 December 2026');
   const text = JSON.stringify(copy);
   assert.equal(copy.codexModels, null, 'what can be picked from is for whoever works on the project');
+  assert.ok(Object.values(copy.settings).every((value) => value === '') && !text.includes('gpt-7-nova'), 'and so is what they picked');
   assert.ok(!text.includes('def on_motion') && !text.includes('crop_to_animal(on_motion'), 'no quoted code in the copy');
   assert.deepEqual(copy.graph.nodes.find((n) => n.id === 'camera')!.proof, [{ file: 'src/camera.py', line: 4, quote: '', note: 'Here a photo is taken when something moves.' }]);
   assert.deepEqual(copy.graph.edges[0].proof![0].quote, '');
@@ -1663,7 +1670,7 @@ test('an example says how far it can be trusted, and a copy for sharing does not
   assert.deepEqual(T.traceRan(some), { ran: 3, of: 5 });
 
   // It holds the project's own data, so the page saved with Share leaves it out.
-  const state = { graph, trace: all, items: [], problems: [], drift: {}, unmapped: [] } as unknown as M.CanvasState;
+  const state = { graph, trace: all, items: [], problems: [], drift: {}, unmapped: [], settings: asShipped } as unknown as M.CanvasState;
   assert.equal(sharedState(state, '13 December 2026').trace, null);
   assert.ok(!JSON.stringify(sharedState(state, '13 December 2026')).includes('tabby'));
 });
@@ -1740,7 +1747,7 @@ test('the model and the effort are picked from short lists, and what is set is s
   assert.equal(M.modelLabel('claude-opus-5-5'), 'claude-opus-5-5', 'a full name is shown as it was typed');
 
   // Which model does what while tasks are matched to models, in one sentence.
-  const plan = (bestModel: string, planModel: string, balancedModel: string) => M.modelPlan({ bestModel, planModel, balancedModel });
+  const plan = (bestModel: string, planModel: string, balancedModel: string) => M.modelPlan('claude', { ...asShipped, bestModel, planModel, balancedModel });
   assert.equal(plan('opus', '', 'sonnet'), 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.');
   assert.equal(plan('opus', 'opus', 'sonnet'), 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.');
   assert.equal(plan('opus', 'fable', 'sonnet'), 'Fable plans; Opus draws the map and builds what is hard; Sonnet does the rest.');
@@ -1768,8 +1775,11 @@ test('the models of Codex are the ones it says it offers, the newest of each kin
     'in the order of its own picker, without the one that is not for picking'
   );
   assert.deepEqual(models.find((m) => m.id === 'gpt-6-luna')!.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
-  // Codex lists "persistent" among the levels: it goes on for hours by itself, which is not what someone who picks an effort asks for.
-  assert.deepEqual(models.find((m) => m.id === 'gpt-6.3-astra')!.efforts, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual(models.find((m) => m.id === 'gpt-6.3-astra')!.efforts, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+  assert.deepEqual(models.map((m) => m.family), ['sol', 'astra', 'astra', 'terra', 'sol', 'luna', '']);
+  // A level the canvas has no words for is left out, and the others stand in the canvas's own order.
+  const levels = (...efforts: string[]) => M.readCodexModels({ models: [{ slug: 'm', visibility: 'list', supported_reasoning_levels: efforts.map((effort) => ({ effort })) }] })[0].efforts;
+  assert.deepEqual(levels('ultra', 'minimal', 'high', 'low', 'auto', ''), ['low', 'high', 'ultra']);
 
   // Versions are compared as numbers, and only when a name says which version it is.
   const named = (...slugs: string[]) => M.readCodexModels({ models: slugs.map((slug) => ({ slug, visibility: 'list' })) });
@@ -1782,7 +1792,7 @@ test('the models of Codex are the ones it says it offers, the newest of each kin
 
   // A name becomes a command-line argument, so anything that is not a plain name is left out; so is one that comes twice.
   assert.deepEqual(named('--yolo', '-c', 'a b', '$(id)', '', 'gpt-6-sol', 'gpt-6-sol').map((m) => m.id), ['gpt-6-sol']);
-  assert.deepEqual(named('gpt-6-sol'), [{ id: 'gpt-6-sol', label: 'gpt-6-sol', hint: '', efforts: [], older: false }], 'a model Codex says nothing else about');
+  assert.deepEqual(named('gpt-6-sol'), [{ id: 'gpt-6-sol', label: 'gpt-6-sol', family: 'sol', hint: '', efforts: [], older: false }], 'a model Codex says nothing else about');
   const hint = (description: string) => M.readCodexModels({ models: [{ slug: 'm', visibility: 'list', description }] })[0].hint;
   assert.equal(hint('The strongest. It takes its time.'), 'strongest', 'the first sentence is enough');
   assert.equal(hint('GPT for long answers!'), 'GPT for long answers', 'a name keeps its capitals');
@@ -1795,8 +1805,9 @@ test('the models of Codex are the ones it says it offers, the newest of each kin
 
 test('how far the effort goes depends on the Codex model that is picked', () => {
   const models = M.readCodexModels(codexCatalogue);
-  assert.deepEqual([...M.CODEX_EFFORTS], ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual([...M.CODEX_EFFORTS], ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.ok(M.CODEX_EFFORTS.every((e) => M.EFFORT_LABEL[e]));
+  assert.deepEqual(M.codexEfforts(models, 'gpt-6.3-astra'), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.deepEqual(M.codexEfforts(models, 'gpt-6.2-sol'), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
   assert.deepEqual(M.codexEfforts(models, 'gpt-6-luna'), ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(M.codexEfforts(models, 'gpt-5.5'), ['low', 'medium', 'high', 'xhigh']);
@@ -1805,12 +1816,17 @@ test('how far the effort goes depends on the Codex model that is picked', () => 
   // With no list to go by there are the three everyday levels.
   for (const none of [null, undefined, []]) assert.deepEqual(M.codexEfforts(none, 'gpt-6.2-sol'), ['low', 'medium', 'high']);
   // A model that says nothing of effort has none to pick, and does not take it away from the others.
-  const silent = [...models, { id: 'plain', label: 'Plain', hint: '', efforts: [], older: false }];
+  const silent = [...models, { id: 'plain', label: 'Plain', family: '', hint: '', efforts: [], older: false }];
   assert.deepEqual(M.codexEfforts(silent, 'plain'), []);
   assert.deepEqual(M.codexEfforts(silent, 'default'), ['low', 'medium', 'high', 'xhigh']);
+  // Where several models share the work, what any of them has can be picked.
+  assert.deepEqual(M.codexEfforts(models, ['gpt-6-luna', 'gpt-5.5']), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(M.codexEfforts(models, []), ['low', 'medium', 'high', 'xhigh'], 'none of them known');
 
   // What was picked holds as far as the model goes; it is never more than was picked.
   const used = (model: string, effort: M.CodexEffort, list: M.CodexModel[] | null = models) => M.effortFor(list, model, effort);
+  assert.equal(used('gpt-6.3-astra', 'persistent'), 'persistent');
+  assert.equal(used('gpt-6.2-sol', 'persistent'), 'ultra');
   assert.equal(used('gpt-6.2-sol', 'ultra'), 'ultra');
   assert.equal(used('gpt-6-luna', 'ultra'), 'max');
   assert.equal(used('gpt-5.5', 'ultra'), 'xhigh');
@@ -1818,8 +1834,41 @@ test('how far the effort goes depends on the Codex model that is picked', () => 
   assert.equal(used('gpt-6.2-sol', 'max', null), 'high');
   assert.equal(used('gpt-6-luna', 'medium'), 'medium');
   assert.equal(used('plain', 'high', silent), 'auto');
-  assert.equal(used('deep', 'low', [{ id: 'deep', label: 'Deep', hint: '', efforts: ['high'], older: false }]), 'auto', 'never more than was picked');
+  assert.equal(used('deep', 'low', [{ id: 'deep', label: 'Deep', family: '', hint: '', efforts: ['high'], older: false }]), 'auto', 'never more than was picked');
   for (const model of ['default', 'gpt-6.2-sol', 'gpt-5.5', 'gpt-7-nova']) assert.equal(used(model, 'auto'), 'auto', model);
+});
+
+test('a Codex model can be named by its kind, and tasks are matched to the newest of each kind', () => {
+  const models = M.readCodexModels(codexCatalogue);
+  const named = (name: string, list: M.CodexModel[] | null = models) => M.codexModelNamed(list, name);
+  assert.equal(named('astra'), 'gpt-6.3-astra', 'the newest of the two');
+  assert.equal(named('Sol'), 'gpt-6.2-sol');
+  assert.equal(named('luna'), 'gpt-6-luna');
+  // A full name is that one model, whether or not Codex lists it.
+  for (const name of ['gpt-6.2-astra', 'gpt-7-nova', 'o3']) assert.equal(named(name), name);
+  // None of that kind, or no list to go by: the model is left as Codex itself is set.
+  for (const [name, list] of [['nova', models], ['gpt', models], ['astra', null], ['astra', []], ['', models]] as const) assert.equal(named(name, list as M.CodexModel[] | null), '', name);
+  const later = M.readCodexModels({ models: ['gpt-9.9-sol', 'gpt-10-sol', 'gpt-10.0-sol-mini'].map((slug) => ({ slug, visibility: 'list' })) });
+  assert.equal(named('sol', later), 'gpt-10-sol', 'versions are numbers, and a smaller sibling is another kind');
+
+  const plan = (more: Partial<M.AgentSettings> = {}, list: M.CodexModel[] | null = models) => M.modelPlan('codex', { ...asShipped, ...more }, list);
+  assert.equal(plan(), 'GPT-6.3-Astra plans, draws the map and builds what is hard; GPT-6.2-Sol does the rest.');
+  assert.equal(plan({ codexPlanModel: 'gpt-6.2-astra' }), 'GPT-6.2-Astra plans; GPT-6.3-Astra draws the map and builds what is hard; GPT-6.2-Sol does the rest.');
+  assert.equal(plan({ codexPlanModel: 'gpt-6.3-astra' }), plan(), 'the same model said in two ways');
+  assert.equal(plan({ codexBestModel: 'gpt-7-nova' }), 'gpt-7-nova plans, draws the map and builds what is hard; GPT-6.2-Sol does the rest.');
+  assert.equal(plan({}, []), 'Your Codex default does every task.', 'a Codex that does not say which models it has');
+  assert.equal(M.modelPlan('claude', asShipped), 'Opus plans, draws the map and builds what is hard; Sonnet does the rest.');
+
+  // The models that do the work: the one that is picked, or those that tasks are matched to. Judging is not doing.
+  assert.deepEqual(M.codexAtWork(models, asShipped), ['gpt-6.3-astra', 'gpt-6.2-sol']);
+  assert.deepEqual(M.codexAtWork(models, { ...asShipped, codexPlanModel: 'terra' }), ['gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-6.2-sol']);
+  assert.deepEqual(M.codexAtWork(models, { ...asShipped, codexModel: 'gpt-6-luna' }), ['gpt-6-luna']);
+  assert.deepEqual(M.codexAtWork(null, asShipped), []);
+  assert.deepEqual(M.codexEfforts(models, M.codexAtWork(models, asShipped)).at(-1), 'persistent', 'one of them goes that far');
+
+  // Each agent has the same six choices, and each is a setting of its own.
+  assert.deepEqual(Object.keys(M.AGENT_SETTINGS.codex), Object.keys(M.AGENT_SETTINGS.claude));
+  assert.equal(new Set([...Object.values(M.AGENT_SETTINGS.claude), ...Object.values(M.AGENT_SETTINGS.codex)]).size, 12);
 });
 
 test('what can be picked on the canvas can be picked in the settings of VS Code too', () => {
@@ -1830,7 +1879,8 @@ test('what can be picked on the canvas can be picked in the settings of VS Code 
   assert.deepEqual(setting('codex.effort').enum, [...M.CODEX_EFFORTS]);
   // The models of Codex are whatever it has at the time, so they are not listed there.
   assert.equal(setting('codex.model').enum, undefined);
-  assert.equal(setting('codex.model').default, 'default');
+  assert.equal(setting('codex.model').default, 'auto', 'tasks are matched to models for Codex as they are for Claude Code');
+  assert.deepEqual(['best', 'plan', 'balanced', 'fast'].map((tier) => setting(`codex.${tier}Model`).default), ['astra', '', 'sol', 'luna']);
   for (const [name, s] of Object.entries<{ enum?: string[]; enumDescriptions?: string[]; default: unknown }>(properties)) {
     if (!s.enum) continue;
     assert.equal(s.enumDescriptions?.length, s.enum.length, name + ' says what each choice means');
@@ -2342,7 +2392,7 @@ test('the ways to run it: tidied as the map is read, a few marked main, offered 
   );
 
   // A copy to look at has nothing to run them in.
-  const state = { type: 'state', graph, runs: [button({})] } as unknown as M.CanvasState;
+  const state = { type: 'state', graph, settings: asShipped, runs: [button({})] } as unknown as M.CanvasState;
   const copy = sharedState(state, '14 December 2026');
   assert.deepEqual([copy.runs, 'run' in copy.graph], [[], false]);
   assert.ok(!JSON.stringify(copy).includes('npm run'));

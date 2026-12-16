@@ -34,9 +34,13 @@ const base = {
   agents: [{ id: 'claude', label: 'Claude Code' }],
   agent: 'claude',
   agentRunning: false,
-  modelChoice: 'auto',
+  background: true,
   activity: null,
-  settings: { agent: 'auto', model: 'auto', effort: 'auto', runAgentIn: 'background', letAgentTry: 'yes', bestModel: 'opus', balancedModel: 'sonnet', fastModel: 'haiku', planModel: '', codexModel: 'default', codexEffort: 'auto' },
+  settings: {
+    agent: 'auto', runAgentIn: 'background', letAgentTry: 'yes',
+    model: 'auto', effort: 'auto', bestModel: 'opus', planModel: '', balancedModel: 'sonnet', fastModel: 'haiku',
+    codexModel: 'auto', codexEffort: 'auto', codexBestModel: 'astra', codexPlanModel: '', codexBalancedModel: 'sol', codexFastModel: 'luna',
+  },
   sourceCount: 12,
   lastChange: null,
   proposal: null,
@@ -48,7 +52,6 @@ const withCodex = (settings = {}) => ({
   ...base,
   agents: [...base.agents, { id: 'codex', label: 'Codex' }],
   agent: 'codex',
-  modelChoice: null,
   codexModels: readCodexModels(codexCatalogue),
   settings: { ...base.settings, agent: 'codex', ...settings },
 });
@@ -120,7 +123,10 @@ async function open(state) {
         if (msg.type === 'ready') window.__push({});
         if (msg.type === 'setItems') window.__push({ items: msg.items });
         // A setting that is picked is saved by the extension and comes back with the next state.
-        if (msg.type === 'setSetting') window.__push({ settings: { ...state.settings, [msg.key]: msg.value } });
+        if (msg.type === 'setSetting') {
+          const settings = { ...state.settings, [msg.key]: msg.value };
+          window.__push({ settings, background: settings.runAgentIn === 'background' });
+        }
       },
     });
   }, state);
@@ -360,7 +366,7 @@ test('the model and the effort that are set show under the request, in their lis
   await page.evaluate(() => window.__push({ agentRunning: true }));
   await efforts.getByText('A terminal that is already open keeps the effort it started with.').waitFor();
   // A task that runs says which model it is on and, when one was set, at what effort.
-  await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Update the map', model: 'opus', effort: 'xhigh', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: { agent: 'claude', title: 'Update the map', model: 'opus', effort: 'xhigh', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
   await page.locator('#activity').getByText('Claude Code (opus, extra high effort) is working').waitFor();
   assert.equal(await efforts.getByText('A terminal that is already open').count(), 0, 'a task in the background is not a terminal');
   await page.keyboard.press('Escape');
@@ -494,19 +500,21 @@ test('with Codex at work its own models are offered, and the effort goes as far 
   const efforts = listOf('effort');
   const last = async () => (await sent('setSetting')).at(-1);
 
-  // Until something is picked, both are left as Codex itself is set.
-  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: As Codex is set');
+  // As with Claude Code, each task gets a fitting model until one is picked for all of them.
+  assert.equal(await pick('model').getAttribute('aria-label'), 'Model: Automatic');
   assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Default');
   await pick('model').click();
+  const AUTO = 'Automatic a fitting model for each task';
+  const OWN = 'As Codex is set';
   const newest = [
     'GPT-6.2-Sol fast, go-to model for coding and everyday work',
     'GPT-6.3-Astra most capable and intuitive model',
     'GPT-6.1 Terra efficient model that excels at visual understanding and computer use',
     'GPT-6-Luna fast and affordable model for easier tasks',
   ];
-  assert.deepEqual(await choices(models), ['As Codex is set', ...newest]);
-  assert.deepEqual(await ticked(models), ['As Codex is set']);
-  assert.equal(await models.locator('.note').count(), 0);
+  assert.deepEqual(await choices(models), [AUTO, ...newest, OWN]);
+  assert.deepEqual(await ticked(models), [AUTO]);
+  assert.equal(await models.locator('.note').innerText(), 'GPT-6.3-Astra plans, draws the map and builds what is hard; GPT-6.2-Sol does the rest.');
   await page.waitForTimeout(200);
   await shot('9h-codex-models');
 
@@ -515,7 +523,7 @@ test('with Codex at work its own models are offered, and the effort goes as far 
   assert.equal(await fold.getAttribute('aria-expanded'), 'false');
   await fold.click();
   assert.equal(await fold.getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(await choices(models), ['As Codex is set', ...newest, 'GPT-6.2-Astra', 'GPT-6-Sol', 'GPT-5.5']);
+  assert.deepEqual(await choices(models), [AUTO, ...newest, OWN, 'GPT-6.2-Astra', 'GPT-6-Sol', 'GPT-5.5']);
   assert.equal(await models.getByRole('menuitemradio', { name: 'GPT-5.5' }).getAttribute('title'), 'legacy coding model');
   await page.waitForTimeout(200);
   await shot('9i-codex-older-models');
@@ -537,10 +545,11 @@ test('with Codex at work its own models are offered, and the effort goes as far 
   assert.deepEqual(await last(), { type: 'setSetting', key: 'codexModel', value: 'gpt-6.2-sol' });
   await page.locator('#ask .pick.model > button[aria-label="Model: GPT-6.2-Sol"]').waitFor();
 
-  // This one goes all the way to Ultra.
+  // This one goes as far as Ultra.
+  const LEVELS = ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra helpers share the work', 'Persistent keeps at it for hours'];
   await pick('effort').click();
-  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra helpers share the work']);
-  assert.deepEqual(await ticked(efforts), ['Default as Codex is set']);
+  assert.deepEqual(await choices(efforts), LEVELS.slice(0, 7));
+  assert.deepEqual(await ticked(efforts), [LEVELS[0]]);
   assert.match(await efforts.locator('.note').innerText(), /slower, and it uses more of your plan/);
   await page.waitForTimeout(200);
   await shot('9j-codex-effort');
@@ -553,16 +562,32 @@ test('with Codex at work its own models are offered, and the effort goes as far 
   await models.getByRole('menuitemradio', { name: 'GPT-6-Luna' }).click();
   await page.locator('#ask .pick.effort > button[aria-label="Effort: Max"]').waitFor();
   await pick('effort').click();
-  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+  assert.deepEqual(await choices(efforts), LEVELS.slice(0, 6));
   assert.deepEqual(await ticked(efforts), ['Max']);
   await page.keyboard.press('Escape');
+
+  // And the strongest goes on to Persistent, which says what it means before it is picked.
+  await pick('model').click();
+  await models.getByRole('menuitemradio', { name: 'GPT-6.3-Astra' }).click();
+  await pick('effort').click();
+  assert.deepEqual(await choices(efforts), LEVELS);
+  assert.match(await efforts.getByRole('menuitemradio', { name: 'Persistent' }).getAttribute('title'), /for hours, up to a day, using far more of your plan\. Only building goes on like this; everything else gets Max\./);
+  await efforts.getByRole('menuitemradio', { name: 'Persistent' }).click();
+  assert.deepEqual(await last(), { type: 'setSetting', key: 'codexEffort', value: 'persistent' });
+  await page.locator('#ask .pick.effort > button[aria-label="Effort: Persistent"]').waitFor();
+  // On Automatic the strongest of the models at work says how far it goes.
+  await pick('model').click();
+  await models.getByRole('menuitemradio', { name: 'Automatic' }).click();
+  await page.locator('#ask .pick.model > button[aria-label="Model: Automatic"]').waitFor();
+  assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Persistent');
 
   // An older one that is picked is in sight the next time, with the rest still put away.
   await page.evaluate((s) => window.__push({ settings: s }), withCodex({ codexModel: 'gpt-5.5', codexEffort: 'ultra' }).settings);
   await page.locator('#ask .pick.effort > button[aria-label="Effort: Extra high"]').waitFor();
   await pick('model').click();
-  assert.deepEqual(await choices(models), ['As Codex is set', ...newest, 'GPT-5.5 legacy coding model']);
+  assert.deepEqual(await choices(models), [AUTO, ...newest, 'GPT-5.5 legacy coding model', OWN]);
   assert.deepEqual(await ticked(models), ['GPT-5.5 legacy coding model']);
+  assert.equal(await models.locator('.note').count(), 0, 'with one model for everything nothing is matched');
   await page.keyboard.press('Escape');
 
   // One that was typed into the VS Code settings stays on the list, with the levels every model has.
@@ -572,41 +597,35 @@ test('with Codex at work its own models are offered, and the effort goes as far 
   assert.deepEqual(await ticked(models), ['gpt-7-nova']);
   await page.keyboard.press('Escape');
   await pick('effort').click();
-  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High', 'Extra high']);
+  assert.deepEqual(await choices(efforts), LEVELS.slice(0, 5));
   await page.keyboard.press('Escape');
 
   // Before Codex has answered nothing is said about it. A Codex that cannot say which models it has is told apart from that.
-  await page.evaluate((s) => window.__push({ settings: s, codexModels: null }), withCodex().settings);
+  await page.evaluate((s) => window.__push({ settings: s, codexModels: null }), withCodex({ codexModel: 'default' }).settings);
   await page.locator('#ask .pick.model > button[aria-label="Model: As Codex is set"]').waitFor();
   await pick('model').click();
-  assert.deepEqual(await choices(models), ['As Codex is set']);
+  assert.deepEqual(await choices(models), [AUTO, OWN]);
+  assert.deepEqual(await ticked(models), [OWN]);
   assert.equal(await models.locator('.note').count(), 0);
   await page.evaluate(() => window.__push({ codexModels: [] }));
   await models.getByText('This Codex does not say which models it has. Update Codex to pick one here.').waitFor();
   await page.keyboard.press('Escape');
   await pick('effort').click();
-  assert.deepEqual(await choices(efforts), ['Default as Codex is set', 'Low', 'Medium', 'High']);
+  assert.deepEqual(await choices(efforts), LEVELS.slice(0, 4));
 
-  // While its terminal is open: what that terminal goes on with, and how to get to the next request.
+  // While a terminal is open: what that terminal goes on with, and how to get to the next request.
   await page.evaluate(() => window.__push({ agentRunning: true }));
-  await efforts.getByText('A terminal that is already open keeps the model and the effort it started with.').waitFor();
+  await efforts.getByText('A terminal that is already open keeps the effort it started with.').waitFor();
   await page.keyboard.press('Escape');
   const words = page.locator('#ask textarea');
   assert.ok(await words.isDisabled());
   assert.equal(await words.getAttribute('placeholder'), 'When Codex has finished, close its terminal to go on here');
   await page.evaluate(() => window.__push({ agentRunning: false }));
   await page.locator('#ask textarea[placeholder="Ask Codex to build or change something"]').waitFor();
-
-  // Where the rest is set it says where these two are picked.
-  await pick('model').click();
-  await models.getByRole('menuitem', { name: 'More settings…' }).click();
-  const more = page.getByRole('dialog', { name: 'More settings' });
-  assert.match(await more.innerText(), /Codex works in a VS Code terminal\. Its model and effort are picked under the box you type a request in\./);
-  assert.equal(await more.getByLabel('Where Claude Code works').count(), 0);
   await page.close();
 
   // Claude Code has its own two, and neither agent's choice touches the other's.
-  await open({ ...withCodex({ agent: 'claude', codexModel: 'gpt-6.2-sol', codexEffort: 'ultra' }), agent: 'claude', modelChoice: 'auto', codexModels: null, drift: {}, unmapped: [] });
+  await open({ ...withCodex({ agent: 'claude', codexModel: 'gpt-6.2-sol', codexEffort: 'ultra' }), agent: 'claude', codexModels: null, drift: {}, unmapped: [] });
   await page.waitForSelector('.vc-node');
   assert.equal(await pick('model').getAttribute('aria-label'), 'Model: Automatic');
   assert.equal(await pick('effort').getAttribute('aria-label'), 'Effort: Default');
@@ -636,6 +655,187 @@ test('with Codex at work its own models are offered, and the effort goes as far 
   assert.equal(await list.evaluate((el) => el.scrollWidth > el.clientWidth), false, 'nothing sticks out of the list');
   await page.waitForTimeout(200);
   await shot('9k-codex-slim');
+  await page.close();
+});
+
+test('the settings that are made once are the same for Codex as for Claude Code', async () => {
+  await open({ ...withCodex(), drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await pick('model').click();
+  await listOf('model').getByRole('menuitem', { name: 'More settings…' }).click();
+  const card = page.getByRole('dialog', { name: 'More settings' });
+  const offered = async (label) => card.getByLabel(label).locator('option').allInnerTexts();
+  assert.equal(await card.getByText('Where Claude Code works').count(), 0);
+  assert.deepEqual(await offered('Where Codex works'), ['In the background, progress on the canvas', 'In a terminal, with your own Codex settings']);
+  assert.deepEqual(await offered('May it try what it builds'), ['Yes: only inside this folder, no internet', 'No: it is told not to run your project']);
+  assert.ok((await card.innerText()).replace(/\s+/g, ' ').includes('While the model is Automatic GPT-6.3-Astra plans, draws the map and builds what is hard; GPT-6.2-Sol does the rest. Change'));
+  await page.waitForTimeout(200);
+  await shot('9l-codex-settings');
+
+  // Which model does what: the newest of each kind, and what is picked stays the newest of that kind.
+  await card.getByRole('button', { name: 'Change' }).click();
+  const KINDS = ['GPT-6.2-Sol (fast, go-to model for coding and everyday work)', 'GPT-6.3-Astra (most capable and intuitive model)', 'GPT-6.1 Terra (efficient model that excels at visual understanding and computer use)', 'GPT-6-Luna (fast and affordable model for easier tasks)'];
+  assert.deepEqual(await offered('Plans'), ['The same as for hard tasks', ...KINDS]);
+  assert.deepEqual(await offered('Hard tasks and drawing the map'), [...KINDS, 'As Codex is set']);
+  assert.deepEqual(await offered('Simple tasks, map updates, examples'), KINDS);
+  assert.deepEqual(await offered('Judging how hard a task is'), KINDS);
+  assert.equal(await card.getByLabel('Hard tasks and drawing the map').locator('option:checked').innerText(), KINDS[1]);
+  assert.equal(await card.getByLabel('Judging how hard a task is').locator('option:checked').innerText(), KINDS[3]);
+  await card.getByLabel('Plans').selectOption({ label: KINDS[2] });
+  await card.getByText('GPT-6.1 Terra plans; GPT-6.3-Astra draws the map and builds what is hard; GPT-6.2-Sol does the rest.').waitFor();
+  await card.getByLabel('May it try what it builds').selectOption('no');
+  await card.getByLabel('Where Codex works').selectOption('terminal');
+  assert.deepEqual(await sent('setSetting'), [
+    { type: 'setSetting', key: 'codexPlanModel', value: 'terra' },
+    { type: 'setSetting', key: 'letAgentTry', value: 'no' },
+    { type: 'setSetting', key: 'runAgentIn', value: 'terminal' },
+  ]);
+  // A full name typed into the VS Code settings stays on the list.
+  await page.evaluate((s) => window.__push({ settings: s }), withCodex({ codexBestModel: 'gpt-6.2-astra' }).settings);
+  await card.getByText('GPT-6.2-Astra plans, draws the map and builds what is hard; GPT-6.2-Sol does the rest.').waitFor();
+  assert.deepEqual(await offered('Hard tasks and drawing the map'), [...KINDS, 'gpt-6.2-astra', 'As Codex is set']);
+
+  // Where Codex can only work in a terminal, as on Windows, there is nothing to choose about that.
+  await page.evaluate(() => window.__push({ background: false }));
+  await card.getByText('On Windows, Codex works in a VS Code terminal.').waitFor();
+  assert.equal(await card.getByLabel('Where Codex works').count() + (await card.getByLabel('May it try what it builds').count()), 0);
+  await page.close();
+});
+
+test('in a canvas made short by a terminal under it, every list can be seen to its end', async () => {
+  /** Where a list stands, and how much of it cannot be seen without scrolling. */
+  const stands = async (list) => {
+    const b = await list.boundingBox();
+    return { top: b.y, low: b.y + b.height, left: b.x, right: b.x + b.width, hidden: await list.locator('.view').evaluate((el) => el.scrollHeight - el.clientHeight) };
+  };
+  /** True when nothing lies over this choice: it is what a press there would reach. */
+  const reachable = (choice) =>
+    choice.evaluate((el) => {
+      const b = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+    });
+  const tall = async (height, width = 1180) => {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(250);
+  };
+  // This is the room a canvas has on a laptop with VS Code's terminal open: 321 dots.
+  for (const [state, levels] of [[withCodex({ codexModel: 'gpt-6.3-astra', codexEffort: 'high' }), 8], [base, 6]]) {
+    await open({ ...state, drift: {}, unmapped: [] });
+    await tall(321);
+    await page.waitForSelector('.vc-node');
+    for (const which of ['effort', 'model']) {
+      await pick(which).click();
+      const at = await stands(listOf(which));
+      assert.equal(at.hidden, 0, `all of the ${which} list is in sight`);
+      assert.ok(at.top >= 7.5 && at.low <= 313.5, `and all of it is inside the canvas (${at.top} to ${at.low})`);
+      assert.equal(await listOf(which).locator('.beyond').count(), 0, 'nothing says there is more');
+      for (const choice of await listOf(which).getByRole('menuitemradio').all()) assert.ok(await reachable(choice), await choice.innerText());
+      await page.waitForTimeout(150);
+      await shot(`9m-short-${state.agent}-${which}`);
+      await page.keyboard.press('Escape');
+    }
+    await pick('effort').click();
+    assert.equal((await choices(listOf('effort'))).length, levels);
+    await page.keyboard.press('Escape');
+    if (state.agent === 'claude') await page.close();
+    else await page.close();
+  }
+
+  // Where there is room the list stands clear of the bar; with less, it lies over the words, then over the bar itself.
+  await open({ ...withCodex({ codexModel: 'gpt-6.3-astra', codexEffort: 'persistent' }), drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  const efforts = listOf('effort');
+  const bar = async () => page.locator('#ask').boundingBox();
+  await tall(760);
+  await pick('effort').click();
+  let at = await stands(efforts);
+  let b = await bar();
+  assert.ok(Math.abs(at.low - (b.y - 6)) < 1, 'right above the bar');
+  assert.ok(Math.abs(at.right - (b.x + b.width)) < 1, 'in line with its edge');
+  // The window is made smaller while the list is open: it moves along.
+  await tall(340);
+  at = await stands(efforts);
+  b = await bar();
+  assert.ok(at.low > b.y && at.top >= 7.5 && at.low <= 332.5 && at.hidden === 0, 'over the bar, and whole');
+  await page.keyboard.press('Escape');
+
+  // Shorter than the list itself: it is scrolled, and its edge shows on which side there is more.
+  await tall(170);
+  await pick('effort').click();
+  at = await stands(efforts);
+  assert.ok(at.hidden > 20 && at.top >= 7.5 && at.low <= 162.5, 'as much of it as there is room for');
+  const more = async () => [await efforts.locator('.beyond.above').count(), await efforts.locator('.beyond.below').count()];
+  assert.deepEqual(await more(), [1, 0], 'Persistent is picked, so the list opens at its end');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Persistentkeeps at it for hours');
+  assert.ok(await reachable(efforts.getByRole('menuitemradio', { name: 'Persistent' })));
+  await page.waitForTimeout(150);
+  await shot('9n-shortest');
+  // The keyboard reaches every choice, each clear of the fading edge, and goes round from the last to the first.
+  for (const level of ['Default', 'Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra', 'Persistent']) {
+    await page.keyboard.press('ArrowDown');
+    const choice = efforts.locator('button:focus');
+    assert.ok((await choice.innerText()).startsWith(level), level);
+    assert.ok(await reachable(choice), level + ' is in sight');
+    if (level === 'Default') assert.deepEqual(await more(), [0, 1]);
+    if (level === 'Max') assert.deepEqual(await more(), [1, 1]);
+  }
+  assert.deepEqual(await more(), [1, 0]);
+  await page.keyboard.press('Escape');
+
+  // A double click opens the list and no more: its second press does not pick what has come under the pointer.
+  const before = (await sent('setSetting')).length;
+  await pick('effort').dblclick();
+  await page.waitForTimeout(100);
+  assert.equal(await efforts.count(), 1, 'it is still open');
+  assert.equal((await sent('setSetting')).length, before, 'and nothing was picked');
+  await page.keyboard.press('Escape');
+
+  // Unfolding the older models makes the list longer: it makes room for them, and what does not fit is scrolled to.
+  await tall(321);
+  await pick('model').click();
+  const short = await stands(listOf('model'));
+  await listOf('model').getByRole('menuitem', { name: 'Older models' }).click();
+  await page.waitForTimeout(150);
+  const long = await stands(listOf('model'));
+  assert.ok(long.low - long.top >= short.low - short.top && long.top >= 7.5 && long.low <= 313.5, 'it stays inside the canvas');
+  assert.ok(await reachable(listOf('model').locator('button:focus')), 'the first of the older ones is in sight');
+  await page.waitForTimeout(150);
+  await shot('9o-short-older');
+  await page.keyboard.press('Escape');
+
+  // The list of chats, when there are many.
+  const day = 24 * 3600e3;
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, chat: i + 1, at: Date.now() - (20 - i) * day, title: 'Chat ' + (i + 1), words: 'Chat ' + (i + 1), model: 'opus', reply: 'Done.', error: '', steps: [], denied: [] }));
+  await chats(many, 20);
+  await pick('chats').click();
+  at = await stands(listOf('chats'));
+  assert.ok(at.top >= 7.5 && at.low <= 313.5 && at.hidden > 0);
+  assert.equal(await listOf('chats').locator('.beyond.below').count(), 1, 'it says that there are more');
+  await page.keyboard.press('End');
+  assert.ok(await reachable(listOf('chats').locator('button:focus')));
+  await page.close();
+
+  // An empty canvas is scrolled when it is too short for all it says, and its lists are whole there too.
+  const none = { ...withCodex({ codexEffort: 'persistent' }), hasGraph: false, graph: { title: 'Untitled system', nodes: [], edges: [] }, unmapped: [], drift: {} };
+  await open(none);
+  await tall(321);
+  const empty = page.locator('#empty');
+  await empty.getByRole('heading', { name: 'No map yet' }).waitFor();
+  assert.ok((await empty.getByRole('heading').boundingBox()).y >= 36, 'it starts with its heading, below the toolbar');
+  for (const which of ['model', 'effort']) {
+    await pick(which, '#empty').click();
+    at = await stands(listOf(which, '#empty'));
+    assert.ok(at.hidden === 0 && at.top >= 7.5 && at.low <= 313.5, `all of the ${which} list is in sight`);
+    await page.waitForTimeout(150);
+    await shot('9p-short-empty-' + which);
+    await page.keyboard.press('Escape');
+  }
+  await empty.getByRole('button', { name: 'Try the example map' }).scrollIntoViewIfNeeded();
+  assert.ok(await reachable(empty.getByRole('button', { name: 'Try the example map' })), 'and its last words can be reached');
+  await tall(760);
+  const head = await empty.getByRole('heading').boundingBox();
+  const foot = await empty.locator('.small').boundingBox();
+  assert.ok(Math.abs(head.y - 37 - (760 - foot.y - foot.height)) < 12, 'with room to spare it stands in the middle');
   await page.close();
 });
 
@@ -673,6 +873,58 @@ test('dragging a block saves its position; new blocks from the agent are highlig
   await shot('4-live-update');
 });
 
+test('Codex works in the background like Claude Code: its steps, its answer, and a chat both can take part in', async () => {
+  const earlier = { id: 1, chat: 1, at: Date.now() - 7200e3, title: 'Add an alert', words: 'Add an alert', model: 'opus', reply: 'The phone now rings.', error: '', steps: ['Wrote src/alert.py'], denied: [], tookMs: 61000 };
+  const next = { agent: 'codex', title: 'Make it louder', words: 'Make it louder', model: 'gpt-6.3-astra', effort: 'persistent', running: true, steps: ['Read src/alert.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() - 4000 };
+  await open({ ...withCodex({ codexEffort: 'persistent' }), drift: {}, unmapped: [] });
+  await page.waitForSelector('.vc-node');
+  await chats([earlier], 1);
+  await page.evaluate((a) => window.__push({ agentRunning: true, activity: a }), next);
+  const card = page.locator('#activity');
+  await card.getByText('Codex (gpt-6.3-astra, persistent effort) is working').waitFor();
+  assert.equal(await card.locator('.now').innerText(), 'Read src/alert.py');
+  assert.equal(await page.locator('#ask textarea').getAttribute('placeholder'), 'Codex is working…');
+
+  // Its answer is there to be read before it has seen to the map, and it can still be stopped.
+  const answered = { ...next, steps: [...next.steps, 'Wrote src/alert.py', 'Went back to bring the map up to date'], reply: 'It rings **twice as loud** now.' };
+  await page.evaluate((a) => window.__push({ activity: a }), answered);
+  await card.locator('.reply').getByText('It rings twice as loud now.').waitFor();
+  assert.equal(await card.locator('.now').innerText(), 'Went back to bring the map up to date');
+  assert.equal(await card.getByRole('button', { name: 'Stop' }).count(), 1);
+  await page.waitForTimeout(200);
+  await shot('10a-codex-answered');
+  await card.locator('.reply').click();
+  const panel = page.locator('#chat');
+  await panel.getByText('Codex (gpt-6.3-astra, persistent effort) is working').waitFor();
+  const turns = panel.locator('.turn');
+  assert.equal(await turns.last().locator('.prose, .answer').first().innerText().then((x) => x.startsWith('It rings twice as loud now.')), true);
+  assert.equal(await turns.last().locator('.now').innerText(), 'Went back to bring the map up to date');
+  // The requests the other agent did say so.
+  assert.match(await turns.first().locator('.when').innerText(), /^Claude Code · /);
+  await page.waitForTimeout(200);
+  await shot('10b-both-agents');
+
+  // Finished, and kept: what this agent did needs no name.
+  const done = { ...answered, running: false, tookMs: 9000, steps: [...answered.steps, 'Wrote .vibecanvas/graph.json'] };
+  await page.evaluate((a) => window.__push({ agentRunning: false, activity: a }), done);
+  await chats([earlier, { id: 2, chat: 1, at: next.startedAt, title: next.title, words: next.words, agent: 'codex', model: next.model, effort: next.effort, reply: done.reply, error: '', steps: done.steps, denied: [], tookMs: 9000 }], 1);
+  await panel.getByText('Chat with Codex').waitFor();
+  assert.equal(await turns.count(), 2);
+  assert.match(await turns.last().locator('.when').innerText(), /^\d\d?:\d\d(?: [AP]M)? · took 9 s/);
+  await panel.getByRole('button', { name: 'Continue in terminal' }).click();
+  assert.deepEqual(await sent('continueInTerminal'), [{ type: 'continueInTerminal' }]);
+
+  // With Claude Code picked again, it is the other way round; a task under way goes by the name of whoever does it.
+  await page.evaluate(() => window.__push({ agent: 'claude' }));
+  await panel.getByText('Chat with Claude Code').waitFor();
+  assert.match(await turns.last().locator('.when').innerText(), /^Codex · /);
+  assert.doesNotMatch(await turns.first().locator('.when').innerText(), /Claude Code/);
+  await page.evaluate((a) => window.__push({ agentRunning: true, activity: a }), next);
+  await panel.getByText('Codex (gpt-6.3-astra, persistent effort) is working').waitFor();
+  await page.locator('#ask textarea[placeholder="Codex is working…"]').waitFor();
+  await page.close();
+});
+
 test('flags, errors and the empty state', async () => {
   await open({ ...base, problems: ['Two blocks share the id "x"; the second was skipped.'], error: 'graph.json is not valid JSON.' });
   await page.waitForSelector('.vc-node');
@@ -699,6 +951,11 @@ test('flags, errors and the empty state', async () => {
 
   // A new project: no code to map, and both agents to choose from.
   await open({ ...withCodex(), ...none, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', sourceCount: 0 });
+  assert.match(await page.locator('#empty .small').innerText(), /^Codex works in the background: it reads and edits files in this folder, and tries what it builds there with no internet\. Starting it adds/);
+  await page.evaluate((s) => window.__push({ settings: s }), withCodex({ letAgentTry: 'no' }).settings);
+  await page.locator('#empty .small').getByText('Codex works in the background: it reads and edits files in this folder. Starting it adds').waitFor();
+  await page.evaluate(() => window.__push({ background: false }));
+  await page.locator('#empty .small').getByText('Codex works in a VS Code terminal, with your own Codex settings. Starting it adds').waitFor();
   // Codex has a model and an effort to pick here as well. Which of the two agents does the work is changed behind them.
   assert.equal(await pick('effort', '#empty').getAttribute('aria-label'), 'Effort: Default');
   await pick('model', '#empty').click();
@@ -714,7 +971,7 @@ test('flags, errors and the empty state', async () => {
   assert.match(await page.locator('#empty').innerText(), /Claude Code is working/);
 
   // Before there is a map, what the agent is doing can be watched at the side all the same.
-  await open({ ...none, agentRunning: true, activity: { title: 'Map this project', model: 'opus', running: true, steps: ['Read main.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } });
+  await open({ ...none, agentRunning: true, activity: { agent: 'claude', title: 'Map this project', model: 'opus', running: true, steps: ['Read main.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } });
   await page.locator('#activity').getByRole('button', { name: 'Show details (1 step)' }).click();
   assert.deepEqual(await page.locator('#chat .steps li').allInnerTexts(), ['Read main.py']);
   assert.match(await page.locator('#empty').innerText(), /Claude Code is working/);
@@ -725,13 +982,15 @@ test('flags, errors and the empty state', async () => {
   // No agent installed: manual setup is still offered.
   await open({ ...none, agents: [], agent: null });
   await page.getByRole('button', { name: 'Get Claude Code' }).click();
-  assert.deepEqual(await sent('getAgent'), [{ type: 'getAgent' }]);
+  await page.getByRole('button', { name: 'Get Codex' }).click();
+  assert.deepEqual(await sent('getAgent'), [{ type: 'getAgent', agent: 'claude' }, { type: 'getAgent', agent: 'codex' }]);
+  await shot('6b-no-agent');
   await page.getByRole('button', { name: 'Set up agent instructions' }).click();
   assert.deepEqual(await sent('setupAgent'), [{ type: 'setupAgent' }]);
 });
 
 test('agent activity: progress, stop, result and commands it could not run', async () => {
-  const activity = { title: 'Update the map', model: 'sonnet', running: true, steps: ['Read main.py', 'Searched for **/*.py'], reply: '', error: '', denied: [], canContinue: true };
+  const activity = { agent: 'claude', title: 'Update the map', model: 'sonnet', running: true, steps: ['Read main.py', 'Searched for **/*.py'], reply: '', error: '', denied: [], canContinue: true };
   await open({ ...base, agentRunning: true, activity });
   const card = page.locator('#activity');
   assert.match(await card.innerText(), /Claude Code \(sonnet\) is working/);
@@ -843,7 +1102,7 @@ test('a long answer is read at the side, laid out, while the card over the map s
     'More about the format is in [the notes](docs/log-format.md) and at https://example.com/logs.',
   ].join('\n');
   const activity = {
-    title: 'Keep a record of every decision the door makes, and tell me how to try it', model: 'opus', running: false,
+    agent: 'claude', title: 'Keep a record of every decision the door makes, and tell me how to try it', model: 'opus', running: false,
     steps: ['Read main.py', 'Searched for **/*.py', 'Wrote src/log.py', 'Wrote main.py', 'Wrote .vibecanvas/graph.json'],
     reply, error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 157000,
   };
@@ -966,7 +1225,7 @@ test('a long answer is read at the side, laid out, while the card over the map s
   await page.locator('#details h2').waitFor();
 
   // A task that starts while answers are read at the side is shown there, step by step.
-  const next = { title: 'Make the door wait longer', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
+  const next = { agent: 'claude', title: 'Make the door wait longer', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, lastChange: null }), next);
   await panel.getByText('Claude Code (sonnet) is working').waitFor();
   assert.match(await page.getByRole('tab', { name: 'Chat' }).getAttribute('class'), /running/);
@@ -1144,7 +1403,7 @@ test('chats are kept: one is read at the side and carried on, another is picked 
   assert.equal(await said().count(), 2);
 
   // A new request joins the chat at the end, in the user's own words, with what the agent is doing under it.
-  const next = { title: 'Make the door wait longer before it closes, say five s', words: 'Make the door wait longer before it closes, say five seconds.\nAnd tell me where you changed it.', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
+  const next = { agent: 'claude', title: 'Make the door wait longer before it closes, say five s', words: 'Make the door wait longer before it closes, say five seconds.\nAnd tell me where you changed it.', model: 'sonnet', running: true, steps: ['Read src/door.py'], reply: '', error: '', denied: [], canContinue: true, startedAt: Date.now() };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a }), next);
   await panel.getByText('Claude Code (sonnet) is working').waitFor();
   assert.equal(await said().count(), 3, 'what was said before is still there');
@@ -1212,7 +1471,7 @@ test('chats are kept: one is read at the side and carried on, another is picked 
   await shot('8k-new-chat');
   await page.keyboard.press('Escape');
   // The first request of the new chat gives it its name, from the moment it is sent.
-  const first = { title: 'Add a sound when the door opens', words: 'Add a sound when the door opens', model: 'opus', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() + 5 };
+  const first = { agent: 'claude', title: 'Add a sound when the door opens', words: 'Add a sound when the door opens', model: 'opus', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() + 5 };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, lastChange: null }), first);
   await panel.getByText('Starting…').waitFor();
   assert.equal(await panel.locator('.hint').count(), 0);
@@ -1284,7 +1543,8 @@ test('chats are kept: one is read at the side and carried on, another is picked 
   const tall = await list.boundingBox();
   const stage = await page.locator('#stage').boundingBox();
   assert.ok(tall.y >= stage.y && tall.y + tall.height <= (await page.locator('#ask').boundingBox()).y, `the list stays between the top of the map and the bar (${Math.round(tall.y)} to ${Math.round(tall.y + tall.height)})`);
-  assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight), 'and scrolls');
+  assert.ok(await list.locator('.view').evaluate((el) => el.scrollHeight > el.clientHeight), 'and scrolls');
+  assert.equal(await list.locator('.beyond.below').count(), 1, 'its edge says that there is more');
   await page.waitForTimeout(200);
   await shot('8l-many-chats');
   await page.keyboard.press('Escape');
@@ -1319,13 +1579,13 @@ test('the side panel stays hidden until needed; pointing at a block brings out i
   assert.equal(await page.getByRole('button', { name: 'Requests' }).count(), 0, 'with an agent connected the bar is the way to ask');
 
   // Without an agent, requests are written in the panel and copied by hand.
-  await page.evaluate(() => window.__push({ agents: [], agent: null, modelChoice: null }));
+  await page.evaluate(() => window.__push({ agents: [], agent: null }));
   await page.getByRole('button', { name: 'Requests' }).click();
   await page.getByLabel('Anything else to tell the agent').waitFor();
   assert.equal(await page.locator('#ask').count(), 0);
   await page.getByRole('button', { name: 'Requests' }).click();
   assert.equal(await page.locator('#side').count(), 0);
-  await page.evaluate((b) => window.__push({ agents: b.agents, agent: b.agent, modelChoice: b.modelChoice }), { agents: base.agents, agent: base.agent, modelChoice: base.modelChoice });
+  await page.evaluate((b) => window.__push({ agents: b.agents, agent: b.agent }), { agents: base.agents, agent: base.agent });
   await page.waitForSelector('#ask');
   await page.waitForFunction(() => document.querySelectorAll('.vc-wire').length === 3);
   await page.waitForTimeout(400);
@@ -1757,7 +2017,7 @@ test('Share saves the map as one page that opens in a plain browser, to look at 
     ...base,
     graph: { ...base.graph, title: 'Cat </script><script>window.__hacked = 1</script> door' },
     items: [{ id: 'r1', type: 'prompt', node: 'camera', text: 'Use a better camera', state: 'draft' }],
-    activity: { title: 'Secret task', model: 'opus', running: false, steps: [], reply: 'Done.', error: '', denied: [], canContinue: true },
+    activity: { agent: 'claude', title: 'Secret task', model: 'opus', running: false, steps: [], reply: 'Done.', error: '', denied: [], canContinue: true },
     lastChange: { title: 'Secret task', files: 2, blocks: ['camera'], undone: false },
     checks: { summary: 'Works.', blocks: [{ id: 'camera', result: 'works', note: 'Took a photo.' }], doubts: [] },
     trace: { title: 'A photo of our own tabby', steps: [{ at: 'camera', says: 'The camera takes this photo.', shows: { text: 'taken at our door' }, ran: true, problem: '' }, { at: 'crop', says: 'Cut down.', shows: null, ran: true, problem: '' }] },
@@ -1847,11 +2107,11 @@ test('with nothing typed, the ask bar offers what would move the project on', as
   await block('Camera input').click();
   assert.equal(await next.count(), 0);
   await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
-  await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Fix it', model: 'opus', running: true, steps: ['Read src/model/head.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 83000 } }));
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: { agent: 'claude', title: 'Fix it', model: 'opus', running: true, steps: ['Read src/model/head.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 83000 } }));
   await page.locator('#activity').waitFor();
   assert.equal(await next.count(), 0);
   assert.match(await page.locator('#activity .time').innerText(), /^1 min 2\d s$/, 'the card counts how long the task has been going');
-  await page.evaluate(() => window.__push({ agentRunning: false, activity: { title: 'Fix it', model: 'opus', running: false, steps: [], reply: 'Fixed.', error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 157000 } }));
+  await page.evaluate(() => window.__push({ agentRunning: false, activity: { agent: 'claude', title: 'Fix it', model: 'opus', running: false, steps: [], reply: 'Fixed.', error: '', denied: [], canContinue: true, startedAt: 1, tookMs: 157000 } }));
   await page.waitForFunction(() => document.querySelector('#activity .time')?.textContent === 'took 2 min 37 s');
 });
 
@@ -1885,7 +2145,7 @@ test('the block the agent is working on lights up while it works', async () => {
   assert.equal(await page.locator('.vc-node.working').count(), 0);
 
   // The agent is writing a file of a block two layers down: at the top level, the block around it lights up.
-  const running = { title: 'Fix the head', model: 'opus', running: true, steps: ['Wrote src/model/head.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now(), file: 'src/model/head.py' };
+  const running = { agent: 'claude', title: 'Fix the head', model: 'opus', running: true, steps: ['Wrote src/model/head.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now(), file: 'src/model/head.py' };
   await page.evaluate((a) => window.__push({ agentRunning: true, activity: a, workingOn: 'head' }), running);
   await page.waitForSelector('.vc-node.working');
   assert.deepEqual(await page.locator('.vc-node.working').evaluateAll((els) => els.map((e) => e.dataset.id)), ['model']);
@@ -1946,7 +2206,7 @@ test('a large project shows its main parts first; the inside of a part is drawn 
   assert.deepEqual(await sent('mapInside'), [{ type: 'mapInside', node: 'models' }]);
 
   // While the agent draws it, the part says so and lights up.
-  const activity = { title: 'Draw what is inside “The models”', model: 'opus', running: true, steps: ['Read src/toolkit/models/__init__.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() };
+  const activity = { agent: 'claude', title: 'Draw what is inside “The models”', model: 'opus', running: true, steps: ['Read src/toolkit/models/__init__.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() };
   await page.evaluate((a) => window.__push({ agentRunning: true, drawing: 'models', workingOn: 'models', activity: a }), activity);
   const drawing = details.getByRole('button', { name: 'Drawing it now…' });
   await drawing.waitFor();
@@ -3004,7 +3264,7 @@ test('a real example is made with one press, with nothing to type, and plays whe
 
   // While the agent is at it the map is left alone, even once the example's file is there.
   const pictures = await drawPictures();
-  const working = { title: 'Show a real example', model: 'sonnet', running: true, steps: ['Read src/camera.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 5000 };
+  const working = { agent: 'claude', title: 'Show a real example', model: 'sonnet', running: true, steps: ['Read src/camera.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 5000 };
   await page.evaluate((activity) => window.__push({ agentRunning: true, activity }), working);
   await page.locator('#activity').waitFor();
   await page.evaluate((trace) => window.__push({ trace }), { ...traced(pictures), made: 1000 });
@@ -3108,7 +3368,7 @@ test('a real example is made with one press, with nothing to type, and plays whe
   await page.locator('#activity').getByText('Done').waitFor();
 
   // While the agent is busy with something else, the press only says so: nothing is started behind its back.
-  await page.evaluate(() => window.__push({ agentRunning: true, activity: { title: 'Update the map', model: 'sonnet', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
+  await page.evaluate(() => window.__push({ agentRunning: true, activity: { agent: 'claude', title: 'Update the map', model: 'sonnet', running: true, steps: [], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() } }));
   await page.getByRole('button', { name: '▶ Play' }).click();
   assert.deepEqual(await play.getByRole('tab').allInnerTexts(), ['The story', 'A real example']);
   await play.getByRole('tab', { name: 'A real example' }).click();
@@ -3125,11 +3385,11 @@ test('a real example is made with one press, with nothing to type, and plays whe
   // An agent that may only read is said to be so, since nothing will be run.
   await page.evaluate((settings) => window.__push({ agentRunning: false, activity: null, settings: { ...settings, letAgentTry: 'no' } }), base.settings);
   await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
-  assert.match(await card.innerText(), /Claude Code is set to read only, so it works the example out without running anything\./);
+  assert.match(await card.innerText(), /Claude Code is set not to try things out, so it works the example out by reading your code\./);
   await page.close();
 
   // An agent that works in a terminal of its own cannot be followed from here, and the card does not pretend to.
-  const inTerminal = { ...base, drift: {}, unmapped: [], settings: { ...base.settings, runAgentIn: 'terminal' } };
+  const inTerminal = { ...base, drift: {}, unmapped: [], settings: { ...base.settings, runAgentIn: 'terminal' }, background: false };
   await open(inTerminal);
   await page.waitForSelector('.vc-node');
   await page.locator('#next').getByRole('button', { name: 'Show a real example' }).click();
@@ -3243,7 +3503,7 @@ test('the main way to run it is a button along the top of the map and the others
   await page.getByRole('button', { name: 'Open what “Show the door page” shows' }).click();
   assert.deepEqual(await sent('openRun'), [{ type: 'openRun', name: 'Show the door page' }]);
   // The agent's progress card stands below them.
-  await push({ agentRunning: true, activity: { title: 'Rename the alert', model: 'opus', running: true, steps: ['Read src/alert.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 4000 } });
+  await push({ agentRunning: true, activity: { agent: 'claude', title: 'Rename the alert', model: 'opus', running: true, steps: ['Read src/alert.py'], reply: '', error: '', denied: [], canContinue: false, startedAt: Date.now() - 4000 } });
   await page.locator('#activity').waitFor();
   const below = await page.locator('#activity').boundingBox();
   assert.ok(below.y >= barBox.y + barBox.height + 6, 'the card is below the buttons');

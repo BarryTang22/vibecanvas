@@ -2,18 +2,32 @@
 
 ## 0.2.5
 
-- **Model and Effort for Codex.** With Codex at work, the two lists under the box a request is typed
-  in now offer Codex's own models and levels of effort, as they do for Claude Code. The models are
-  the ones your Codex says it has, each with what it is good for; older ones wait behind **Older
-  models**. How far the effort goes depends on the model, up to **Ultra** for some. Until you pick
-  something, both stay as Codex itself is set, and your own Codex settings are never changed. This
-  replaces the **Agent Codex** button; which agent does the work is still changed under **More
-  settings…**, at the foot of the Model list.
+- **Codex works in the background, like Claude Code.** Its tasks no longer open a terminal. The card
+  on the map shows what it is doing step by step, the block it is working on lights up, **Stop** ends
+  it, and its answer is read at the side. When it has changed code and left the map behind, the canvas
+  sends it back for that once. Whatever your own Codex settings allow, work in the background can write
+  only inside the project folder (and the system's temporary folder) and has no internet; **Continue
+  in terminal** carries the same conversation on where Codex can ask you. To keep Codex in a terminal,
+  choose that under **More settings…**. This needs Codex 0.169 or later, and on Windows it still works
+  in a terminal.
+- **Chats with Codex are kept,** carried on the next day, and picked again from the list under a
+  request. Both agents can take part in one chat: whichever you switch to is told what was said to the
+  other, and each answer of the other one carries its name.
+- **Model and Effort for Codex.** The two lists under a request offer Codex's own models and levels
+  of effort. **Automatic** gives each task a fitting model, as it does with Claude Code; or pick one
+  of the models your Codex says it has, with older ones behind **Older models**. How far the effort
+  goes depends on the model, up to **Ultra**, where helpers share the work, and **Persistent**, where
+  Codex keeps at a build for hours. Your own Codex settings are never changed. This replaces the
+  **Agent Codex** button; which agent does the work is still changed under **More settings…**.
+- **No list is cut off any more.** With a terminal open under the canvas there was room for only the
+  first few choices, and nothing showed that there were more. A list now lies over whatever is in its
+  way, and where even that is not enough room, its edge shows that there is more.
 - **What to do while a terminal is open.** The canvas cannot see whether an agent in a terminal has
   finished, yet the box under the map said that it was working. It now says to close the terminal
   once the agent has finished.
 - **Installing it from VS Code.** VS Code's own search currently leaves out extensions that are new to
   the Marketplace, so the README gives two ways that do work.
+- With neither agent installed, the canvas offers **Get Codex** beside **Get Claude Code**.
 - In a narrow canvas a model's name is no longer cut short while the name of the chat can still give
   way.
 

@@ -3,14 +3,15 @@ import { useReactFlow } from '@xyflow/react';
 import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
 import * as T from '../shared/trace.ts';
-import type { CanvasState, FileOpened, Item, Layout, SettingKey } from '../shared/model.ts';
+import type { AgentId, CanvasState, FileOpened, Item, Layout, SettingKey } from '../shared/model.ts';
 import type { ChatState } from '../shared/chat.ts';
 import * as R from '../shared/requests.ts';
 import { post, ReadOnly, shared, vscode } from './vscode.ts';
 import { Canvas, inSight } from './Canvas.tsx';
 import { Details, FileLink, Requests } from './Side.tsx';
 import { ActivityCard, ChatPanel, activityState } from './Reply.tsx';
-import { ChatsMenu, OWN_SETTING, Pickers } from './Pick.tsx';
+import { ChatsMenu, offeredBy, ownSetting, Pickers } from './Pick.tsx';
+import type { Offered } from './Pick.tsx';
 import { RunBar } from './Run.tsx';
 
 export type Selection = { type: 'node' | 'edge' | 'stub'; id: string } | null;
@@ -255,7 +256,7 @@ export function App() {
   }, [asked, trace?.made, working, exampleRunning]);
   // An agent that works in the background shows itself within moments of being asked. When it never does,
   // the canvas cannot tell what became of the task, so the card stops saying that an example is being made.
-  const followed = remote?.agent === 'claude' && remote.settings.runAgentIn !== 'terminal';
+  const followed = !!remote?.background;
   useEffect(() => {
     if (asked.state !== 'sent' || !followed) return;
     const timer = setTimeout(() => !sawRunning.current && setAsked((a) => (a.state === 'sent' ? { state: 'no', before: 0 } : a)), 45000);
@@ -863,7 +864,6 @@ export function App() {
         {remote.activity && !readingNow && (
           <ActivityCard
             activity={remote.activity}
-            agentName={agentName ?? 'The agent'}
             change={remote.lastChange}
             names={(remote.lastChange?.blocks ?? []).map(labelOf)}
             onRead={openChat}
@@ -971,7 +971,7 @@ export function App() {
             agentName={agentName}
             state={exampleRunning ? 'making' : working ? 'busy' : asked.state === 'sent' ? 'making' : remote.agentRunning ? 'busy' : asked.state === 'failed' ? 'failed' : 'idle'}
             terminal={!followed}
-            readOnly={remote.agent === 'claude' && remote.settings.runAgentIn !== 'terminal' && remote.settings.letAgentTry === 'no'}
+            readOnly={followed && remote.settings.letAgentTry === 'no'}
             again={asked.state === 'sent' ? !!asked.had : !!trace}
             tabs={exampleTabs}
             onMake={() => startTrace()}
@@ -1087,11 +1087,15 @@ export function App() {
  */
 function SettingsPanel({ state, onClose }: { state: CanvasState; onClose(): void }) {
   const s = state.settings;
-  const installed = (id: string) => state.agents.some((a) => a.id === id);
+  const id = state.agent;
+  const installed = (agent: AgentId) => state.agents.some((a) => a.id === agent);
   const first = state.agents[0]?.label;
   const set = (key: SettingKey) => (e: { target: { value: string } }) => post({ type: 'setSetting', key, value: e.target.value });
   // Which model does which kind of task is one sentence until the user asks to change it.
   const [each, setEach] = useState(false);
+  const name = id && M.AGENT_LABEL[id];
+  const keys = id && M.AGENT_SETTINGS[id];
+  const kinds = kindsOffered(state);
   return (
     <div id="popover" className="settings" role="dialog" aria-label="More settings">
       <h3>More settings</h3>
@@ -1100,51 +1104,57 @@ function SettingsPanel({ state, onClose }: { state: CanvasState; onClose(): void
       <label htmlFor="vc-set-agent">Coding agent</label>
       <select id="vc-set-agent" value={s.agent} onChange={set('agent')}>
         <option value="auto">Automatic{first ? ` (${first})` : ''}</option>
-        <option value="claude" disabled={!installed('claude')}>
-          Claude Code{installed('claude') ? '' : ' (not installed)'}
-        </option>
-        <option value="codex" disabled={!installed('codex')}>
-          Codex{installed('codex') ? '' : ' (not installed)'}
-        </option>
+        {(['claude', 'codex'] as const).map((agent) => (
+          <option key={agent} value={agent} disabled={!installed(agent)}>
+            {M.AGENT_LABEL[agent]}
+            {installed(agent) ? '' : ' (not installed)'}
+          </option>
+        ))}
       </select>
 
-      {state.agent === 'claude' && (
+      {name && keys && (
         <>
-          {s.model === 'auto' && (
+          {s[keys.model] === 'auto' && (
             <>
               <p className="label">While the model is Automatic</p>
               <p className="hint">
-                {M.modelPlan(s)}{' '}
+                {M.modelPlan(id, s, state.codexModels)}{' '}
                 <button className="link" type="button" aria-expanded={each} onClick={() => setEach(!each)}>
                   {each ? 'Done' : 'Change'}
                 </button>
               </p>
             </>
           )}
-          {s.model === 'auto' && each && (
+          {s[keys.model] === 'auto' && each && (
             <div className="each">
-              <ModelSelect id="vc-set-plan" label="Plans" value={s.planModel ?? ''} others={[{ value: '', label: 'The same as for hard tasks' }]} onChange={set('planModel')} />
-              <ModelSelect id="vc-set-best" label="Hard tasks and drawing the map" value={s.bestModel} after={[{ value: '', label: OWN_SETTING }]} onChange={set('bestModel')} />
-              <ModelSelect id="vc-set-balanced" label="Simple tasks, map updates, examples" value={s.balancedModel} onChange={set('balancedModel')} />
-              <ModelSelect id="vc-set-fast" label="Judging how hard a task is" value={s.fastModel} onChange={set('fastModel')} />
+              <ModelSelect id="vc-set-plan" label="Plans" value={s[keys.plan]} models={kinds} before={{ value: '', label: 'The same as for hard tasks' }} onChange={set(keys.plan)} />
+              <ModelSelect id="vc-set-best" label="Hard tasks and drawing the map" value={s[keys.best]} models={kinds} after={{ value: '', label: ownSetting(id) }} onChange={set(keys.best)} />
+              <ModelSelect id="vc-set-balanced" label="Simple tasks, map updates, examples" value={s[keys.balanced]} models={kinds} onChange={set(keys.balanced)} />
+              <ModelSelect id="vc-set-fast" label="Judging how hard a task is" value={s[keys.fast]} models={kinds} onChange={set(keys.fast)} />
             </div>
           )}
 
-          <label htmlFor="vc-set-run">Where Claude Code works</label>
-          <select id="vc-set-run" value={s.runAgentIn} onChange={set('runAgentIn')}>
-            <option value="background">In the background, progress on the canvas</option>
-            <option value="terminal">In a terminal, asking each permission</option>
-          </select>
+          {/* Where it can only work in a terminal there is nothing to choose, and it asks there before it tries anything. */}
+          {s.runAgentIn === 'background' && !state.background ? (
+            <p className="note">On Windows, {name} works in a VS Code terminal.</p>
+          ) : (
+            <>
+              <label htmlFor="vc-set-run">Where {name} works</label>
+              <select id="vc-set-run" value={s.runAgentIn} onChange={set('runAgentIn')}>
+                <option value="background">In the background, progress on the canvas</option>
+                <option value="terminal">{id === 'codex' ? 'In a terminal, with your own Codex settings' : 'In a terminal, asking each permission'}</option>
+              </select>
 
-          <label htmlFor="vc-set-try">May it try what it builds</label>
-          <select id="vc-set-try" value={s.letAgentTry} onChange={set('letAgentTry')}>
-            <option value="yes">Yes: only inside this folder, no internet</option>
-            <option value="no">No: it only reads and writes files</option>
-          </select>
+              <label htmlFor="vc-set-try">May it try what it builds</label>
+              <select id="vc-set-try" value={s.letAgentTry} onChange={set('letAgentTry')}>
+                <option value="yes">Yes: only inside this folder, no internet</option>
+                <option value="no">{id === 'codex' ? 'No: it is told not to run your project' : 'No: it only reads and writes files'}</option>
+              </select>
+            </>
+          )}
         </>
       )}
-      {state.agent === 'codex' && <p className="note">Codex works in a VS Code terminal. Its model and effort are picked under the box you type a request in.</p>}
-      {!state.agent && <p className="note">Neither Claude Code nor Codex was found. Install one, or set its location in the VS Code settings.</p>}
+      {!id && <p className="note">Neither Claude Code nor Codex was found. Install one, or set its location in the VS Code settings.</p>}
 
       <div className="actions">
         <button className="link" type="button" onClick={() => post({ type: 'openSettings' })}>
@@ -1158,40 +1168,45 @@ function SettingsPanel({ state, onClose }: { state: CanvasState; onClose(): void
   );
 }
 
+/**
+ * The models a kind of task can be given to. Codex's go by their family where it has one, as Claude
+ * Code's do: what is picked is then always the newest model of that kind. Older ones are left out.
+ */
+function kindsOffered(state: CanvasState): Offered[] {
+  return offeredBy(state)
+    .filter((m) => !m.older)
+    .map((m) => {
+      const family = state.codexModels?.find((c) => c === m)?.family;
+      return family && M.codexModelNamed(state.codexModels, family) === m.id ? { ...m, id: family } : m;
+    });
+}
+
 interface Choice {
   value: string;
   label: string;
 }
 
 /**
- * One model, chosen from a list: the models offered by name, the other choices there are before
- * and after them, and whatever else is set at the moment (a full model name typed into the VS
- * Code settings).
+ * One model, chosen from a list: the models offered by name, the other choice there is before or
+ * after them, and whatever else is set at the moment (a full model name typed into the VS Code
+ * settings).
  */
-function ModelSelect(props: { id: string; label: string; value: string; others?: Choice[]; after?: Choice[]; onChange(e: { target: { value: string } }): void }) {
-  const others = props.others ?? [];
-  const after = props.after ?? [];
-  const listed = [...others, ...after].some((o) => o.value === props.value) || M.MODELS.some((m) => m.id === props.value);
+function ModelSelect(props: { id: string; label: string; value: string; models: Offered[]; before?: Choice; after?: Choice; onChange(e: { target: { value: string } }): void }) {
+  const { value, models, before, after } = props;
+  const listed = models.some((m) => m.id === value) || before?.value === value || after?.value === value;
+  const option = (o: Choice | undefined) => o && <option value={o.value}>{o.label}</option>;
   return (
     <>
       <label htmlFor={props.id}>{props.label}</label>
-      <select id={props.id} value={props.value} onChange={props.onChange}>
-        {others.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-        {M.MODELS.map((m) => (
+      <select id={props.id} value={value} onChange={props.onChange}>
+        {option(before)}
+        {models.map((m) => (
           <option key={m.id} value={m.id}>
             {m.label} ({m.hint})
           </option>
         ))}
-        {!listed && <option value={props.value}>{props.value || 'Not set'}</option>}
-        {after.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
+        {!listed && <option value={value}>{value || 'Not set'}</option>}
+        {option(after)}
       </select>
     </>
   );
@@ -1202,8 +1217,8 @@ function ModelSelect(props: { id: string; label: string; value: string; others?:
  * from here when it works in a terminal: the user sees that, and says so by closing it.
  */
 function occupied(state: CanvasState): string {
-  const name = state.agents.find((a) => a.id === state.agent)?.label ?? 'The agent';
-  return state.activity?.running ? `${name} is working…` : `When ${name} has finished, close its terminal to go on here`;
+  if (state.activity?.running) return `${M.AGENT_LABEL[state.activity.agent]} is working…`;
+  return `When ${state.agent ? M.AGENT_LABEL[state.agent] : 'the agent'} has finished, close its terminal to go on here`;
 }
 
 /**
@@ -1604,7 +1619,7 @@ function TraceAsk(props: {
   state: 'making' | 'busy' | 'failed' | 'idle';
   /** True when the agent works in a terminal of its own, where the canvas cannot follow it. */
   terminal: boolean;
-  /** True when the agent may only read and write files, so nothing will be run. */
+  /** True when the agent is not to try things out, so nothing of the project will be run. */
   readOnly: boolean;
   /** True when there is an example already, which a new one replaces. */
   again: boolean;
@@ -1640,7 +1655,7 @@ function TraceAsk(props: {
                 : `${agentName} follows one typical case through your code and plays it here. Your code is not changed.`}
           {state === 'making' && again ? ' It replaces the example there is now.' : ''}
         </p>
-        {readOnly && state !== 'busy' && <span className="guess">{agentName} is set to read only, so it works the example out without running anything.</span>}
+        {readOnly && state !== 'busy' && <span className="guess">{agentName} is set not to try things out, so it works the example out by reading your code.</span>}
       </div>
       <div className="buttons">
         {/* Where the agent works in a terminal the canvas cannot tell how it went, so asking again stays possible. */}
@@ -1889,9 +1904,11 @@ function Empty({ state, agentName, onSketch, onMore }: { state: CanvasState; age
           the canvas. To use another agent, set up the instructions and ask it to map the project yourself.
         </p>
         <div className="row">
-          <button className="primary" type="button" onClick={() => post({ type: 'getAgent' })}>
-            Get Claude Code
-          </button>
+          {(['claude', 'codex'] as const).map((agent) => (
+            <button key={agent} className="primary" type="button" onClick={() => post({ type: 'getAgent', agent })}>
+              Get {M.AGENT_LABEL[agent]}
+            </button>
+          ))}
           <button type="button" onClick={() => post({ type: 'setupAgent' })}>
             Set up agent instructions
           </button>
@@ -1962,9 +1979,9 @@ function Empty({ state, agentName, onSketch, onMore }: { state: CanvasState; age
         </div>
       </div>
       <p className="small">
-        {agentName === 'Claude Code'
-          ? 'Claude Code works in the background: it can read and edit files in this project, but not run commands.'
-          : `${agentName} runs in a VS Code terminal and asks before it acts, as usual.`}{' '}
+        {!state.background
+          ? `${agentName} works in a VS Code terminal, with your own ${agentName} settings.`
+          : `${agentName} works in the background: it reads and edits files in this folder${state.settings.letAgentTry === 'yes' ? ', and tries what it builds there with no internet' : ''}.`}{' '}
         Starting it adds a VibeCanvas section to CLAUDE.md and AGENTS.md and a map check to .claude/settings.json.{' '}
         <button className="link" type="button" onClick={() => post({ type: 'createExample' })}>
           Try the example map

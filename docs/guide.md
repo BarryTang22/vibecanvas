@@ -78,7 +78,7 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   the rest when it wrote more). Nothing is built until you press **Build it**. Say what should be
   different, or **Discard** the plan to get your sketch back. A project with no code also offers
   **Plan it first**: the same plan from a description alone.
-- **Does it work?** When Claude Code builds something in the background it may run it, so it can
+- **Does it work?** When the agent builds something in the background it may run it, so it can
   try its own work before calling a block built. **Check that it works**, offered above the ask
   bar, asks it to try the whole system. A block it saw working shows a tick in place of its status
   dot, a block that failed shows a cross, with one sentence on what went wrong and a **Fix this**
@@ -220,38 +220,42 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **Two-way.** Attach a request to a block, draw a connection, ask for a block or connection to be
   removed, then send the batch to your agent. The requests clear when the agent has applied them.
 
-It connects directly to **Claude Code** and **Codex**. Claude Code works in the background with
-its progress shown on the canvas; Codex runs in a VS Code terminal. Any other agent that reads
-`CLAUDE.md` or `AGENTS.md` works too, with a prompt you paste.
+It connects directly to **Claude Code** and **Codex**. Both work in the background with their
+progress shown on the canvas, and both keep the same chats. Any other agent that reads `CLAUDE.md`
+or `AGENTS.md` works too, with a prompt you paste.
 
 ## How it works with the agent
 
 ### Where the agent runs
 
-**Claude Code works in the background.** A card on the canvas shows what it is doing, step by step,
+**The agent works in the background.** A card on the canvas shows what it is doing, step by step,
 then the first lines of its answer. Press the answer, or **Show details**, to read all of it in
 the chat at the side of the map. **Stop** ends it. Nothing opens in the terminal.
 
 In the background it can read and edit files in the project without asking, because starting the
-task is the permission. Tasks that only touch the map (**Map this project**, **Draw what is
-inside**, **Update map**, a suggestion for **Add block**, a plan) get file reading and writing tools only.
-
-Tasks that build, check or follow a real example may also run commands, inside Claude Code's
-own sandbox: a command can write only inside the project folder (and the system's temporary
-folder) and cannot reach the internet, and it cannot ask to leave the sandbox. So the agent can run the project's tests and
+task is the permission. Whatever it runs, it runs inside the agent's own sandbox: a command can
+write only inside the project folder (and the system's temporary folder), cannot reach the
+internet, and cannot ask to leave the sandbox. So the agent can run the project's tests and
 programs, but cannot install packages or touch anything else on the machine. For those, open the
 card's details and choose **Continue in terminal**, which opens the same conversation in a VS Code
-terminal where Claude Code asks for each permission as usual. The chat marks where the
-conversation went; what is said in the terminal stays in the terminal. To keep the agent from running
-anything, set **Agent → May it try what it builds** to No (or **Settings → VibeCanvas → Let Agent
-Try**); then commands are refused and listed in the card's details. The sandbox is not available on Windows,
-where the agent never runs commands in the background.
+terminal, where the agent can ask you. The chat marks where the conversation went; what is said in
+the terminal stays in the terminal.
 
-To always use a terminal instead, set **Settings → VibeCanvas → Run Agent In** to `terminal`.
-Codex always runs in a terminal. The first time an agent runs in a terminal in a new folder it
-asks whether you trust the folder; answer there. The canvas cannot see whether an agent in a
-terminal has finished, so the box under the map waits until that terminal is closed. Close it when
-the agent is done, then ask for the next thing: it opens a terminal, and a conversation, of its own.
+The two agents differ in a few ways here:
+
+| | Claude Code | Codex |
+|---|---|---|
+| Tasks that only touch the map (**Map this project**, **Draw what is inside**, **Update map**, a suggestion, a plan) | Gets file reading and writing only, and no commands | Reads files with commands, so it always has those, in its sandbox. It is told not to run your project |
+| **May it try what it builds** set to No | Commands are refused, and listed in the card's details | It is told not to run your project |
+| The tools you gave it yourself (tool servers, apps, plugins) | The ones you have allowed for good work here too | Left out, and so are the exceptions to its sandbox you once allowed: both would reach past the project folder |
+| After **Continue in terminal** | Works the way you have it set up yourself | Works freely inside the project folder and asks before anything else, except what you once allowed for good; your own settings for this do not count |
+| On Windows | Works in the background, and never runs commands there | Works in a terminal only |
+
+To always use a terminal instead, change **Where the agent works** under **More settings…**, or
+**Settings → VibeCanvas → Run Agent In**. The first time an agent runs in a terminal in a new
+folder it asks whether you trust the folder; answer there. The canvas cannot see whether an agent in
+a terminal has finished, so the box under the map waits until that terminal is closed. Close it when
+the agent is done, then ask for the next thing.
 
 ### Which model does the work
 
@@ -259,78 +263,87 @@ Two lists stand under the box you type a request in: **Model** and **Effort**. N
 what you pick holds for every task the canvas starts from then on. What they offer depends on the
 agent, and each agent keeps its own two choices.
 
-#### With Claude Code
-
 ![The Model list open under a request: Automatic, Fable, Opus, Sonnet, Haiku and As Claude Code is set, with More settings at its foot](pictures/model.png)
+
+#### Model
 
 **Model** starts on **Automatic**, which gives each task a fitting model:
 
-| Task | Model on Automatic |
-|---|---|
-| Update map, Check, A real example | Sonnet |
-| Map this project, Draw what is inside | Opus |
-| Plan it, Plan it first, a suggestion for Add block | Opus, unless you pick another model for plans |
-| Build, or requests sent from the canvas | Haiku reads the task and answers "simple" or "complex"; simple goes to Sonnet, complex to Opus |
+| Task | With Claude Code | With Codex |
+|---|---|---|
+| Update map, Check, A real example | Sonnet | Sol |
+| Map this project, Draw what is inside | Opus | Astra |
+| Plan it, Plan it first, a suggestion for Add block | Opus, unless you pick another model for plans | Astra, unless you pick another model for plans |
+| Build, or requests sent from the canvas | Haiku reads the task and answers "simple" or "complex"; simple goes to Sonnet, complex to Opus | The same, with Luna, Sol and Astra |
 
 On Automatic, one sentence at the foot of the list says which model does what. **More settings…**
 under it opens a card where **Change** opens a list for each of those four lines. Planning decides
-what gets built, so plans can be given a stronger model of their own, for example Fable; building,
-mapping and checking stay as they were.
+what gets built, so plans can be given a stronger model of their own; building, mapping and checking
+stay as they were. A real example is something you wait for, and the map already tells the agent
+where each block's code is, so it goes to the quicker model.
 
-Pick **Fable**, **Opus**, **Sonnet** or **Haiku** instead and that one model does every task, with
-no task sized up first. **As Claude Code is set** leaves the model to your own Claude Code setting.
+Pick one model instead, such as **Opus** or **GPT-6.3-Astra**, and it does every task, with no task
+sized up first. **As Claude Code is set** (or **As Codex is set**) leaves the model to your own
+setting.
+
+Codex's models are the ones your Codex says it has, each with what Codex says it is good for. The
+canvas asks for them when it opens, so a new one is there as soon as Codex offers it, and Automatic
+always takes the newest of a kind. The newest of each kind are in sight; the rest are behind **Older
+models**. This needs Codex 0.169 or later: an older one works in a terminal only, and may offer
+nothing but **As Codex is set**.
+
+#### Effort
+
+![The Effort list open with Codex at work on GPT-6.3-Astra: Default, Low, Medium, High, Extra high, Max, Ultra and Persistent](pictures/effort.png)
 
 **Effort** is how hard the model thinks about each task: **Low**, **Medium**, **High**, **Extra
 high** or **Max**. More effort thinks longer, so a task takes longer and uses more of your plan.
-The list starts on **Default**, which leaves the effort as Claude Code itself is set. The effort
-you pick goes with each task the canvas starts and with nothing else: your own Claude Code setting
-is not changed.
+The list starts on **Default**, which leaves the effort as the agent itself is set.
 
-A real example is something you wait for, and the map already tells the agent where each block's
-code is, so on Automatic it goes to the quicker model.
+With Codex, how far it goes depends on the model, and some go two steps further:
 
-In each chat, each model keeps its own conversation with Claude Code, and later tasks for that model
+- **Ultra**: Codex may split a task among several helpers that work at the same time.
+- **Persistent**: Codex goes on by itself until it finds nothing left to improve, for hours and up to
+  a day. This uses far more of your plan than anything else on the list. Only building goes on like
+  this; maps, plans, checks and examples get **Max**. Keep VS Code open while it works: closing the
+  window stops the task. **Stop** ends it at any moment, and what it has written by then stays.
+
+A model that does not go as far as the level you picked gets the most it has, and the list shows
+which that is.
+
+The model and the effort you pick go with each task the canvas starts and with nothing else: your own
+settings in Claude Code or Codex are not changed. A task in the background takes what is picked at
+that moment, also when it carries on an earlier conversation. A terminal that is already open keeps
+what it started with, because changing it there would change your default everywhere.
+
+#### What the agent remembers
+
+In each chat, each model keeps its own conversation with the agent, and later tasks for that model
 in that chat carry it on, also after VS Code was closed and opened again. A task for one model is
 first told, in a few lines, what you asked the others since it last took part and what they
-answered, so a request can refer to what went before whichever model did it. If Claude Code no
-longer has a conversation (it keeps them for some weeks), the task starts a new one and is told the
-latest of the chat the same way; one of its steps says so. **Draw what is inside** is the exception:
-each block is drawn in a conversation of its own, so that what was read for one part of a large
-project is not carried along, and paid for again, with the next. Those tasks are shown in the chat
-and are not part of what the agent remembers. The model and the effort are only set when a session
-starts, because changing either inside a running Claude Code session would change your default for
-every session. A task in the background takes what is set at that moment, also when it carries on an
-earlier conversation; a terminal that is already open keeps the effort it started with.
+answered, so a request can refer to what went before whichever model did it. That holds across the
+two agents as well: switch from one to the other in the middle of a chat and it goes on, with a
+name beside each answer that was the other one's.
 
-#### With Codex
-
-**Model** starts on **As Codex is set**, which leaves the model to your own Codex setting. Below it
-are the models your Codex has, each with what Codex says it is good for. The canvas asks Codex for
-them when it opens, so a new one is there as soon as Codex offers it. The newest of each kind are in
-sight; the rest are behind **Older models**.
-
-**Effort** starts on **Default**, as Codex is set. How far it goes depends on the model: from **Low**
-to **Extra high**, to **Max** or, for some, to **Ultra**, where Codex has helpers share the work. A
-model that does not go as far as the level you picked gets the most it has, and the list shows which
-that is. Codex's own **Persistent**, which lets it go on by itself for hours, is not offered.
-
-There is no Automatic: the model you pick does every task. Both choices go with the next terminal the
-canvas opens and with nothing else: your own Codex settings are not changed, and a terminal that is
-already open keeps what it started with. A Codex too old to say which models it has offers only **As
-Codex is set**; update it, or name a model under **Settings → VibeCanvas**.
+If the agent no longer has a conversation (each keeps them for a while), the task starts a new one
+and is told the latest of the chat the same way; one of its steps says so. **Draw what is inside**
+is the exception: each block is drawn in a conversation of its own, so that what was read for one
+part of a large project is not carried along, and paid for again, with the next. Those tasks are
+shown in the chat and are not part of what the agent remembers.
 
 ### More settings
 
 **More settings…**, at the foot of the **Model** list, opens a card for the choices that are made
 once and then left alone: which agent to use, which model does which kind of task on Automatic,
-whether Claude Code works in the background or a terminal, and whether it may try what it builds.
-Every choice is a list. With Codex the card holds only the first of these. Like the model and the
-effort, these choices are saved as your VS Code user settings, so they are your defaults in every
-project. The same settings are under **Settings → VibeCanvas**, along with the location of each
-agent's program if it is not found automatically. A model the lists do not offer can be named there,
-by its full name, for each kind of task. A family name typed there with a slip in it, such as
-`fabel`, is read as the family that was meant. If Claude Code cannot use a model, because it does
-not exist or your plan does not include it, the task's card says so and nothing is changed.
+whether the agent works in the background or a terminal, and whether it may try what it builds. Every
+choice is a list, and each agent keeps its own models. Like the model and the effort, these choices
+are saved as your VS Code user settings, so they are your defaults in every project. The same
+settings are under **Settings → VibeCanvas**, along with the location of each agent's program if it
+is not found automatically. A model the lists do not offer can be named there, by its full name, for
+each kind of task. A Claude family name typed there with a slip in it, such as `fabel`, is read as
+the family that was meant, and a Codex one such as `astra` is the newest of that kind. If the agent
+cannot use a model, because it does not exist or your plan does not include it, the task's card says
+so and nothing is changed.
 
 ## Files
 
@@ -338,7 +351,9 @@ Starting an agent from the canvas writes three things to your project: `.vibecan
 (with `EXAMPLE_GUIDE.md` beside it), a short section in `CLAUDE.md` and `AGENTS.md` that points the
 agent at it, and a Claude Code hook in `.claude/settings.json`. The hook runs `.vibecanvas/check-map.sh` when Claude finishes a turn and
 sends it back once if source files are newer than the map. It keeps quiet while a real example is
-made in the background, because that task leaves the map alone.
+made in the background, because that task leaves the map alone. Codex needs no such file: when a task
+of its own has changed code and left the map behind, the canvas sends it back once, in the same
+conversation.
 
 Everything else lives in `.vibecanvas/` in your project:
 
@@ -372,9 +387,11 @@ What has and has not been tried:
 
 - Built and tested on macOS with Claude Code 2.1. It has not been run on Windows or Linux yet, nor
   on a folder opened over a remote connection (SSH, a container, WSL).
-- With Codex, what has been tried is the real program, version 0.177, against a stand-in for its
-  service: the list of its models, and starting a task and a follow-up on the model and the effort
-  that were picked. What its models then make of a map has not been tried.
+- With Codex, what has been tried is the real program, versions 0.177 and 0.178 on macOS, against a
+  stand-in for its service: working in the background, staying inside the project folder, carrying a
+  chat on, stopping, going back for the map, carrying on in a terminal, and every model and level of
+  effort being the one that was picked. What its models then make of a map, how long they take, and
+  a task that really goes on for hours have not been tried.
 - Turning a sketch into a plan has been tried with the real agent on two small sketches only: three
   blocks on an empty project, and two blocks drawn onto a map of twenty. Both plans kept every block
   drawn, under its name and where it was put. Larger sketches, and building from a plan of a whole
@@ -443,14 +460,15 @@ How it behaves:
   and anything written as HTML is shown as typed. A link to a web address opens in your browser
   and a link to a file of the project opens that file; any other link is shown as plain words.
 - A project's chats keep its last 200 requests between them; older ones drop off, the oldest
-  first. They hold what Claude Code did in the background. What goes on in a terminal (Codex,
-  Claude Code set to a terminal, or a task carried on there) is not part of them. A terminal left
+  first. They hold what the agents did in the background. What goes on in a terminal (an agent set
+  to work there, or a task carried on there) is not part of them. A terminal left
   open from before a **New chat**, or from before another chat was picked, stays open, and the
-  canvas no longer types into it. The chats belong to the folder as VS Code knows it: move or
-  rename the project folder and they start empty.
+  canvas no longer types into it. Codex can have a conversation open in one place only, so close
+  such a terminal before you go on with its chat; the canvas says so if you forget. The chats
+  belong to the folder as VS Code knows it: move or rename the project folder and they start empty.
 - While the agent works, its chat stays the one under way: another can be picked, or a new one
-  started, once it has finished. Deleting a chat removes it from the canvas. Claude Code's own
-  record of that conversation is not touched; it stays for as long as Claude Code keeps it.
+  started, once it has finished. Deleting a chat removes it from the canvas. The agent's own record
+  of that conversation is not touched; it stays for as long as the agent keeps it.
 - The longer a chat, the more the agent carries along with every task, so tasks get slower and
   use more of your plan. Start a **New chat** when you turn to something else. What a model is
   told of requests it took no part in is short: the newest eight, each cut to its start and its
@@ -486,9 +504,12 @@ How it behaves:
   file that is already in front does nothing more.
 - In a terminal, the canvas cannot see whether the agent is busy, waiting for permission or done,
   so nothing more can be asked from the map until that terminal is closed.
-- Background conversations are remembered until the VS Code window is reloaded.
+- A command that Codex's sandbox stopped may be missing from the steps: Codex does not always report
+  those. Its answer is where it says what it could not do.
+- **Continue in terminal** is there for the last task until the VS Code window is reloaded. After
+  that, the next request carries the same conversation on.
 - Sizing up a task is a judgement by a small model, so it can misjudge. Pick one model for every
   task in the agent settings when it matters.
-- The end-of-turn map check exists for Claude Code only, and not on Windows. Codex relies on the
-  instructions in `AGENTS.md`.
+- The look at the map at the end of a task exists for Claude Code on macOS and Linux, and for Codex
+  in the background. In a terminal, Codex relies on the instructions in `AGENTS.md`.
 - Only the first folder of a multi-root workspace is used.

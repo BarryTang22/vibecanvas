@@ -223,7 +223,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.deepStrictEqual(c.snapshot().agents, [{ id: 'claude', label: 'Claude Code' }]);
   assert.strictEqual(c.snapshot().agent, 'claude');
   assert.strictEqual(c.snapshot().agentRunning, false);
-  assert.strictEqual(c.snapshot().modelChoice, 'auto');
+  assert.strictEqual(c.snapshot().settings.model, 'auto');
   assert.ok(c.snapshot().sourceCount >= 2);
   const logged = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
   const terminals = () => vscode.window.terminals.map((t) => t.name).filter((n) => n.startsWith('VibeCanvas')).sort();
@@ -235,7 +235,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   const { startedAt, tookMs, ...firstActivity } = c.snapshot().activity;
   assert.ok(startedAt <= Date.now() && tookMs >= 0 && tookMs < 60000, 'the card can say how long the task took');
   assert.deepStrictEqual(firstActivity, {
-    title: 'Update the map', model: 'sonnet', running: false, steps: ['Read src/camera.py', 'Command: pytest'],
+    agent: 'claude', title: 'Update the map', model: 'sonnet', running: false, steps: ['Read src/camera.py', 'Command: pytest'],
     reply: 'All done.', error: '', denied: ['pytest'], canContinue: true,
   });
   assert.deepStrictEqual(terminals(), [], 'no terminal was opened');
@@ -356,8 +356,8 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.strictEqual(c.snapshot().settings.planModel, '', 'a value that is not a model name is not saved');
   await c.onMessage({ type: 'setSetting', key: 'planModel', value: 'fable' });
   await until('planning model saved', () => c.snapshot().settings.planModel === 'fable');
-  assert.strictEqual(c.agents.model('plan'), 'fable');
-  assert.strictEqual(c.agents.model('best'), 'opus');
+  assert.strictEqual(c.agents.model('claude', 'plan'), 'fable');
+  assert.strictEqual(c.agents.model('claude', 'best'), 'opus');
   c.agents.dismiss();
   const beforeFable = logged();
   await c.onMessage({ type: 'propose', text: 'Count the visits by day', inside: null });
@@ -366,7 +366,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.strictEqual(c.snapshot().activity.model, 'fable');
   await c.onMessage({ type: 'setSetting', key: 'planModel', value: '' });
   await until('planning model cleared', () => c.snapshot().settings.planModel === '');
-  assert.strictEqual(c.agents.model('plan'), 'opus', 'with none named, planning is left to the best model');
+  assert.strictEqual(c.agents.model('claude', 'plan'), 'opus', 'with none named, planning is left to the best model');
 
   // Effort: left alone, nothing is said about it and Claude Code keeps its own. Once the user picks
   // a level it goes with each task, for that task only, and the task's card says so.
@@ -394,27 +394,27 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   c.agents.dismiss();
   // A level typed by hand into the settings file that is not one of the levels is ignored rather than passed on.
   await vscode.workspace.getConfiguration('vibecanvas').update('effort', '--dangerously-skip-permissions', vscode.ConfigurationTarget.Global);
-  assert.strictEqual(c.agents.effort, '');
+  assert.strictEqual(c.agents.effort('claude', 'opus'), '');
   assert.strictEqual(c.snapshot().settings.effort, 'auto');
   await c.onMessage({ type: 'setSetting', key: 'effort', value: 'auto' });
   await until('effort left to Claude Code again', () => vscode.workspace.getConfiguration('vibecanvas').get('effort') === 'auto');
-  assert.strictEqual(c.agents.effort, '');
+  assert.strictEqual(c.agents.effort('claude', 'opus'), '');
 
   // A family name typed with a slip in it (in the settings file, or in the boxes an earlier version
   // had) is read as the family that was meant. A full model name is left exactly as it is.
   const saved = vscode.workspace.getConfiguration('vibecanvas');
   const everywhere = vscode.ConfigurationTarget.Global;
   await saved.update('claude.bestModel', 'fabel', everywhere);
-  assert.strictEqual(c.agents.model('best'), 'fable');
+  assert.strictEqual(c.agents.model('claude', 'best'), 'fable');
   assert.strictEqual(c.snapshot().settings.bestModel, 'fable', 'the Agent panel shows the model that will really be used');
   await saved.update('claude.planModel', 'Sonet', everywhere);
-  assert.strictEqual(c.agents.model('plan'), 'sonnet');
+  assert.strictEqual(c.agents.model('claude', 'plan'), 'sonnet');
   await saved.update('claude.bestModel', 'claude-opus-5-5', everywhere);
-  assert.strictEqual(c.agents.model('best'), 'claude-opus-5-5');
+  assert.strictEqual(c.agents.model('claude', 'best'), 'claude-opus-5-5');
   await saved.update('claude.bestModel', undefined, everywhere);
   await saved.update('claude.planModel', undefined, everywhere);
   await saved.update('model', 'fabel', everywhere);
-  assert.strictEqual(c.snapshot().modelChoice, 'fable');
+  assert.strictEqual(c.snapshot().settings.model, 'fable');
   c.agents.dismiss();
   const beforeSlip = logged();
   await c.onMessage({ type: 'runAgent', task: 'sync' });
@@ -426,13 +426,13 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   // A model Claude Code does not know, or the plan does not include: the card says so in plain words
   // and where to change it, in place of Claude Code's own advice to "run --model".
   await saved.update('model', 'nosuchmodel', everywhere);
-  assert.strictEqual(c.snapshot().modelChoice, 'nosuchmodel');
+  assert.strictEqual(c.snapshot().settings.model, 'nosuchmodel');
   c.agents.dismiss();
   await c.onMessage({ type: 'runAgent', task: 'sync' });
   await until('refused model reported', () => c.snapshot().activity && c.snapshot().activity.error && !c.snapshot().activity.running);
   assert.strictEqual(c.snapshot().activity.error, 'Claude Code cannot use the model "nosuchmodel": there may be no model of that name, or your plan may not include it. Pick another model in the bar below the map.');
   await saved.update('model', undefined, everywhere);
-  assert.strictEqual(c.snapshot().modelChoice, 'auto');
+  assert.strictEqual(c.snapshot().settings.model, 'auto');
   c.agents.dismiss();
 
   // Check: the agent tries the system inside its sandbox, then says how each block did.
@@ -952,7 +952,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   const sized = logged().split('CLASSIFY:').length;
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'haiku' });
   assert.strictEqual(vscode.workspace.getConfiguration('vibecanvas').get('model'), 'haiku', 'saved as a VS Code setting');
-  assert.strictEqual(c.snapshot().modelChoice, 'haiku');
+  assert.strictEqual(c.snapshot().settings.model, 'haiku');
   await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add totals' });
   await until('session started on the chosen model', () => /ARGS:--model haiku This project uses VibeCanvas[\s\S]*Add totals/.test(logged()));
   assert.strictEqual(logged().split('CLASSIFY:').length, sized);
@@ -965,7 +965,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   // A model that is already at work for another kind of task is the same session: Opus picked for
   // everything carries on in the terminal that complex tasks opened.
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'opus' });
-  assert.strictEqual(c.snapshot().modelChoice, 'opus');
+  assert.strictEqual(c.snapshot().settings.model, 'opus');
   fs.writeFileSync(log, '');
   await c.onMessage({ type: 'runAgent', task: 'sync' });
   await until('typed into the Opus session', () => /LINE:.*back in step with the code/.test(logged()));
@@ -974,15 +974,14 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
 
   // A choice saved by an earlier version, which knew three levels in place of names, still holds.
   await vscode.workspace.getConfiguration('vibecanvas').update('model', 'balanced', vscode.ConfigurationTarget.Global);
-  assert.strictEqual(c.snapshot().modelChoice, 'sonnet');
   assert.strictEqual(c.snapshot().settings.model, 'sonnet');
   await vscode.workspace.getConfiguration('vibecanvas').update('model', 'fast', vscode.ConfigurationTarget.Global);
-  assert.strictEqual(c.snapshot().modelChoice, 'haiku');
+  assert.strictEqual(c.snapshot().settings.model, 'haiku');
 
   // The effort and the model go to a new session when it starts, and its terminal is named after both.
   await c.onMessage({ type: 'setSetting', key: 'effort', value: 'xhigh' });
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'fable' });
-  await until('model and effort saved', () => c.snapshot().modelChoice === 'fable' && c.snapshot().settings.effort === 'xhigh');
+  await until('model and effort saved', () => c.snapshot().settings.model === 'fable' && c.snapshot().settings.effort === 'xhigh');
   await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a weekly total' });
   await until('session started with the model and the effort', () => /ARGS:--model fable --effort xhigh This project uses VibeCanvas[\s\S]*Add a weekly total/.test(logged()));
   assert.ok(terminals().includes('VibeCanvas: Claude Code (fable, xhigh)'));
@@ -992,7 +991,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   // Left as Claude Code itself is set: no model is named at all.
   await c.onMessage({ type: 'setSetting', key: 'effort', value: 'auto' });
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'default' });
-  await until('left to Claude Code', () => c.snapshot().modelChoice === 'default' && c.snapshot().settings.effort === 'auto');
+  await until('left to Claude Code', () => c.snapshot().settings.model === 'default' && c.snapshot().settings.effort === 'auto');
   await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a monthly total' });
   await until('session started with no model named', () => /ARGS:This project uses VibeCanvas[\s\S]*Add a monthly total/.test(logged()));
   assert.ok(terminals().includes('VibeCanvas: Claude Code'));
@@ -1001,10 +1000,10 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   // What is not a model's name is not saved, and a name typed by hand that is not one is ignored.
   await c.onMessage({ type: 'setSetting', key: 'model', value: '--dangerously-skip-permissions' });
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'opus; rm -rf' });
-  assert.strictEqual(c.snapshot().modelChoice, 'default');
+  assert.strictEqual(c.snapshot().settings.model, 'default');
   await vscode.workspace.getConfiguration('vibecanvas').update('model', '--dangerously-skip-permissions', vscode.ConfigurationTarget.Global);
-  assert.strictEqual(c.agents.chosenModel, null);
-  assert.strictEqual(c.snapshot().modelChoice, 'auto', 'tasks are matched to models again');
+  assert.strictEqual(c.agents.chosenModel('claude'), null);
+  assert.strictEqual(c.snapshot().settings.model, 'auto', 'tasks are matched to models again');
   await c.onMessage({ type: 'setSetting', key: 'model', value: 'auto' });
   await until('back on automatic', () => vscode.workspace.getConfiguration('vibecanvas').get('model') === 'auto');
 
@@ -1026,7 +1025,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
 
   // A model setting that is not a plain model name is ignored rather than passed to the program.
   await vscode.workspace.getConfiguration('vibecanvas').update('claude.balancedModel', '--dangerously-skip-permissions', vscode.ConfigurationTarget.Global);
-  assert.strictEqual(c.agents.model('balanced'), '');
+  assert.strictEqual(c.agents.model('claude', 'balanced'), '');
   await vscode.workspace.getConfiguration('vibecanvas').update('claude.balancedModel', undefined, vscode.ConfigurationTarget.Global);
 
   // Closing the terminals ends the sessions.
@@ -1036,123 +1035,444 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   };
   await closeTerminals();
 
-  // ---- Codex, with a stand-in that says which models it has and records what it is started with ----
-  const codexLog = path.join(path.dirname(root), 'codex.log');
-  const heard = () => (fs.existsSync(codexLog) ? fs.readFileSync(codexLog, 'utf8') : '');
-  const codexModel = (slug, description, priority, levels) => ({
-    slug, display_name: slug.toUpperCase(), description, visibility: 'list', priority, upgrade: null,
-    supported_reasoning_levels: levels.split(' ').map((effort) => ({ effort, description: '' })),
-    // The real list is long, for all that Codex tells each model about itself.
-    base_instructions: 'x'.repeat(700000),
-  });
-  const catalogue = path.join(path.dirname(root), 'codex-models.json');
-  fs.writeFileSync(catalogue, JSON.stringify({ models: [
-    codexModel('gpt-6.3-astra', 'Our most capable and intuitive model.', 2, 'low medium high xhigh max ultra persistent'),
-    codexModel('gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.', 1, 'low medium high xhigh max ultra'),
-    codexModel('gpt-6-luna', 'Fast and affordable model for easier tasks.', 3, 'low medium high xhigh max'),
-  ] }));
-  const standIn = (name, answer) => {
-    const file = path.join(path.dirname(root), name);
-    fs.writeFileSync(
-      file,
-      `#!/bin/sh
+  // ---- Codex, with a stand-in that answers, works and fails the way the real one does (its lines were recorded from Codex 0.177) ----
+  // (In a function of its own, so that the names it uses stay in there.)
+  const codexAtWork = async () => {
+    const codexLog = path.join(path.dirname(root), 'codex.log');
+    const heard = () => (fs.existsSync(codexLog) ? fs.readFileSync(codexLog, 'utf8') : '');
+    /** What it has been asked since the last time this was called. */
+    let upTo = 0;
+    const since = () => {
+      const all = heard();
+      const part = all.slice(upTo);
+      upTo = all.length;
+      return part;
+    };
+    const codexModel = (slug, description, priority, levels) => ({
+      slug, display_name: slug.toUpperCase(), description, visibility: 'list', priority, upgrade: null,
+      supported_reasoning_levels: levels.split(' ').map((effort) => ({ effort, description: '' })),
+      // The real list is long, for all that Codex tells each model about itself.
+      base_instructions: 'x'.repeat(700000),
+    });
+    const catalogue = path.join(path.dirname(root), 'codex-models.json');
+    fs.writeFileSync(catalogue, JSON.stringify({ models: [
+      codexModel('gpt-6.3-astra', 'Our most capable and intuitive model.', 2, 'low medium high xhigh max ultra persistent'),
+      codexModel('gpt-6.2-astra', 'The one before it.', 4, 'low medium high xhigh max ultra'),
+      codexModel('gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.', 1, 'low medium high xhigh max ultra'),
+      codexModel('gpt-6-luna', 'Fast and affordable model for easier tasks.', 3, 'low medium high xhigh max'),
+    ] }));
+    // The tools of its own the user has given it. The canvas asks for them by name before each task.
+    const tools = path.join(path.dirname(root), 'codex-tools.json');
+    fs.writeFileSync(tools, JSON.stringify([{ name: 'browser', enabled: true }, { name: 'io.github.someone/notes', enabled: true }]));
+    const standIn = (name, answer, version = '0.177.4') => {
+      const file = path.join(path.dirname(root), name);
+      fs.writeFileSync(
+        file,
+        `#!/bin/sh
+say() { printf '%s\\n' "$1"; }
+if [ "$1" = "--version" ]; then say 'codex-cli ${version}'; exit 0; fi
 if [ "$1 $2" = "debug models" ]; then echo ASKED >> '${codexLog}'; ${answer}; fi
+if [ "$1 $2" = "mcp list" ]; then
+  printf 'LOOK:%s|%s\\n' "$*" "$PWD" >> '${codexLog}'
+  if grep -q broken '${tools}'; then echo "Error: config.toml:3:1: expected a value" >&2; exit 1; fi
+  cat '${tools}'; exit 0
+fi
+if [ "$1" = "exec" ]; then
+  prompt=$(cat)
+  case "$*" in *--ephemeral*)
+    printf 'CLASSIFY:%s|%s\\n' "$*" "$PWD" >> '${codexLog}'
+    case "\${prompt##*Task: }" in *[Rr]ename*) echo simple ;; *) echo complex ;; esac
+    exit 0 ;;
+  esac
+  printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${codexLog}'
+  say 'Reading prompt from stdin...' >&2
+  # A conversation that is no longer there, one that has outgrown its model, and an account that is not signed in.
+  case "$*" in *"resume 00000000-gone"*)
+    say 'Error: thread/resume: thread/resume failed: no rollout found for thread id 00000000-gone (code -32600)' >&2; exit 1 ;;
+  *"resume 00000000-open"*)
+    say 'warning: Untrusted project-local configuration is disabled.' >&2
+    say 'Error: thread/resume: thread/resume failed: thread 00000000-open already has an active writer (code -32600)' >&2; exit 1 ;;
+  esac
+  case "$*" in *"resume 00000000-long"*)
+    say '{"type":"thread.started","thread_id":"00000000-long"}'
+    say '{"type":"turn.started"}'
+    say '{"type":"error","message":"Codex ran out of room in the model'"'"'s context window. Start a new thread or clear earlier history before retrying."}'
+    say '{"type":"turn.failed","error":{"message":"Codex ran out of room in the model'"'"'s context window. Start a new thread or clear earlier history before retrying."}}'
+    exit 1 ;;
+  esac
+  task=\${prompt##*Now the task itself.}
+  case "$task" in *"not signed in"*) say 'Error: Not logged in. Run \`codex login\` to sign in.' >&2; exit 1 ;; esac
+  case "$*" in *"resume "*) id=$(printf '%s' "$*" | sed 's/.*resume \\([^ ]*\\).*/\\1/') ;; *) id=01-codex-$(grep -c '^BG:' '${codexLog}') ;; esac
+  say '{"type":"thread.started","thread_id":"'"$id"'"}'
+  say '{"type":"turn.started"}'
+  case "$task" in *"model is refused"*)
+    say '{"type":"error","message":"{\\"detail\\":\\"The '"'"'gpt-6.3-astra'"'"' model is not supported when using Codex with a ChatGPT account.\\"}"}'
+    say '{"type":"turn.failed","error":{"message":"{\\"detail\\":\\"The '"'"'gpt-6.3-astra'"'"' model is not supported when using Codex with a ChatGPT account.\\"}"}}'
+    exit 1 ;;
+  esac
+  say '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I will look at the camera first.","phase":"commentary"}}'
+  say '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc '"'"'cat src/camera.py'"'"'","aggregated_output":"","exit_code":null,"status":"in_progress"}}'
+  case "$task" in *"no internet here"*) say '{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion)"}' ;; esac
+  case "$task" in *slow*) sleep 30 ;; esac
+  say '{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc '"'"'cat src/camera.py'"'"'","aggregated_output":"print","exit_code":0,"status":"completed"}}'
+  # Code that is changed here, with no look at the map afterwards.
+  case "$task" in *"and forget the map"*) printf '# more\\n' >> src/camera.py ;; esac
+  case "$task" in *"changed after the map"*)
+    # Sent back to the map: it writes it, now that it is told to.
+    touch .vibecanvas/graph.json
+    say '{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"'"$PWD"'/.vibecanvas/graph.json","kind":"update"}],"status":"completed"}}'
+    say '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"The map is in step again.","phase":"final_answer"}}'
+    say '{"type":"turn.completed","usage":{}}'
+    exit 0 ;;
+  esac
+  say '{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc pytest","aggregated_output":"","exit_code":null,"status":"in_progress"}}'
+  say '{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"All **done** by Codex.","phase":"final_answer"}}'
+  say '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+  exit 0
+fi
 printf 'ARGS:%s\\n' "$*" >> '${codexLog}'
 stty -icanon 2>/dev/null
 while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
 `,
-      { mode: 0o755 }
-    );
-    return file;
+        { mode: 0o755 }
+      );
+      return file;
+    };
+    const setting = (name, value) => vscode.workspace.getConfiguration('vibecanvas').update(name, value, vscode.ConfigurationTarget.Global);
+    const codexPath = standIn('fake-codex', `cat '${catalogue}'; exit 0`);
+    await setting('runAgentIn', 'background');
+    await setting('codexPath', codexPath);
+    await until('both agents found', () => c.snapshot().agents.length === 2);
+    assert.ok(c.panel, 'the canvas is open');
+    await c.onMessage({ type: 'ready' });
+    await sleep(300);
+    assert.strictEqual(c.snapshot().agent, 'claude');
+    assert.strictEqual(heard(), '', 'an agent that is not used is asked nothing');
+    assert.strictEqual(c.snapshot().codexModels, null);
+
+    // Once Codex is the one at work it is asked which models it has, and the canvas can offer them.
+    await c.onMessage({ type: 'setSetting', key: 'agent', value: 'codex' });
+    await until('Codex has said which models it has', () => c.snapshot().agent === 'codex' && c.snapshot().codexModels);
+    assert.deepStrictEqual(c.snapshot().codexModels.map((m) => [m.id, m.label, m.hint, m.efforts.at(-1), m.older]), [
+      ['gpt-6.2-sol', 'GPT-6.2-SOL', 'fast, go-to model for coding and everyday work', 'ultra', false],
+      ['gpt-6.3-astra', 'GPT-6.3-ASTRA', 'most capable and intuitive model', 'persistent', false],
+      ['gpt-6-luna', 'GPT-6-LUNA', 'fast and affordable model for easier tasks', 'max', false],
+      ['gpt-6.2-astra', 'GPT-6.2-ASTRA', 'one before it', 'ultra', true],
+    ]);
+    assert.ok(!/^(ARGS|BG|LOOK):/m.test(since()), 'asking is not starting a task');
+    // As with Claude Code, tasks are matched to models until one is picked: by kind, so that a newer model of a kind takes over by itself.
+    const shown = (...keys) => keys.map((key) => c.snapshot().settings[key]);
+    assert.deepStrictEqual(shown('codexModel', 'codexEffort', 'codexBestModel', 'codexPlanModel', 'codexBalancedModel', 'codexFastModel'), ['auto', 'auto', 'astra', '', 'sol', 'luna']);
+    assert.deepStrictEqual(['best', 'plan', 'balanced', 'fast'].map((tier) => c.agents.model('codex', tier)), ['gpt-6.3-astra', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna']);
+    assert.strictEqual(c.snapshot().background, true, 'it works in the background, like Claude Code');
+
+    // The map was written an hour ago, and since then nothing has changed in the one file these tasks touch.
+    // (Others have changed, and one more has a time that is still to come: neither is any task's doing here.)
+    const mapFile = path.join(dir, 'graph.json');
+    const cameraPy = path.join(root, 'src', 'camera.py');
+    const asItWas = fs.readFileSync(cameraPy, 'utf8');
+    const anHourAgo = new Date(Date.now() - 3600e3);
+    const tidy = () => {
+      fs.writeFileSync(cameraPy, asItWas);
+      for (const file of [cameraPy, mapFile]) fs.utimesSync(file, anHourAgo, anHourAgo);
+    };
+    tidy();
+    const tomorrow = new Date(Date.now() + 24 * 3600e3);
+    fs.utimesSync(path.join(root, 'src', 'extra.py'), tomorrow, tomorrow);
+
+    // A chat of its own, and the first task in it: in the background, shut inside the project folder, with its progress on the canvas.
+    const before = c.agents.chat.chat;
+    await c.onMessage({ type: 'newChat' });
+    const talk = () => c.agents.chat.turns;
+    /** Runs one task to its end and gives back its card. */
+    const ended = async (title, ask) => {
+      c.agents.dismiss();
+      await ask();
+      await until(`“${title}” finished`, () => c.snapshot().activity && c.snapshot().activity.title === title && !c.snapshot().activity.running);
+      return c.snapshot().activity;
+    };
+    const ALONE = 'exec --json --skip-git-repo-check --ignore-rules --disable apps --disable plugins --config approval_policy=never --config web_search=disabled --config mcp_servers={"browser"={enabled=false},"io.github.someone/notes"={enabled=false}}';
+    const SHUT = '--sandbox workspace-write --config sandbox_workspace_write.network_access=false --config sandbox_workspace_write.writable_roots=[]';
+    const { startedAt: at1, tookMs: took1, ...card1 } = await ended('Update the map', () => c.onMessage({ type: 'runAgent', task: 'sync' }));
+    assert.deepStrictEqual(card1, {
+      agent: 'codex', title: 'Update the map', model: 'gpt-6.2-sol', running: false, steps: ['Read src/camera.py', 'Command: pytest'],
+      reply: 'All **done** by Codex.', error: '', denied: [], canContinue: true,
+    });
+    assert.ok(at1 <= Date.now() && took1 >= 0);
+    assert.deepStrictEqual(terminals(), [], 'no terminal was opened');
+    let said = since();
+    assert.ok(said.startsWith(`LOOK:mcp list --json --disable apps --disable plugins|${fs.realpathSync(root)}\n`), 'it is asked first which tools it has, so that each can be left out: ' + said.slice(0, 200));
+    assert.ok(said.includes(`\nBG:${ALONE} ${SHUT} --model gpt-6.2-sol -|This project uses VibeCanvas`), said.slice(0, 900));
+    // It reads with commands, so it cannot be kept from them: a task that is to change the map and nothing else is told not to run the project.
+    assert.match(said, /back in step[\s\S]*do not run the project/);
+    assert.ok(!said.includes('--effort') && !said.includes('reasoning_effort'), 'with no effort picked none is named');
+    assert.deepStrictEqual(talk().map((t) => [t.title, t.agent, t.model, t.reply, t.steps]), [['Update the map', 'codex', 'gpt-6.2-sol', 'All **done** by Codex.', ['Read src/camera.py', 'Command: pytest']]], 'and it is kept in the chat');
+    const firstTalk = (await onDisk()).held['codex:gpt-6.2-sol'].id;
+    assert.match(firstTalk, /^01-codex-\d+$/, 'with the conversation it can be carried on in');
+
+    // The next task for that model carries on the same conversation; it may try what it builds, so nothing is said against running the project.
+    const rename = await ended('Rename the alert', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the alert' }));
+    assert.deepStrictEqual([rename.model, rename.words, rename.error], ['gpt-6.2-sol', 'Rename the alert', '']);
+    said = since();
+    assert.match(said, /^CLASSIFY:exec --ephemeral --skip-git-repo-check --ignore-rules .*--config mcp_servers=\{"browser"=\{enabled=false\},[^ ]* --sandbox read-only --config notify=\[\] --model gpt-6-luna --config model_reasoning_effort=low -\|/m, 'the quickest model says how hard it is');
+    assert.ok(!said.match(/^CLASSIFY:.*\|(.*)$/m)[1].includes(root), 'outside the project');
+    assert.ok(said.includes(`BG:${ALONE} ${SHUT} --model gpt-6.2-sol resume ${firstTalk} -|This project uses VibeCanvas`), 'simple work goes to the same model, in the same conversation');
+    assert.ok(!said.includes('do not run the project'));
+
+    // A harder one goes to the strongest model, which is told what was said without it.
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'persistent' });
+    const weekly = await ended('Add a weekly total', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a weekly total' }));
+    assert.deepStrictEqual([weekly.model, weekly.effort], ['gpt-6.3-astra', 'persistent'], 'building is what goes on for hours where the user picked that');
+    said = since();
+    assert.ok(said.includes(`BG:${ALONE} ${SHUT} --model gpt-6.3-astra --config model_reasoning_effort=persistent -|Before the task, for your information.`), said.slice(0, 1200));
+    assert.match(said, /<user_asked>\nRename the alert\n<\/user_asked>\n<answer>\nAll \*\*done\*\* by Codex\.\n<\/answer>/);
+    // Anything else is done when it is done, and gets the most there is below that; a model that does not go so far gets the most it has.
+    const planned = await ended('Suggest where it fits: Count the visits', () => c.onMessage({ type: 'propose', text: 'Count the visits', inside: null }));
+    assert.deepStrictEqual([planned.model, planned.effort], ['gpt-6.3-astra', 'max']);
+    assert.match(since(), /--model gpt-6\.3-astra --config model_reasoning_effort=max resume 01-codex-\d+ -\|This project uses VibeCanvas[^\n]*BEFORE anything is built/, 'a conversation carried on is told the model and the effort again');
+    const onSol = await ended('Update the map', () => c.onMessage({ type: 'runAgent', task: 'sync' }));
+    assert.deepStrictEqual([onSol.model, onSol.effort], ['gpt-6.2-sol', 'max']);
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'auto' });
+    since();
+
+    // Both agents take part in one chat: each is told what went to the other, and what either did says who it was.
+    await c.onMessage({ type: 'setSetting', key: 'agent', value: 'claude' });
+    const beforeClaude = logged();
+    await ended('Update the map', () => c.onMessage({ type: 'runAgent', task: 'sync' }));
+    assert.match(logged().slice(beforeClaude.length), /<user_asked>\nAdd a weekly total\n<\/user_asked>\n<answer>\nAll \*\*done\*\* by Codex\./);
+    assert.strictEqual(talk().at(-1).agent, undefined, 'what is not marked was Claude Code');
+    await c.onMessage({ type: 'setSetting', key: 'agent', value: 'codex' });
+    await ended('Rename the door', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the door' }));
+    said = since();
+    assert.ok(said.includes(`--model gpt-6.2-sol resume ${firstTalk} -|Before the task, for your information.`), 'back with Codex the conversation it had is carried on');
+    assert.match(said, /<answer>\nAll done\.\n<\/answer>/, 'and it is told what Claude Code answered meanwhile');
+    const held = (await onDisk()).held;
+    assert.ok(held.sonnet.id === 'conv-1' && held['codex:gpt-6.2-sol'].id === firstTalk && held['codex:gpt-6.3-astra'], JSON.stringify(held));
+
+    // Another chat starts with nothing known, and going back carries the first one on.
+    const shared = c.agents.chat.chat;
+    await c.onMessage({ type: 'newChat' });
+    await ended('Rename the window', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the window' }));
+    said = since();
+    assert.ok(said.includes('--model gpt-6.2-sol -|This project uses VibeCanvas') && !said.includes('for your information'), 'a new chat is a new conversation');
+    await c.onMessage({ type: 'openChat', chat: shared });
+    await ended('Rename the roof', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the roof' }));
+    assert.ok(since().includes(`--model gpt-6.2-sol resume ${firstTalk} -|This project uses VibeCanvas`));
+
+    // A conversation Codex no longer has, or one that has outgrown its model, does not stand in the way: the task starts once more in a new one.
+    for (const lost of ['00000000-gone', '00000000-long']) {
+      c.agents.kept.held.set('codex:gpt-6.2-sol', { id: lost, seen: talk().at(-1).id });
+      const again = await ended('Rename the gate', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the gate' }));
+      assert.deepStrictEqual([again.error, again.reply, again.steps[0]], ['', 'All **done** by Codex.', 'Started a new conversation: the earlier one could not be carried on'], lost);
+      said = since();
+      assert.strictEqual(said.split('\nBG:').length - 1, 2, 'tried with it, then without');
+      assert.match(said.split('\nBG:')[2], /--model gpt-6\.2-sol -\|Before the task, for your information\.[\s\S]*Rename the roof/, 'and told in short what was said');
+      assert.match((await onDisk()).held['codex:gpt-6.2-sol'].id, /^01-codex-\d+$/);
+    }
+
+    // One that is open in a terminal or another window is not left behind for a new one: the user is told, and it is kept to be carried on.
+    const notOpen = (await onDisk()).held['codex:gpt-6.2-sol'].id;
+    c.agents.kept.held.set('codex:gpt-6.2-sol', { id: '00000000-open', seen: talk().at(-1).id });
+    const elsewhere = await ended('Rename the hedge', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the hedge' }));
+    assert.deepStrictEqual([elsewhere.error, elsewhere.steps], ['Codex still has this conversation open in a terminal or another window. Close it there, then ask again; or start a new chat.', []]);
+    assert.strictEqual(since().split('\nBG:').length - 1, 1, 'it was not tried again');
+    assert.strictEqual(c.agents.kept.held.get('codex:gpt-6.2-sol').id, '00000000-open');
+    c.agents.kept.held.set('codex:gpt-6.2-sol', { id: notOpen, seen: talk().at(-1).id });
+
+    // Stopped by the user: the card says so, and nothing of it is left running.
+    c.agents.dismiss();
+    await c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename it, slow' });
+    await until('the slow task is reading', () => c.snapshot().activity && c.snapshot().activity.running && c.snapshot().activity.steps.length === 1);
+    assert.strictEqual(c.snapshot().workingOn, 'camera', 'the block whose file it reads is the one it is working on');
+    assert.strictEqual(c.snapshot().agentRunning, true);
+    since();
+    await c.onMessage({ type: 'runAgent', task: 'sync' });
+    assert.strictEqual(since(), '', 'a second task is refused while one is running');
+    const working = c.agents.job.child.pid;
+    await c.onMessage({ type: 'stopAgent' });
+    await until('stopped', () => !c.snapshot().activity.running);
+    assert.deepStrictEqual([c.snapshot().activity.error, talk().at(-1).error], ['Stopped.', 'Stopped.']);
+    assert.throws(() => process.kill(-working, 0), 'everything it had started is gone');
+
+    // It changed code and forgot the map: it is sent back for it, once, and its answer is the one it gave.
+    tidy();
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'persistent' });
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6.3-astra' });
+    since();
+    const forgot = await ended('Change the camera and forget the map', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Change the camera and forget the map' }));
+    said = since();
+    assert.ok(!said.includes('CLASSIFY:'), 'with one model picked for everything nothing is sized up');
+    let runs = said.split('\nBG:').slice(1);
+    assert.strictEqual(runs.length, 2, said);
+    assert.match(runs[0], /--model gpt-6\.3-astra --config model_reasoning_effort=persistent resume (\S+) -\|/);
+    assert.match(runs[1], /--model gpt-6\.3-astra --config model_reasoning_effort=max resume \S+ -\|VibeCanvas: these source files changed[^\n]*\n {2}src\/camera\.py\nUpdate the map/, 'it is told which file, in the same conversation, and not for hours');
+    assert.strictEqual(/resume (\S+) -/.exec(runs[0])[1], /resume (\S+) -/.exec(runs[1])[1]);
+    assert.deepStrictEqual([forgot.reply, forgot.error, forgot.effort], ['All **done** by Codex.', '', 'persistent']);
+    assert.deepStrictEqual(forgot.steps.slice(-3), ['Went back to bring the map up to date', 'Read src/camera.py', 'Wrote .vibecanvas/graph.json']);
+    assert.strictEqual(talk().at(-1).reply, 'All **done** by Codex.');
+    // A task that must leave the map alone is not sent back to it, and neither is one that changed nothing.
+    tidy();
+    await ended('Show a real example', () => c.onMessage({ type: 'runAgent', task: 'trace', text: 'one that will change it and forget the map' }));
+    assert.strictEqual(since().split('\nBG:').length - 1, 1);
+    tidy();
+    await ended('Add a total', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a total' }));
+    assert.strictEqual(since().split('\nBG:').length - 1, 1);
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'auto' });
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'auto' });
+
+    // What goes wrong is said in words that help, and what it says while it waits for the internet is no failure.
+    const refused = await ended('Add this: model is refused', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Add this: model is refused' }));
+    assert.strictEqual(refused.error, 'Codex cannot use the model "gpt-6.3-astra": there may be no model of that name, or your plan may not include it. Pick another model in the bar below the map.');
+    const unsigned = await ended('Rename when not signed in', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename when not signed in' }));
+    assert.strictEqual(unsigned.error, 'Codex is not signed in. Open a terminal, type codex and sign in there once; then ask again here.');
+    const waited = await ended('Rename with no internet here', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename with no internet here' }));
+    assert.deepStrictEqual([waited.error, waited.steps], ['', ['Read src/camera.py', 'Waiting for the internet: Codex cannot reach its service', 'Command: pytest']]);
+    // While its tools are not known a task is not started: they would work outside the folder it is shut in.
+    fs.writeFileSync(tools, 'broken');
+    since();
+    const unknown = await ended('Rename with broken settings', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename with broken settings' }));
+    assert.match(unknown.error, /^Codex could not be started in the background\. .*config\.toml:3:1: expected a value/);
+    assert.ok(!since().includes('BG:'), 'it was not started');
+    fs.writeFileSync(tools, '[]');
+
+    // Told not to try what it builds, it is started all the same and asked not to run the project.
+    await c.onMessage({ type: 'setSetting', key: 'letAgentTry', value: 'no' });
+    since();
+    await ended('Rename the last one', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename the last one' }));
+    said = since();
+    assert.ok(said.includes('Rename the last one') && said.includes('do not run the project') && !said.includes('mcp_servers'));
+    await c.onMessage({ type: 'setSetting', key: 'letAgentTry', value: 'yes' });
+
+    // Once it could not say which models it has: the next task asks it again, so Automatic does not stay without them.
+    c.agents.codexModels = [];
+    assert.strictEqual(c.agents.model('codex', 'best'), '');
+    assert.strictEqual((await ended('Rename once more', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Rename once more' }))).model, 'gpt-6.2-sol');
+    assert.strictEqual(c.snapshot().codexModels.length, 4);
+
+    // Carried on in a terminal, where it can ask: the same conversation, with the model it was held with.
+    const lastTalk = (await onDisk()).held['codex:gpt-6.2-sol'].id;
+    await c.onMessage({ type: 'continueInTerminal' });
+    await until('the conversation is open in a terminal', () => heard().includes(`ARGS:resume --no-daemon --config approval_policy=on-request --sandbox workspace-write --model gpt-6.2-sol ${lastTalk}\n`));
+    assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol)']);
+    assert.ok(c.snapshot().activity === null && talk().at(-1).moved === true);
+    // A later task for that model goes there too, for as long as it is open.
+    await c.onMessage({ type: 'runAgent', task: 'sync' });
+    await until('typed into that terminal', () => /LINE:.*back in step with the code/.test(heard()));
+    await closeTerminals();
+    since();
+
+    // Automatic can be given other models, by kind or by full name, and planning one of its own.
+    await c.onMessage({ type: 'setSetting', key: 'codexPlanModel', value: 'sol' });
+    await c.onMessage({ type: 'setSetting', key: 'codexBestModel', value: 'gpt-6.2-astra' });
+    assert.deepStrictEqual(['best', 'plan'].map((tier) => c.agents.model('codex', tier)), ['gpt-6.2-astra', 'gpt-6.2-sol']);
+    assert.strictEqual((await ended('Suggest where it fits: Count the cats', () => c.onMessage({ type: 'propose', text: 'Count the cats', inside: null }))).model, 'gpt-6.2-sol');
+    await c.onMessage({ type: 'setSetting', key: 'codexBestModel', value: '' });
+    assert.strictEqual((await ended('Add a cat', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a cat' }))).model, '', 'left as Codex itself is set, no model is named');
+    assert.ok(since().includes(`${SHUT} -|`));
+    for (const name of ['codex.planModel', 'codex.bestModel']) await setting(name, undefined);
+
+    // In a terminal, for people who want to watch: what is picked goes to the session, whose terminal is named after it.
+    await c.onMessage({ type: 'setSetting', key: 'runAgentIn', value: 'terminal' });
+    assert.strictEqual(c.snapshot().background, false);
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'default' });
+    await c.onMessage({ type: 'runAgent', task: 'sync' });
+    await until('Codex started as it is set itself', () => /ARGS:This project uses VibeCanvas.*back in step/.test(heard()));
+    assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex']);
+    assert.strictEqual(c.snapshot().agentRunning, true);
+    await closeTerminals();
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6.2-sol' });
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'high' });
+    const kept = vscode.workspace.getConfiguration('vibecanvas');
+    assert.deepStrictEqual([kept.get('codex.model'), kept.get('codex.effort')], ['gpt-6.2-sol', 'high']);
+    assert.deepStrictEqual([kept.get('model'), kept.get('effort')], ['auto', 'auto'], 'what Claude Code is set to is left alone');
+    await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a weekly total' });
+    await until('Codex started with the model and the effort', () => /ARGS:--model gpt-6\.2-sol --config model_reasoning_effort=high This project uses VibeCanvas[\s\S]*Add a weekly total/.test(heard()));
+    assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol, high)']);
+    // That session keeps both: a later task for the same model is typed into it, whatever effort is picked by then, and no command goes with it.
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'ultra' });
+    await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a monthly total' });
+    await until('typed into the open session', () => /LINE:.*Add a monthly total/.test(heard()));
+    assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol, high)']);
+    assert.ok(!/LINE:\s*\//.test(heard()));
+    // Another model has a terminal of its own. This one does not go as far as Ultra, so it gets the most it has.
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6-luna' });
+    // A task that comes before Codex has said how far that is waits for the answer.
+    c.agents.codexModels = null;
+    await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a yearly total' });
+    await until('Codex started on the other model', () => /ARGS:--model gpt-6-luna --config model_reasoning_effort=max This project uses VibeCanvas[\s\S]*Add a yearly total/.test(heard()));
+    assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6-luna, max)', 'VibeCanvas: Codex (gpt-6.2-sol, high)']);
+    await closeTerminals();
+    // A session that goes on for hours by itself is for building: anything else for that model has one of its own.
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6.3-astra' });
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'persistent' });
+    since();
+    await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a daily total' });
+    await until('Codex started for hours', () => /ARGS:--model gpt-6\.3-astra --config model_reasoning_effort=persistent This project uses VibeCanvas[\s\S]*Add a daily total/.test(heard()));
+    await c.onMessage({ type: 'runAgent', task: 'sync' });
+    await until('and another for the map', () => /ARGS:--model gpt-6\.3-astra --config model_reasoning_effort=max This project uses VibeCanvas.*back in step/.test(heard()));
+    assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.3-astra, max)', 'VibeCanvas: Codex (gpt-6.3-astra, persistent)']);
+    await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add an hourly total' });
+    await until('the next thing to build goes to the first', () => /LINE:.*Add an hourly total/.test(heard()));
+    assert.strictEqual(terminals().length, 2);
+    await closeTerminals();
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6-luna' });
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'ultra' });
+
+    // What is no model's name, or no level of effort, is not saved; typed by hand, it is passed over.
+    await c.onMessage({ type: 'setSetting', key: 'codexModel', value: '--yolo' });
+    await c.onMessage({ type: 'setSetting', key: 'codexBestModel', value: 'astra --yolo' });
+    await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'endless' });
+    assert.deepStrictEqual(shown('codexModel', 'codexBestModel', 'codexEffort'), ['gpt-6-luna', 'astra', 'ultra']);
+    await setting('codex.model', '--yolo');
+    await setting('codex.bestModel', '--yolo');
+    await setting('codex.effort', 'high -c sandbox_mode=danger-full-access');
+    assert.deepStrictEqual([c.agents.chosenModel('codex'), c.agents.model('codex', 'best'), c.agents.effort('codex', 'gpt-6.2-sol', true)], [null, '', '']);
+    assert.deepStrictEqual(shown('codexModel', 'codexBestModel', 'codexEffort'), ['auto', '', 'auto']);
+    await setting('codex.bestModel', undefined);
+
+    // A Codex from before it could be asked: the model can still be named by hand, and the effort stays within what every model has.
+    await setting('codex.model', 'gpt-6.2-sol');
+    await setting('codex.effort', 'max');
+    await setting('codexPath', standIn('old-codex', `echo "error: unrecognized subcommand 'models'" >&2; exit 2`, '0.140.0'));
+    await until('the older Codex could not say', () => c.snapshot().codexModels && c.snapshot().codexModels.length === 0);
+    // In the background it would change what its user has it trust, so there it is not started at all.
+    await c.onMessage({ type: 'setSetting', key: 'runAgentIn', value: 'background' });
+    const old = await ended('Update the map', () => c.onMessage({ type: 'runAgent', task: 'sync' }));
+    assert.match(old.error, /^This version of Codex cannot work in the background\. Update Codex, or have it work in a terminal: /);
+    assert.ok(!/^(BG|LOOK):/m.test(since()));
+    await c.onMessage({ type: 'setSetting', key: 'runAgentIn', value: 'terminal' });
+    fs.writeFileSync(codexLog, '');
+    await c.onMessage({ type: 'runAgent', task: 'sync' });
+    await until('the older Codex started', () => /ARGS:--model gpt-6\.2-sol --config model_reasoning_effort=high This project/.test(heard()));
+    await closeTerminals();
+    // On Automatic it is left to its own settings: which model is the strongest is not known.
+    await setting('codex.model', undefined);
+    await c.onMessage({ type: 'runAgent', task: 'sync' });
+    await until('the older Codex started as it is set', () => /ARGS:--config model_reasoning_effort=high This project/.test(heard()));
+    await closeTerminals();
+    // A program that cannot be started at all is no answer either, and nothing else comes of it.
+    const broken = path.join(path.dirname(root), 'broken-codex');
+    fs.writeFileSync(broken, 'not a program', { mode: 0o755 });
+    await setting('codexPath', broken);
+    await until('the broken one is found', () => c.agents.found.get('codex') === broken);
+    await c.agents.askCodexModels();
+    assert.deepStrictEqual(c.snapshot().codexModels, []);
+
+    // The chats of these tasks are deleted one by one, with what either agent remembers of them; the first one is as it was left.
+    for (const { id } of c.agents.chat.chats) if (id !== before) c.agents.deleteChat(id);
+    await c.onMessage({ type: 'openChat', chat: before });
+    assert.deepStrictEqual(c.agents.chat.chats.map((x) => x.id), [before]);
+    assert.ok(!(await fs.promises.readFile(chatFile, 'utf8').then(() => onDisk()).then(JSON.stringify)).includes('codex'), 'nothing of them is left on disk');
+
+    // Back to Claude Code alone and a map just written, as the rest of this test has it.
+    for (const file of [cameraPy, path.join(root, 'src', 'extra.py'), mapFile]) fs.utimesSync(file, new Date(), new Date());
+    for (const name of ['codex.model', 'codex.effort']) await setting(name, undefined);
+    await setting('codexPath', '/nonexistent/codex');
+    await c.onMessage({ type: 'setSetting', key: 'agent', value: 'auto' });
+    await until('Claude Code alone again', () => c.snapshot().agents.length === 1 && c.snapshot().agent === 'claude');
+    console.log('CODEX: yes');
   };
-  const setting = (name, value) => vscode.workspace.getConfiguration('vibecanvas').update(name, value, vscode.ConfigurationTarget.Global);
-  await setting('codexPath', standIn('fake-codex', `cat '${catalogue}'; exit 0`));
-  await until('both agents found', () => c.snapshot().agents.length === 2);
-  assert.ok(c.panel, 'the canvas is open');
-  await c.onMessage({ type: 'ready' });
-  await sleep(300);
-  assert.strictEqual(c.snapshot().agent, 'claude');
-  assert.strictEqual(heard(), '', 'an agent that is not used is asked nothing');
-  assert.strictEqual(c.snapshot().codexModels, null);
-
-  // Once Codex is the one at work it is asked which models it has, and the canvas can offer them.
-  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'codex' });
-  await until('Codex has said which models it has', () => c.snapshot().agent === 'codex' && c.snapshot().codexModels);
-  assert.deepStrictEqual(c.snapshot().codexModels.map((m) => [m.id, m.label, m.hint, m.efforts.at(-1)]), [
-    ['gpt-6.2-sol', 'GPT-6.2-SOL', 'fast, go-to model for coding and everyday work', 'ultra'],
-    ['gpt-6.3-astra', 'GPT-6.3-ASTRA', 'most capable and intuitive model', 'ultra'],
-    ['gpt-6-luna', 'GPT-6-LUNA', 'fast and affordable model for easier tasks', 'max'],
-  ]);
-  assert.ok(!heard().includes('ARGS:'), 'asking is not starting a task');
-  assert.strictEqual(c.snapshot().modelChoice, null);
-
-  // With nothing picked, nothing is said about the model or the effort: Codex goes by its own settings.
-  assert.deepStrictEqual([c.snapshot().settings.codexModel, c.snapshot().settings.codexEffort], ['default', 'auto']);
-  await c.onMessage({ type: 'runAgent', task: 'sync' });
-  await until('Codex started as it is set itself', () => /ARGS:This project uses VibeCanvas.*back in step/.test(heard()));
-  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex']);
-  assert.strictEqual(c.snapshot().agentRunning, true);
-  await closeTerminals();
-
-  // What is picked is saved as a setting of its own and goes to the next session, whose terminal is named after it.
-  await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6.2-sol' });
-  await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'high' });
-  await until('saved', () => c.snapshot().settings.codexModel === 'gpt-6.2-sol' && c.snapshot().settings.codexEffort === 'high');
-  const kept = vscode.workspace.getConfiguration('vibecanvas');
-  assert.deepStrictEqual([kept.get('codex.model'), kept.get('codex.effort')], ['gpt-6.2-sol', 'high']);
-  assert.deepStrictEqual([kept.get('model'), kept.get('effort')], ['auto', 'auto'], 'what Claude Code is set to is left alone');
-  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a weekly total' });
-  await until('Codex started with the model and the effort', () => /ARGS:--model gpt-6\.2-sol --config model_reasoning_effort=high This project uses VibeCanvas[\s\S]*Add a weekly total/.test(heard()));
-  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol, high)']);
-  // That session keeps both: a later task for the same model is typed into it, whatever effort is picked by then, and no command goes with it.
-  await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'ultra' });
-  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a monthly total' });
-  await until('typed into the open session', () => /LINE:.*Add a monthly total/.test(heard()));
-  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6.2-sol, high)']);
-  assert.ok(!/LINE:\s*\//.test(heard()));
-
-  // Another model has a terminal of its own. This one does not go as far as Ultra, so it gets the most it has.
-  await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6-luna' });
-  await until('the other model saved', () => c.snapshot().settings.codexModel === 'gpt-6-luna');
-  // A task that comes before Codex has said how far that is waits for the answer.
-  c.agents.codexModels = null;
-  await c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a yearly total' });
-  await until('Codex started on the other model', () => /ARGS:--model gpt-6-luna --config model_reasoning_effort=max This project uses VibeCanvas[\s\S]*Add a yearly total/.test(heard()));
-  assert.deepStrictEqual(terminals(), ['VibeCanvas: Codex (gpt-6-luna, max)', 'VibeCanvas: Codex (gpt-6.2-sol, high)']);
-  await closeTerminals();
-
-  // What is no model's name, or no level of effort, is not saved; typed by hand, it is passed over.
-  await c.onMessage({ type: 'setSetting', key: 'codexModel', value: '--yolo' });
-  await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'persistent' });
-  assert.deepStrictEqual([c.snapshot().settings.codexModel, c.snapshot().settings.codexEffort], ['gpt-6-luna', 'ultra']);
-  await setting('codex.model', '--yolo');
-  await setting('codex.effort', 'high -c sandbox_mode=danger-full-access');
-  assert.deepStrictEqual([c.agents.codexModel, c.agents.codexEffort], ['', '']);
-  assert.deepStrictEqual([c.snapshot().settings.codexModel, c.snapshot().settings.codexEffort], ['default', 'auto']);
-
-  // A Codex from before it could be asked: the model can still be named by hand, and the effort stays within what every model has.
-  await setting('codex.model', 'gpt-6.2-sol');
-  await setting('codex.effort', 'max');
-  await setting('codexPath', standIn('old-codex', `echo "error: unrecognized subcommand 'models'" >&2; exit 2`));
-  await until('the older Codex could not say', () => c.snapshot().codexModels && c.snapshot().codexModels.length === 0);
-  fs.writeFileSync(codexLog, '');
-  await c.onMessage({ type: 'runAgent', task: 'sync' });
-  await until('the older Codex started', () => /ARGS:--model gpt-6\.2-sol --config model_reasoning_effort=high This project/.test(heard()));
-  await closeTerminals();
-  // A program that cannot be started at all is no answer either, and nothing else comes of it.
-  const broken = path.join(path.dirname(root), 'broken-codex');
-  fs.writeFileSync(broken, 'not a program', { mode: 0o755 });
-  await setting('codexPath', broken);
-  await until('the broken one is found', () => c.agents.found.get('codex') === broken);
-  await c.agents.askCodexModels();
-  assert.deepStrictEqual(c.snapshot().codexModels, []);
-
-  // Back to Claude Code alone, as the rest of this test has it.
-  for (const name of ['codex.model', 'codex.effort']) await setting(name, undefined);
-  await setting('codexPath', '/nonexistent/codex');
-  await c.onMessage({ type: 'setSetting', key: 'agent', value: 'auto' });
-  await until('Claude Code alone again', () => c.snapshot().agents.length === 1 && c.snapshot().agent === 'claude');
-  console.log('CODEX: yes');
+  await codexAtWork();
 
   // ---- closing the canvas gives its pane back ----
   const panes = () => vscode.window.tabGroups.all.map((g) => `${g.viewColumn}:${g.tabs.map((t) => t.label).join(',')}`).join(' | ');

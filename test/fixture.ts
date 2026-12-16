@@ -121,8 +121,8 @@ const codexModel = (slug: string, display_name: string, description: string, pri
 });
 /**
  * What Codex prints when it is asked for its models, a few of each sort: new and old, one that
- * has been followed up, one that is not for picking, and one with a way of working among its
- * levels that is no level of effort. They are not printed in the order its own picker has them in.
+ * has been followed up, one that is not for picking, and one that goes further than the others, to
+ * persistent. They are not printed in the order its own picker has them in.
  */
 export const codexCatalogue = {
   models: [

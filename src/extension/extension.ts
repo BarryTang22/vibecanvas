@@ -6,7 +6,7 @@ import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
 import * as T from '../shared/trace.ts';
 import { sharePage, sharedState } from '../shared/share.ts';
-import type { AgentId, AgentSettings, AgentTask, CanvasState, ModelChoice, SettingKey, Drift, Graph, Item, Layout, WebviewMessage } from '../shared/model.ts';
+import type { AgentId, AgentSettings, AgentTask, CanvasState, SettingKey, Drift, Graph, Item, Layout, WebviewMessage } from '../shared/model.ts';
 import { AgentRunner } from './agents.ts';
 import type { How, Tier } from './agents.ts';
 import * as agentGuide from './agentGuide.ts';
@@ -587,9 +587,9 @@ export class CanvasController implements vscode.Disposable {
       agents: this.agents.available,
       agent: this.agent,
       agentRunning: !!this.agent && (this.agents.has(this.agent) || this.agents.busy),
+      background: this.background,
       activity: this.agents.activity,
       settings: this.settings,
-      modelChoice: this.agent === 'claude' ? this.modelChoice : null,
       codexModels: this.agent === 'codex' ? this.agents.codexModels : null,
       sourceCount: this.sourceCount,
       proposal: this.proposal,
@@ -698,19 +698,26 @@ export class CanvasController implements vscode.Disposable {
       const value = cfg.get<string>(key, fallback) as T;
       return allowed.includes(value) ? value : fallback;
     };
-    const chosen = this.agents.chosenModel;
+    const chosen = (agent: AgentId) => {
+      const name = this.agents.chosenModel(agent);
+      return name === null ? 'auto' : name || 'default';
+    };
     return {
       agent: oneOf('agent', ['auto', 'claude', 'codex'] as const, 'auto'),
-      model: chosen === null ? 'auto' : chosen || 'default',
+      model: chosen('claude'),
       effort: oneOf('effort', M.EFFORTS, 'auto'),
       runAgentIn: oneOf('runAgentIn', ['background', 'terminal'] as const, 'background'),
       letAgentTry: oneOf('letAgentTry', ['yes', 'no'] as const, 'yes'),
-      bestModel: this.agents.model('best'),
-      balancedModel: this.agents.model('balanced'),
-      fastModel: this.agents.model('fast'),
-      planModel: this.agents.planModel,
-      codexModel: this.agents.codexModel || 'default',
+      bestModel: this.agents.modelSet('claude', 'best'),
+      balancedModel: this.agents.modelSet('claude', 'balanced'),
+      fastModel: this.agents.modelSet('claude', 'fast'),
+      planModel: this.agents.modelSet('claude', 'plan'),
+      codexModel: chosen('codex'),
       codexEffort: oneOf('codex.effort', M.CODEX_EFFORTS, 'auto'),
+      codexBestModel: this.agents.modelSet('codex', 'best'),
+      codexBalancedModel: this.agents.modelSet('codex', 'balanced'),
+      codexFastModel: this.agents.modelSet('codex', 'fast'),
+      codexPlanModel: this.agents.modelSet('codex', 'plan'),
     };
   }
 
@@ -722,8 +729,10 @@ export class CanvasController implements vscode.Disposable {
     if (this.panel && this.agent === 'codex') void this.agents.askCodexModels();
   }
 
-  get modelChoice(): ModelChoice {
-    return this.settings.model;
+  /** True when a task goes to the background: unless the user prefers a terminal, or the agent can only be left to work in one. */
+  private get background(): boolean {
+    const id = this.agent;
+    return !!id && this.agents.unwatched(id) && this.settings.runAgentIn !== 'terminal';
   }
 
   /** Saves one default from the canvas, after checking it is a value that setting can hold. */
@@ -740,9 +749,12 @@ export class CanvasController implements vscode.Disposable {
       balancedModel: M.MODEL_NAME,
       fastModel: M.MODEL_NAME,
       planModel: OPTIONAL_MODEL,
-      // default, or the name of a model.
       codexModel: M.MODEL_NAME,
       codexEffort: M.CODEX_EFFORTS,
+      codexBestModel: OPTIONAL_MODEL,
+      codexBalancedModel: M.MODEL_NAME,
+      codexFastModel: M.MODEL_NAME,
+      codexPlanModel: OPTIONAL_MODEL,
     };
     const rule = allowed[key];
     const text = typeof value === 'string' ? value.trim() : '';
@@ -751,7 +763,8 @@ export class CanvasController implements vscode.Disposable {
       this.post();
       return;
     }
-    const name = key === 'codexModel' ? 'codex.model' : key === 'codexEffort' ? 'codex.effort' : key.endsWith('Model') ? `claude.${key}` : key;
+    // Codex's own stand together under its name; of Claude Code's, only which model does what.
+    const name = key.startsWith('codex') ? `codex.${key[5].toLowerCase()}${key.slice(6)}` : key.endsWith('Model') ? `claude.${key}` : key;
     await vscode.workspace.getConfiguration('vibecanvas').update(name, text, vscode.ConfigurationTarget.Global);
     this.post();
   }
@@ -762,9 +775,10 @@ export class CanvasController implements vscode.Disposable {
    * words is sized up by the fast model first. When that cannot tell, the best model is used.
    */
   private async route(task: AgentTask | 'feedback', text: string): Promise<Tier> {
-    if (this.agent !== 'claude') return 'best';
+    const id = this.agent;
+    if (!id) return 'best';
     // A model the user picked does every task, with no sizing-up first.
-    if (this.modelChoice !== 'auto') return 'chosen';
+    if (this.agents.chosenModel(id) !== null) return 'chosen';
     // A real example is asked for with one press and waited for, so it goes to the quicker model:
     // the map already says where each block's code is, and the example says which steps were run.
     // So do the ways to run it: they are found in what the project says about itself.
@@ -772,10 +786,10 @@ export class CanvasController implements vscode.Disposable {
     if (task === 'map') return 'best';
     const verdict = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'VibeCanvas: sizing up the task' },
-      () => this.agents.classify(text)
+      () => this.agents.prepare(id).then(() => this.agents.classify(id, text))
     );
     const tier: Tier = verdict === 'simple' ? 'balanced' : 'best';
-    const name = this.agents.model(tier) || 'your default model';
+    const name = M.modelCalled(id, this.agents.model(id, tier), this.agents.codexModels) || 'your default model';
     vscode.window.setStatusBarMessage(
       verdict ? `VibeCanvas: ${verdict} task, using ${name}` : `VibeCanvas: could not size up the task, using ${name}`,
       8000
@@ -789,8 +803,9 @@ export class CanvasController implements vscode.Disposable {
    * always gets the strongest model the user has allowed: the planning model, or the best one.
    */
   private planTier(): Tier {
-    if (this.agent !== 'claude') return 'best';
-    return this.modelChoice !== 'auto' ? 'chosen' : this.agents.planTier;
+    const id = this.agent;
+    if (!id) return 'best';
+    return this.agents.chosenModel(id) !== null ? 'chosen' : this.agents.planTier(id);
   }
 
   /** The agent the canvas buttons use: the user's choice if it is installed, else the first one found. */
@@ -1008,7 +1023,7 @@ export class CanvasController implements vscode.Disposable {
         await this.undoChange();
         break;
       case 'getAgent':
-        await vscode.env.openExternal(vscode.Uri.parse('https://claude.com/claude-code'));
+        await vscode.env.openExternal(vscode.Uri.parse(msg.agent === 'codex' ? 'https://developers.openai.com/codex/cli' : 'https://claude.com/claude-code'));
         break;
       case 'setupAgent':
         await this.setupAgent();
@@ -1183,7 +1198,7 @@ export class CanvasController implements vscode.Disposable {
 
     if (via === 'agent') {
       const tier = await this.route('feedback', text);
-      if (await this.handToAgent('Apply the requests from the canvas', agentGuide.prompts.feedback, tier, 'build')) return;
+      if (await this.handToAgent('Apply the requests from the canvas', agentGuide.prompts.feedback, tier, 'build', { builds: true })) return;
     }
     await vscode.env.clipboard.writeText(agentGuide.prompts.feedback);
     vscode.window.showInformationMessage('VibeCanvas: prompt copied. Paste it into your coding agent.');
@@ -1246,7 +1261,7 @@ export class CanvasController implements vscode.Disposable {
     // Trying the system needs commands, like a build task; the restore point shows if it changed anything after all.
     // A real example changes neither code nor map, so the reminder about the map is kept out of it.
     await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' || task === 'run' ? 'map' : 'build', {
-      ...(task === 'build' ? { followUp: words, words } : {}),
+      ...(task === 'build' ? { builds: true, followUp: words, words } : {}),
       // A real example may name its case; the chat then shows those words under what was asked for.
       ...(task === 'trace' ? { leaveMap: true, ...(words ? { words, kind: title } : {}) } : {}),
     });
@@ -1377,7 +1392,7 @@ export class CanvasController implements vscode.Disposable {
     // Other changes the user marked on the canvas go along: "Build it" is the go-ahead for all of it.
     const more = this.items.some((i) => i.state === 'draft');
     if (more) await this.writeFeedback();
-    await this.handToAgent(`Build: ${ask.split('\n')[0].slice(0, 80)}`, agentGuide.prompts.buildProposal + (more ? agentGuide.prompts.alongside : ''), tier, 'build');
+    await this.handToAgent(`Build: ${ask.split('\n')[0].slice(0, 80)}`, agentGuide.prompts.buildProposal + (more ? agentGuide.prompts.alongside : ''), tier, 'build', { builds: true });
   }
 
   /** Removes one chat, once the user has said so. */
@@ -1400,24 +1415,41 @@ export class CanvasController implements vscode.Disposable {
   }
 
   /**
-   * Gives a task to the chosen agent. Claude Code runs in the background with its progress on
-   * the canvas, unless the user prefers a terminal or already has one open for that model; then
-   * the task goes there. Codex always runs in a terminal.
+   * What to tell an agent that has changed code since a task began and did not write the map after
+   * it. Null when the map is in step, or when there is none. The canvas looks for itself here: the
+   * check it puts into the project for Claude Code is a file there, which the agent could change.
    */
-  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', how: Omit<How, 'tryIt'> & { followUp?: string } = {}): Promise<boolean> {
+  private async mapBehind(since: number): Promise<string | null> {
+    const written = await this.mapTime();
+    if (!written) return null;
+    const { mtime } = await this.scan();
+    // A file with a time that is still to come says nothing about when it was changed.
+    const now = Date.now() + DRIFT_SLACK_MS;
+    const changed = [...mtime].filter(([file, time]) => time > since && time < now && time > written + DRIFT_SLACK_MS && M.isSource(file)).map(([file]) => file);
+    return changed.length ? agentGuide.prompts.behind(changed) : null;
+  }
+
+  /**
+   * Gives a task to the chosen agent. It works in the background with its progress on the canvas,
+   * unless the user prefers a terminal or already has one open for that model; then the task goes
+   * there.
+   */
+  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', how: Omit<How, 'tryIt' | 'mapBehind'> & { followUp?: string } = {}): Promise<boolean> {
     const { followUp, ...rest } = how;
     const id = this.agent;
+    // Which model this comes down to, and how far its effort goes, may be for the agent to say first.
+    if (id) await this.agents.prepare(id);
     if (id && reach === 'build' && !this.agents.busy) await this.beginChange(title);
-    if (id === 'claude' && this.settings.runAgentIn !== 'terminal' && !this.agents.has(id, tier)) {
+    if (id && this.background && !this.agents.has(id, tier, rest.builds)) {
       if (this.agents.busy) {
         vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
         return true;
       }
-      if (this.agents.background(title, prompt, tier, reach, { ...rest, tryIt: this.settings.letAgentTry === 'yes' })) return true;
+      if (this.agents.background(id, title, prompt, tier, reach, { ...rest, tryIt: this.settings.letAgentTry === 'yes', mapBehind: (since) => this.mapBehind(since) })) return true;
     }
     // An open terminal session has already read the guide, so it only needs the user's own words.
-    const typed = id && followUp && this.agents.has(id, tier) ? followUp : prompt;
-    if (id && (await this.agents.run(id, typed, tier))) return true;
+    const typed = id && followUp && this.agents.has(id, tier, rest.builds) ? followUp : prompt;
+    if (id && (await this.agents.run(id, typed, tier, rest.builds))) return true;
     vscode.window.showWarningMessage(
       'VibeCanvas could not find Claude Code or Codex on this machine. Install one, or set its location in the VibeCanvas settings.'
     );

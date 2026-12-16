@@ -1,7 +1,7 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import * as M from '../shared/model.ts';
-import type { Activity, LastChange } from '../shared/model.ts';
+import type { Activity, AgentId, LastChange } from '../shared/model.ts';
 import { clock, dayLabel } from '../shared/chat.ts';
 import type { Turn } from '../shared/chat.ts';
 import { linkTarget, parseProse, proseText } from '../shared/prose.ts';
@@ -142,7 +142,6 @@ export function Prose({ text }: { text: string }) {
 
 interface TaskProps {
   activity: Activity;
-  agentName: string;
   change: LastChange | null;
   /** The names of the blocks whose code the task changed. */
   names: string[];
@@ -150,11 +149,15 @@ interface TaskProps {
 
 export const activityState = (a: Activity) => (a.running ? 'running' : a.error ? 'failed' : 'done');
 
+const effortWords = (effort: string | undefined) => (effort ? `${(M.EFFORT_LABEL[effort as M.CodexEffort] ?? effort).toLowerCase()} effort` : '');
+/** Who does a task: the agent, with the model and, when the user set one, the effort it was started with. */
+function whoDoes(a: Activity): string {
+  const said = [a.model, effortWords(a.effort)].filter(Boolean).join(', ');
+  return M.AGENT_LABEL[a.agent] + (said ? ` (${said})` : '');
+}
+
 /** Who is working on what and for how long, with the button that stops it or puts it away. */
-function Head({ activity: a, agentName }: { activity: Activity; agentName: string }) {
-  // The model and, when the user set one, the effort this task was started with.
-  const said = [a.model, a.effort ? `${(M.EFFORT_LABEL[a.effort as M.Effort] ?? a.effort).toLowerCase()} effort` : ''].filter(Boolean).join(', ');
-  const who = agentName + (said ? ` (${said})` : '');
+function Head({ activity: a }: { activity: Activity }) {
   // While it works, the time is counted so a long task does not look stuck.
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -167,7 +170,7 @@ function Head({ activity: a, agentName }: { activity: Activity; agentName: strin
     <div className="head">
       <span className="dot" aria-hidden="true" />
       <span className="title">
-        <strong>{a.running ? `${who} is working` : a.error ? 'Stopped' : 'Done'}</strong>
+        <strong>{a.running ? `${whoDoes(a)} is working` : a.error ? 'Stopped' : 'Done'}</strong>
         <span className="task">{a.title}</span>
       </span>
       {time && <span className="time">{time}</span>}
@@ -208,16 +211,17 @@ const CONTINUE_TITLE = 'Opens this conversation in a VS Code terminal, where the
  * The small card over the map: what the agent is doing, or the first lines of what it answered.
  * It stays small. Pressing the answer opens the chat at the side, where there is room to read it.
  */
-export function ActivityCard({ activity: a, agentName, change, names, onRead }: TaskProps & { onRead(): void }) {
+export function ActivityCard({ activity: a, change, names, onRead }: TaskProps & { onRead(): void }) {
   const last = a.steps[a.steps.length - 1];
   // The first lines, as plain words: the marks the agent writes for headings and bold are not shown as typed.
   const start = useMemo(() => (a.reply ? proseText(parseProse(a.reply)) : ''), [a.reply]);
   return (
     <section id="activity" className={activityState(a)} aria-live="polite" aria-label="Agent activity">
-      <Head activity={a} agentName={agentName} />
+      <Head activity={a} />
       {a.running && <p className="now">{last ?? 'Starting…'}</p>}
       {a.error && <p className="problem">{a.error}</p>}
-      {!a.running && !a.error && start && (
+      {/* The answer is shown as soon as it is there, also while the agent still sees to the map. */}
+      {!a.error && start && (
         <button className="reply" type="button" onClick={onRead} title="Read it at the side, where there is room for it">
           <span>{start}</span>
         </button>
@@ -255,6 +259,7 @@ interface Said {
   title: string;
   words?: string;
   kind?: string;
+  agent?: AgentId;
   model: string;
   effort?: string;
   reply: string;
@@ -274,6 +279,7 @@ const saidNow = (a: Activity): Said => ({
   title: a.title,
   words: a.words,
   kind: a.kind,
+  agent: a.agent,
   model: a.model,
   effort: a.effort,
   reply: a.reply,
@@ -287,18 +293,18 @@ const saidNow = (a: Activity): Said => ({
 /**
  * One request and what came of it: what was asked, to the right, as the user's own words; under it
  * the answer laid out to be read, the commands the agent was not allowed to run, and, one press
- * further, every step it took. `children` is what only the newest request has: the way back.
- * `canContinue` says that this is the task which can still be carried on in a terminal.
+ * further, every step it took. `by` is the agent that did it, where that is not the one the canvas
+ * works with now. `children` is what only the newest request has: the way back. `canContinue` says
+ * that this is the task which can still be carried on in a terminal.
  */
-const TurnView = memo(function TurnView({ said: t, canContinue = false, children }: { said: Said; canContinue?: boolean; children?: ReactNode }) {
+const TurnView = memo(function TurnView({ said: t, by = '', canContinue = false, children }: { said: Said; by?: string; canContinue?: boolean; children?: ReactNode }) {
   const [stepsOpen, setStepsOpen] = useState(false);
   const [whole, setWhole] = useState(false);
   const asked = t.words ?? t.title;
   // Something long that was pasted in is cut to its start, so that the answer is not pushed out of sight.
   const long = asked.length > 700 || asked.split('\n').length > 12;
-  const effort = t.effort ? `${(M.EFFORT_LABEL[t.effort as M.Effort] ?? t.effort).toLowerCase()} effort` : '';
   const sent = t.at ? `${dayLabel(t.at, Date.now())}, ${clock(t.at)}` : '';
-  const when = [t.at ? clock(t.at) : '', t.tookMs !== undefined ? `took ${M.duration(t.tookMs)}` : ''].filter(Boolean).join(' · ');
+  const when = [by, t.at ? clock(t.at) : '', t.tookMs !== undefined ? `took ${M.duration(t.tookMs)}` : ''].filter(Boolean).join(' · ');
   const steps = (
     <ol className="steps">
       {t.steps.map((s, i) => (
@@ -308,7 +314,7 @@ const TurnView = memo(function TurnView({ said: t, canContinue = false, children
   );
   return (
     <div className={'turn' + (t.running ? ' running' : t.error ? ' failed' : '')}>
-      <div className={'ask' + (long && !whole ? ' cut' : '')} title={[sent, t.model, effort].filter(Boolean).join(' · ') || undefined}>
+      <div className={'ask' + (long && !whole ? ' cut' : '')} title={[sent, t.model, effortWords(t.effort)].filter(Boolean).join(' · ') || undefined}>
         {t.words && t.kind && <span className="kind">{t.kind}</span>}
         <span className="words">{asked}</span>
         {long && (
@@ -318,9 +324,11 @@ const TurnView = memo(function TurnView({ said: t, canContinue = false, children
         )}
       </div>
       <div className="answer">
-        {t.running && (t.steps.length ? steps : <p className="now">Starting…</p>)}
+        {t.running && !t.reply && (t.steps.length ? steps : <p className="now">Starting…</p>)}
         {t.error && <p className="problem">{t.error}</p>}
-        {!t.running && !t.error && t.reply && <Prose text={t.reply} />}
+        {!t.error && t.reply && <Prose text={t.reply} />}
+        {/* With its answer given, all it still does is see to the map. */}
+        {t.running && t.reply && <p className="now">{t.steps.at(-1)}</p>}
         {children}
         {t.denied.length > 0 && (
           <div className="denied">
@@ -422,15 +430,16 @@ export function ChatPanel(props: {
   }, [newest, running]);
   // While the agent works the newest step stays in sight, for a reader who is at the end.
   const stepCount = running ? a!.steps.length : 0;
+  const working = running && !a!.reply;
   useEffect(() => {
     const el = body.current;
-    if (!el || !running || !atEnd.current) return;
+    if (!el || !working || !atEnd.current) return;
     if (hidden) missed.current = true;
     else el.scrollTop = el.scrollHeight;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stepCount, running]);
+  }, [stepCount, working]);
   // An answer that arrives is read from its top. A reader who went back to something earlier is left there.
-  const answered = a && !running ? a.reply + a.error : '';
+  const answered = a && !working ? a.reply + a.error : '';
   useEffect(() => {
     if (!answered || !atEnd.current) return;
     if (hidden) missed.current = true;
@@ -442,12 +451,11 @@ export function ChatPanel(props: {
     const el = body.current;
     if (hidden || !el || !missed.current) return;
     missed.current = false;
-    if (running) el.scrollTop = el.scrollHeight;
+    if (working) el.scrollTop = el.scrollHeight;
     else toNewest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hidden]);
 
-  const said = a ? [a.model, a.effort ? `${(M.EFFORT_LABEL[a.effort as M.Effort] ?? a.effort).toLowerCase()} effort` : ''].filter(Boolean).join(', ') : '';
   const time = running && a!.startedAt ? M.duration(Math.max(0, now - a!.startedAt)) : '';
 
   const rows: ReactNode[] = [];
@@ -462,7 +470,7 @@ export function ChatPanel(props: {
       );
     }
     rows.push(
-      <TurnView key={t.key} said={t} canContinue={t.key === latest && !running && !!a?.canContinue}>
+      <TurnView key={t.key} said={t} by={M.AGENT_LABEL[t.agent ?? 'claude'] === agentName ? '' : M.AGENT_LABEL[t.agent ?? 'claude']} canContinue={t.key === latest && !running && !!a?.canContinue}>
         {t.key === latest && !t.running ? <Changed change={change} names={names} /> : null}
       </TurnView>
     );
@@ -474,7 +482,7 @@ export function ChatPanel(props: {
       <div className="head">
         <span className="dot" aria-hidden="true" />
         <span className="title">
-          <strong>{running ? `${agentName}${said ? ` (${said})` : ''} is working` : `Chat with ${agentName}`}</strong>
+          <strong>{running ? `${whoDoes(a!)} is working` : `Chat with ${agentName}`}</strong>
         </span>
         {time && <span className="time">{time}</span>}
         {running && (

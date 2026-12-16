@@ -1,5 +1,5 @@
 // Builds the page behind Share: the map as one file that opens in any browser, to look at but not to change.
-import type { CanvasState, ProofPlace } from './model.ts';
+import type { AgentSettings, CanvasState, ProofPlace } from './model.ts';
 
 /** The colours VS Code's light theme hands to a panel, for people whose browser is set to light. */
 export const LIGHT_COLOURS =
@@ -33,8 +33,10 @@ export function sharedState(state: CanvasState, when: string): CanvasState {
     agents: [],
     agent: null,
     agentRunning: false,
+    background: false,
     activity: null,
-    modelChoice: null,
+    // Which agent and which models the one who shares it works with is not part of the map.
+    settings: Object.fromEntries(Object.keys(state.settings).map((key) => [key, ''])) as unknown as AgentSettings,
     codexModels: null,
     lastChange: null,
     proposal: null,
