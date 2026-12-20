@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.2.8
-
-- The description no longer ends with a note about Anthropic and OpenAI. Nothing else has changed.
-
 ## 0.2.7
 
 - **Claude Code and Codex leave the map alone unless you ask on the canvas.** Up to 0.2.6 VibeCanvas

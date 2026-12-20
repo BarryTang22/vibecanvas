@@ -128,7 +128,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.8.vsix
+code --install-extension vibecanvas-0.2.7.vsix
 ```
 
 ## Quick start
