@@ -128,7 +128,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.7.vsix
+code --install-extension vibecanvas-0.2.8.vsix
 ```
 
 ## Quick start
@@ -274,4 +274,4 @@ and [DEVELOPMENT.md](DEVELOPMENT.md).
 Copyright 2026 Barry Tang. Released under the [Apache License 2.0](LICENSE). The libraries packaged
 with the extension are listed, with their licences, in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-VibeCanvas is an independent project. It is not made or endorsed by Anthropic or OpenAI.
+VibeCanvas is an independent project.
