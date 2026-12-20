@@ -625,12 +625,12 @@ export function App() {
             </button>
           )}
           {remote.unmapped.length > 0 && (
-            <button className="flag" type="button" onClick={toggle('unmapped')}>
+            <button className="flag quiet" type="button" onClick={toggle('unmapped')}>
               {M.count(unmappedCount)} {unmappedCount === 1 ? 'file' : 'files'} not on the map
             </button>
           )}
           {!!remote.watchLimit && (
-            <span className="flag note" title="This project has more files than the canvas keeps track of, so its counts stop there.">
+            <span className="flag note" title="This project has more files than the canvas looks through, so its counts stop there.">
               Only the first {M.count(remote.watchLimit)} files are counted
             </span>
           )}
@@ -653,12 +653,16 @@ export function App() {
         </div>
         <div id="tools">
           {shared && <span className="copy-note">A copy to look at, saved {remote.shared}</span>}
-          {remote.hasGraph && agentName && (
+          {remote.hasGraph && !frozen && (
             <button
               type="button"
               className={stale ? 'primary' : undefined}
               onClick={() => post({ type: 'runAgent', task: 'sync' })}
-              title={`Ask ${agentName} to bring the map back in step with the code. It does not change your code.`}
+              title={
+                agentName
+                  ? `Ask ${agentName} to bring the map back in step with the code. It does not change your code.`
+                  : 'Copy a request that has your coding agent bring the map back in step with the code'
+              }
             >
               Update map
             </button>
@@ -828,7 +832,7 @@ export function App() {
               {gaps.length > GAPS_SHOWN && <p className="rest">…and {M.count(gaps.length - GAPS_SHOWN)} more.</p>}
               <p className="works">
                 {proof.found > 1 ? `The other ${M.count(proof.found)} were found. ` : proof.found === 1 ? 'The other one was found. ' : ''}
-                {frozen ? '' : agentName ? `Press Update map and ${agentName} looks again.` : 'Ask your agent to update the map.'}
+                {frozen ? '' : agentName ? `Press Update map and ${agentName} looks again.` : 'Press Update map and paste the request into your coding agent.'}
               </p>
             </>
           ) : (
@@ -1900,8 +1904,8 @@ function Empty({ state, agentName, onSketch, onMore }: { state: CanvasState; age
       <div id="empty">
         <h2>No map yet</h2>
         <p>
-          The canvas works with Claude Code or Codex, and neither was found on this machine. Install one and reopen
-          the canvas. To use another agent, set up the instructions and ask it to map the project yourself.
+          The canvas works with Claude Code or Codex, and neither was found on this computer. Install one and reopen
+          the canvas. To use another agent, copy the request and paste it there.
         </p>
         <div className="row">
           {(['claude', 'codex'] as const).map((agent) => (
@@ -1909,8 +1913,8 @@ function Empty({ state, agentName, onSketch, onMore }: { state: CanvasState; age
               Get {M.AGENT_LABEL[agent]}
             </button>
           ))}
-          <button type="button" onClick={() => post({ type: 'setupAgent' })}>
-            Set up agent instructions
+          <button type="button" onClick={() => post({ type: 'runAgent', task: 'map' })}>
+            Copy the request
           </button>
           <button type="button" onClick={() => post({ type: 'createExample' })}>
             Try the example map
@@ -1982,7 +1986,6 @@ function Empty({ state, agentName, onSketch, onMore }: { state: CanvasState; age
         {!state.background
           ? `${agentName} works in a VS Code terminal, with your own ${agentName} settings.`
           : `${agentName} works in the background: it reads and edits files in this folder${state.settings.letAgentTry === 'yes' ? ', and tries what it builds there with no internet' : ''}.`}{' '}
-        Starting it adds a VibeCanvas section to CLAUDE.md and AGENTS.md and a map check to .claude/settings.json.{' '}
         <button className="link" type="button" onClick={() => post({ type: 'createExample' })}>
           Try the example map
         </button>{' '}

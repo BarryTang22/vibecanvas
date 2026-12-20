@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { promises as fsp } from 'node:fs';
-import type { Dirent } from 'node:fs';
+import type { Dir, Dirent } from 'node:fs';
 import * as M from '../shared/model.ts';
 import * as P from '../shared/proof.ts';
 import * as T from '../shared/trace.ts';
@@ -11,6 +11,7 @@ import { AgentRunner } from './agents.ts';
 import type { How, Tier } from './agents.ts';
 import * as agentGuide from './agentGuide.ts';
 import * as example from './example.ts';
+import * as leftovers from './leftovers.ts';
 import { Snapshots } from './snapshots.ts';
 import { Runs } from './runs.ts';
 import type { FileChange } from './snapshots.ts';
@@ -22,8 +23,31 @@ const SKIP_DIRS = M.SKIP_DIRS;
 /** VS Code's commands that put the keyboard in a pane, by the pane's column. */
 const FOCUS_PANE = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'].map((n) => `workbench.action.focus${n}EditorGroup`);
 const isCanvasTab = (tab: vscode.Tab | undefined) => tab?.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('vibecanvas.canvas');
-/** The canvas keeps track of this many files and no more; a project beyond that is told so. */
+/** The canvas keeps track of this many source files and no more; a project beyond that is told so. */
 const MAX_FILES = 60000;
+/** And it reads no more than this many names of files and folders in one look, so that heaps of data cannot make a look slow. */
+const MAX_ENTRIES = 500_000;
+/** How many of the files that were out of step before a task, and still are, are kept track of after it. */
+const BEHIND_KEPT = 1000;
+/** What the canvas keeps in VS Code's storage for the workspace about how far the map is in step: see `InStep`. */
+const IN_STEP = 'vibecanvas.inStep';
+/**
+ * The canvas's own working files in .vibecanvas/, which have no place in the project's history. The map
+ * itself (graph.json, the inside/ folder, layout.json, and a plan waiting for a yes) is not among them: it
+ * can be kept with the project.
+ */
+const IGNORED = `# VibeCanvas's working files, kept out of git. The map itself (graph.json, inside/, layout.json and
+# proposal.json) is not listed here, so it can be kept with the project.
+.gitignore
+AGENT_GUIDE.md
+EXAMPLE_GUIDE.md
+check-map.sh
+pending.json
+feedback.md
+checks.json
+example.json
+example/
+`;
 /** How many of the files no block covers are sent to the canvas by name; the rest are only counted. */
 const UNMAPPED_SHOWN = 200;
 // A file counts as changed when it was written this long after the map was.
@@ -31,14 +55,38 @@ const DRIFT_SLACK_MS = 2000;
 /** A file the map points to is read to look its quote up, unless it is larger than this. */
 const PROOF_MAX_BYTES = 2_000_000;
 
-/** Every file in the project the canvas keeps track of, and when each was last written. */
+/** The source files of the project and when each was last written, and its folders. */
 interface FileIndex {
-  /** Files by their path from the project root, with "/" between folders. */
+  /** Source files by their path from the project root, with "/" between folders. */
   mtime: Map<string, number>;
-  /** For each folder, when the newest file anywhere inside it was written. The project itself is "". */
-  dirTime: Map<string, number>;
-  /** True when the project has more files than the canvas keeps track of. */
+  /** Every folder that was looked into. The project itself is "". */
+  folders: Set<string>;
+  /** One file that is not code from each folder that has one, so that a folder with no code in it is still known for a folder. */
+  others: string[];
+  /** True when the project has more than the canvas looks through. */
   capped: boolean;
+}
+
+/**
+ * How far the map is in step with the code, as the canvas worked it out after its last task in the
+ * background. A map written since by anyone else counts as in step as of that writing.
+ */
+interface InStep {
+  /** When the map's newest file was written, as of this record. */
+  map: number;
+  /** Source files written after this are not accounted for on the map. */
+  upTo: number;
+  /** Nor are these older ones, as long as they are as they were then: each with the time it was written. */
+  files: Record<string, number>;
+}
+
+/** What the canvas notes about a task it gave to the agent in the background, for when it ends. */
+interface Task {
+  /** Update map and the first map bring the whole map in step; a build accounts for what it changes; the rest leave it as it was. */
+  kind: 'sync' | 'build' | 'other';
+  startedAt: number;
+  /** When the map was last written as the task began. */
+  mapTime: number;
 }
 
 let controller: CanvasController | null = null;
@@ -68,7 +116,6 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('vibecanvas.open', withFolder((c) => c.open())),
-    vscode.commands.registerCommand('vibecanvas.setupAgent', withFolder((c) => c.setupAgent())),
     vscode.commands.registerCommand('vibecanvas.createExample', withFolder((c) => c.createExample())),
     vscode.commands.registerCommand('vibecanvas.share', withFolder((c) => c.share().then(() => undefined))),
     vscode.commands.registerCommand('vibecanvas.agentSettings', () =>
@@ -137,14 +184,16 @@ export class CanvasController implements vscode.Disposable {
   /** The block whose inside the agent has been asked to draw, until it is done. */
   drawing: string | null = null;
   awaitingAgent = false;
-  guideInstalled = false;
   /** True once the extension is shutting down: nothing in VS Code's window is touched from then on. */
   private closing = false;
   sourceCount = 0;
   readonly agents: AgentRunner;
   /** The run buttons above the map: what each one's last run did, and the user's own changes to their commands. */
   readonly runs: Runs;
-  readonly ready: Promise<void>;
+  /** The start, which happens once the canvas is first wanted: the chat is read, and the agents are looked for. */
+  private started: Promise<void> | null = null;
+  /** What is done when the window opens, canvas or not. */
+  private readonly arrived: Promise<void>;
   private disposables: vscode.Disposable[] = [];
   private timers: Record<string, NodeJS.Timeout> = {};
 
@@ -165,6 +214,16 @@ export class CanvasController implements vscode.Disposable {
   private where: Record<string, string> = {};
   /** The project's source files, as last counted. */
   private sources: string[] = [];
+  /** The source files that changed since the map was last in step, as of the last look, and when each was written. */
+  private behind = new Map<string, number>();
+  /** True when the project may have changed while the canvas was not on screen: it is looked through again once it is. */
+  private missed = true;
+  /** Watches the project's files while the canvas is open. With it closed nothing is looked at. */
+  private codeWatcher: vscode.Disposable | null = null;
+  /** The task in the background, until what it did to the map has been settled. */
+  private task: Task | null = null;
+  /** That settling, once the task has ended. */
+  private settled: Promise<void> = Promise.resolve();
   private watchLimit = 0;
   /** How long the last look through the project's files took, and which look is the newest. */
   private scanMs = 0;
@@ -186,7 +245,7 @@ export class CanvasController implements vscode.Disposable {
    * The agent's last task that could change code, and the snapshot taken just before it. Undo takes
    * back `files`; what else changed is in `apart` and, unseen, in the sets of files that make it `partial`.
    */
-  private change: { title: string; before: string; known: Set<string>; files: FileChange[]; apart: FileChange[]; partial: boolean; blocks: string[]; undone: boolean } | null = null;
+  private change: { title: string; before: string; known: Set<string>; behind: string[]; files: FileChange[]; apart: FileChange[]; partial: boolean; blocks: string[]; undone: boolean } | null = null;
   /** How long the last look at what that task changed took. */
   private changeMs = 0;
 
@@ -205,24 +264,15 @@ export class CanvasController implements vscode.Disposable {
     mapWatcher.onDidCreate(onMap);
     mapWatcher.onDidDelete(onMap);
 
-    const codeWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
-    const onCode = (uri: vscode.Uri) => {
-      const rel = path.relative(root, uri.fsPath);
-      if (rel.split(path.sep).some((part) => part.startsWith('.'))) return;
-      // A large project takes longer to look through, so it is looked through less often.
-      this.debounce('drift', Math.max(500, this.scanMs * 4), () => this.refreshDrift());
-      if (this.change && !this.change.undone) this.debounce('change', Math.max(2000, this.changeMs * 4), () => this.refreshChange());
-    };
-    codeWatcher.onDidChange(onCode);
-    codeWatcher.onDidCreate(onCode);
-    codeWatcher.onDidDelete(onCode);
-
     this.snaps = new Snapshots(root, context.storageUri?.fsPath ?? null);
     let working = false;
     this.agents = new AgentRunner(root, () => {
-      // When the agent finishes, work out what it changed.
+      // When the agent finishes, work out what it changed, and how far the map is in step now.
       if (working && !this.agents.busy) {
         this.drawing = null;
+        const task = this.task;
+        this.task = null;
+        this.settled = this.settle(task).catch((err) => console.error('[vibecanvas]', err));
         this.debounce('change', 50, () => this.refreshChange());
       }
       working = this.agents.busy;
@@ -242,11 +292,64 @@ export class CanvasController implements vscode.Disposable {
     const onTabs = vscode.window.tabGroups.onDidChangeTabs(() => this.keepPane());
     const onPanes = vscode.window.tabGroups.onDidChangeTabGroups(() => this.keepPane());
     this.runs = new Runs(root, context.workspaceState, () => this.post());
-    this.disposables.push(mapWatcher, codeWatcher, onSettings, onEditor, onTabs, onPanes, this.agents, this.runs);
-    // The chat is read before any agent is looked for: no task can start until one is found, so none can start without it.
-    this.ready = this.agents.load().then(() => this.agents.detect()).then(() => this.reload());
+    this.disposables.push(mapWatcher, onSettings, onEditor, onTabs, onPanes, this.agents, this.runs);
+    // Until the canvas is opened nothing of the project is read but this: whether it has a map, and the notes an older version left.
+    this.arrived = this.arrive().catch((err) => console.error('[vibecanvas]', err));
     // What earlier windows left behind on the disk is cleared once this one is up and running.
     this.debounce('tidy', 3000, () => this.snaps.tidy());
+  }
+
+  /**
+   * Settled the first time the canvas is wanted: the chat is read before any agent is looked for, and no
+   * task can start until one is found, so none can start without it.
+   */
+  get ready(): Promise<void> {
+    return (this.started ??= this.arrived.then(() => this.agents.load()).then(() => this.agents.detect()).then(() => this.reload()));
+  }
+
+  /**
+   * What is done when the window opens, whether the canvas is used or not: the title bar learns whether
+   * there is a map, and the notes that versions up to 0.2.6 left for Claude Code and Codex are taken out.
+   */
+  private async arrive() {
+    void vscode.commands.executeCommand('setContext', 'vibecanvas.hasGraph', await this.exists(this.file('graph.json')));
+    const changed = await leftovers.retire(this.root);
+    if (!changed.length || this.closing) return;
+    const named = changed.length === 1 ? changed[0] : `${changed.slice(0, -1).join(', ')} and ${changed[changed.length - 1]}`;
+    vscode.window.showInformationMessage(
+      `VibeCanvas: Claude Code and Codex now leave the map alone unless you ask on the canvas, so they spend no time on it while you work. Its notes were taken out of ${named}. An agent session that is already open keeps the old notes until you start it again.`
+    );
+  }
+
+  /** Starts watching the project's files: the canvas is open. */
+  private watchCode() {
+    if (this.codeWatcher) return;
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(this.root, '**/*'));
+    const onCode = (uri: vscode.Uri) => {
+      const rel = path.relative(this.root, uri.fsPath);
+      if (rel.split(path.sep).some((part) => part.startsWith('.'))) return;
+      // Out of sight, nothing is looked through: it is done once, when the canvas is on screen again.
+      if (!this.panel?.visible) {
+        this.missed = true;
+        return;
+      }
+      // A large project takes longer to look through, so it is looked through less often.
+      this.debounce('drift', Math.max(500, this.scanMs * 4), () => this.refreshDrift());
+      if (this.change && !this.change.undone) this.debounce('change', Math.max(2000, this.changeMs * 4), () => this.refreshChange());
+    };
+    watcher.onDidChange(onCode);
+    watcher.onDidCreate(onCode);
+    watcher.onDidDelete(onCode);
+    this.codeWatcher = watcher;
+  }
+
+  /** Looks through the project again when something may have changed while the canvas was out of sight, once it is on screen. */
+  private async catchUp() {
+    if (!this.missed || !this.panel?.visible || !this.started) return;
+    this.missed = false;
+    await this.ready;
+    await this.refreshDrift();
+    if (this.change && !this.change.undone) await this.refreshChange();
   }
 
   /** The window is closing: the restore point goes, as nobody can press Undo after this. */
@@ -259,6 +362,7 @@ export class CanvasController implements vscode.Disposable {
     void this.close();
     for (const t of Object.values(this.timers)) clearTimeout(t);
     for (const d of this.disposables) d.dispose();
+    this.codeWatcher?.dispose();
     this.panel?.dispose();
   }
 
@@ -298,7 +402,8 @@ export class CanvasController implements vscode.Disposable {
 
   // ---- state -------------------------------------------------------------
 
-  async reload() {
+  /** Reads the map and what goes with it. `look` looks through the project as well: by default when the canvas is on screen. */
+  async reload(look = !!this.panel?.visible) {
     let raw: unknown;
     let layers: M.LayerFile[] = [];
     try {
@@ -326,11 +431,9 @@ export class CanvasController implements vscode.Disposable {
 
     this.items = M.normalizeItems(await this.readJson('pending.json').catch(() => undefined));
     this.awaitingAgent = await this.exists(this.file('feedback.md'));
-    this.guideInstalled = await this.exists(this.file('AGENT_GUIDE.md'));
     if (!this.awaitingAgent && this.items.some((i) => i.state === 'sent')) {
       // The agent deleted feedback.md, which is how it says the requests are done.
-      this.items = this.items.filter((i) => i.state !== 'sent');
-      await this.writeJson('pending.json', { items: this.items });
+      await this.saveItems(this.items.filter((i) => i.state !== 'sent'));
     }
     this.proposal = M.normalizeProposal(await this.readJson('proposal.json').catch(() => undefined), this.graph);
     this.layout = M.savedLayout(await this.readJson('layout.json').catch(() => undefined));
@@ -341,8 +444,18 @@ export class CanvasController implements vscode.Disposable {
     this.pictures = await this.findPictures(trace);
     this.trace = trace;
 
-    await this.refreshDrift(false);
+    if (look) {
+      this.missed = false;
+      await this.refreshDrift(false);
+    } else this.missed = true;
     this.post();
+  }
+
+  /** Saves the list of what the user has asked for on the canvas. An empty list leaves no file behind. */
+  private async saveItems(items: Item[]) {
+    this.items = items;
+    if (items.length) await this.writeJson('pending.json', { items });
+    else await fsp.rm(this.file('pending.json'), { force: true });
   }
 
   /**
@@ -443,52 +556,80 @@ export class CanvasController implements vscode.Disposable {
   }
 
   /**
-   * Looks through the whole project once: every file and when it was written. Hidden folders and
-   * folders of installed or built things are passed over. Links to folders are not followed.
+   * Looks through the project once: every source file and when it was written, and every folder.
+   * Hidden folders and folders of installed or built things are passed over, and links to folders are
+   * not followed. The folders nearest the top come first, so that the code is found before heaps of
+   * data deeper down; a folder is read a part at a time, however much is in it, and the look stops
+   * after a set number of names, so that neither its memory nor its time can run away.
    */
   private async scan(): Promise<FileIndex> {
     const mtime = new Map<string, number>();
-    const dirTime = new Map<string, number>();
+    const folders = new Set<string>(['']);
+    const others: string[] = [];
     let capped = false;
-    const walk = async (abs: string, rel: string, depth: number): Promise<number> => {
-      let entries: Dirent[];
+    let read = 0;
+    const queue: { abs: string; rel: string }[] = [{ abs: this.root, rel: '' }];
+    const visit = async ({ abs, rel }: { abs: string; rel: string }) => {
+      let dir: Dir;
       try {
-        entries = await fsp.readdir(abs, { withFileTypes: true });
+        dir = await fsp.opendir(abs, { bufferSize: 256 });
       } catch {
-        return 0;
+        return;
       }
-      let latest = 0;
-      const folders: string[] = [];
-      const others: string[] = [];
-      for (const entry of entries) {
-        if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
-        (entry.isDirectory() ? folders : others).push(entry.name);
-      }
-      for (let i = 0; i < others.length && !capped; i += 64) {
+      const at = (name: string) => (rel ? `${rel}/${name}` : name);
+      let batch: string[] = [];
+      let other = false;
+      const weigh = async () => {
+        const names = batch;
+        batch = [];
         await Promise.all(
-          others.slice(i, i + 64).map(async (name) => {
+          names.map(async (name) => {
             const st = await fsp.stat(path.join(abs, name)).catch(() => null);
             if (!st?.isFile()) return;
-            if (mtime.size >= MAX_FILES) {
-              capped = true;
-              return;
-            }
-            mtime.set(rel ? `${rel}/${name}` : name, st.mtimeMs);
-            latest = Math.max(latest, st.mtimeMs);
+            if (mtime.size >= MAX_FILES) capped = true;
+            else mtime.set(at(name), st.mtimeMs);
           })
         );
-      }
-      if (depth < 40) {
-        for (const name of folders) {
-          if (capped) break;
-          latest = Math.max(latest, await walk(path.join(abs, name), rel ? `${rel}/${name}` : name, depth + 1));
+      };
+      try {
+        for await (const entry of dir) {
+          if (capped || ++read > MAX_ENTRIES) {
+            capped = true;
+            break;
+          }
+          if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+          if (entry.isDirectory()) {
+            folders.add(at(entry.name));
+            if (rel.split('/').length < 40) queue.push({ abs: path.join(abs, entry.name), rel: at(entry.name) });
+          } else if (M.isSource(entry.name)) {
+            batch.push(entry.name);
+            if (batch.length >= 64) await weigh();
+          } else if (!other && entry.isFile()) {
+            other = true;
+            others.push(at(entry.name));
+          }
         }
+      } catch {
+        // A folder that went away while it was read.
       }
-      dirTime.set(rel, latest);
-      return latest;
+      await weigh();
     };
-    await walk(this.root, '', 0);
-    return { mtime, dirTime, capped };
+    // A few folders at a time, the next ones as they are found.
+    for (let i = 0; i < queue.length && !capped; ) {
+      const some = queue.slice(i, i + 8);
+      i += some.length;
+      await Promise.all(some.map(visit));
+    }
+    return { mtime, folders, others, capped };
+  }
+
+  /** How far the map was in step with the code, for a map last written at `mapTime`: see `InStep`. */
+  private inStep(mapTime: number): { upTo: number; files: Map<string, number> } {
+    const kept = this.context.workspaceState.get<InStep>(IN_STEP);
+    if (kept && kept.map === mapTime && typeof kept.upTo === 'number' && kept.files && typeof kept.files === 'object') {
+      return { upTo: kept.upTo, files: new Map(Object.entries(kept.files).filter(([, time]) => typeof time === 'number')) };
+    }
+    return { upTo: mapTime, files: new Map() };
   }
 
   /**
@@ -504,6 +645,9 @@ export class CanvasController implements vscode.Disposable {
     // A newer look at the project is already under way; its answer is the one to show.
     if (run !== this.scanRun) return;
     this.scanMs = Date.now() - started;
+    const step = this.inStep(mapTime);
+    /** True for a source file the map does not account for yet. */
+    const late = (file: string, time: number) => !!mapTime && (time > step.upTo + DRIFT_SLACK_MS || step.files.get(file) === time);
 
     const inProject = (abs: string) => path.relative(this.root, abs).split(path.sep).join('/');
     // The map with every listed path in the one form the look through the project uses.
@@ -517,21 +661,28 @@ export class CanvasController implements vscode.Disposable {
         }),
       })),
     };
-    // When the files that count for each listed path were last written. A folder that one block lists
-    // may hold folders other blocks list: those files count for the path that fits them most closely,
-    // so a change in one part does not mark the part around it or beside it as changed too.
+    // When the source files that count for each listed path were last written, and which listed paths hold
+    // one the map does not account for yet. A folder that one block lists may hold folders other blocks list:
+    // those files count for the path that fits them most closely, so a change in one part does not mark the
+    // part around it or beside it as changed too. Files that are not code, such as data and logs that the
+    // program writes, change nothing on the map.
     const claimed = new Set(listed.nodes.flatMap((n) => n.files));
     const newest = new Map<string, number>();
+    const behind = new Map<string, number>();
+    const lateIn = new Set<string>();
     for (const [file, time] of index.mtime) {
+      if (late(file, time)) behind.set(file, time);
       const claim = M.closestClaim(file, claimed);
-      if (claim !== undefined && time > (newest.get(claim) ?? 0)) newest.set(claim, time);
+      if (claim === undefined) continue;
+      if (time > (newest.get(claim) ?? 0)) newest.set(claim, time);
+      if (behind.has(file)) lateIn.add(claim);
     }
-    /** When a listed path's own files were last written: 0 when none are its own, null when it is not there. */
+    /** When a listed path's own source files were last written: 0 when none are its own, null when it is not there. */
     const timeOf = async (abs: string): Promise<number | null> => {
       const rel = inProject(abs);
       const own = newest.get(rel);
       if (own !== undefined) return own;
-      if (index.dirTime.has(rel)) return 0;
+      if (index.folders.has(rel)) return 0;
       return this.latestMtime(abs).catch(() => null);
     };
 
@@ -541,9 +692,15 @@ export class CanvasController implements vscode.Disposable {
       const missing: string[] = [];
       for (const rel of node.files) {
         const abs = this.resolveInRoot(rel);
-        const time = abs ? await timeOf(abs) : null;
-        if (time === null) missing.push(rel);
-        else if (mapTime && time > mapTime + DRIFT_SLACK_MS) changed.push(rel);
+        const seen = abs ? inProject(abs) : '';
+        if (abs && lateIn.has(seen)) changed.push(rel);
+        else if (abs && (newest.has(seen) || index.folders.has(seen))) continue;
+        else {
+          // A path the look did not cover: a file that is not code, or one in a folder that is passed over.
+          const time = abs ? await this.latestMtime(abs).catch(() => null) : null;
+          if (time === null) missing.push(rel);
+          else if (mapTime && time > step.upTo + DRIFT_SLACK_MS) changed.push(rel);
+        }
       }
       if (changed.length || missing.length) drift[node.id] = { changed, missing };
     }
@@ -569,7 +726,7 @@ export class CanvasController implements vscode.Disposable {
       }
     }
 
-    const all = [...index.mtime.keys()];
+    const all = [...index.mtime.keys(), ...index.others];
     const found = M.places(listed, all);
 
     // The map is held against the code: each file it points to is read, and each quote looked up in it.
@@ -589,11 +746,12 @@ export class CanvasController implements vscode.Disposable {
     for (const [check, old] of stale) check.stale = old;
     if (followed && followed === this.trace) followed.stale = outdated;
     this.places = found.places;
-    this.sources = all.filter(M.isSource);
+    this.sources = [...index.mtime.keys()];
     this.sourceCount = this.sources.length;
+    this.behind = behind;
     this.unmappedCount = this.hasGraph ? found.unclaimed.length : 0;
     this.unmapped = this.hasGraph ? found.unclaimed.slice(0, UNMAPPED_SHOWN) : [];
-    this.watchLimit = index.capped ? MAX_FILES : 0;
+    this.watchLimit = index.capped ? this.sourceCount : 0;
     if (post) this.post();
   }
 
@@ -601,7 +759,6 @@ export class CanvasController implements vscode.Disposable {
     return {
       type: 'state',
       hasGraph: this.hasGraph,
-      guideInstalled: this.guideInstalled,
       graph: this.graph,
       problems: this.problems,
       error: this.error,
@@ -645,8 +802,53 @@ export class CanvasController implements vscode.Disposable {
       { location: vscode.ProgressLocation.Window, title: 'VibeCanvas: saving a restore point' },
       () => this.snaps.take()
     );
-    this.change = before ? { title, before, known: new Set(this.graph.nodes.map((n) => n.id)), files: [], apart: [], partial: false, blocks: [], undone: false } : null;
+    // What was out of step with the map then is out of step again once Undo has put the project back.
+    this.change = before ? { title, before, known: new Set(this.graph.nodes.map((n) => n.id)), behind: [...this.behind.keys()], files: [], apart: [], partial: false, blocks: [], undone: false } : null;
     this.drawnSince.clear();
+  }
+
+  /**
+   * Notes how far the map is in step with the code: as of `upTo`, apart from `files`, which have not
+   * been looked at since they were written. A file that changes after this counts as changed in any case.
+   */
+  private async keepInStep(upTo: number, files: Iterable<string>) {
+    const map = await this.mapTime();
+    const times: Record<string, number> = {};
+    let n = 0;
+    for (const file of files) {
+      if (n >= BEHIND_KEPT) break;
+      const abs = this.resolveInRoot(file);
+      const time = abs ? await fsp.stat(abs).then((st) => st.mtimeMs, () => null) : null;
+      if (time === null) continue;
+      times[file] = time;
+      n++;
+    }
+    await this.context.workspaceState.update(IN_STEP, map ? ({ map, upTo, files: times } satisfies InStep) : undefined);
+  }
+
+  /**
+   * After a task in the background, what the map now accounts for. Update map and the first map have it
+   * in step as of when they began. A build that finished accounts for what it changed. Anything else, and
+   * any task that was stopped or failed, leaves the map as far behind as it was: a task that only wrote
+   * the map, such as rewording it, did not look at the code that had changed before.
+   */
+  private async settle(task: Task | null) {
+    if (!task) return;
+    const done = this.agents.activity;
+    const ok = !!done && !done.running && !done.error;
+    const mapTime = await this.mapTime();
+    if (!mapTime) return;
+    if (ok && task.kind === 'sync') {
+      await this.keepInStep(task.startedAt, []);
+    } else {
+      // What was out of step as the task began, and has not been touched since, still is.
+      const step = this.inStep(task.mapTime);
+      const was = (file: string, time: number) => time > step.upTo + DRIFT_SLACK_MS || step.files.get(file) === time;
+      const { mtime } = await this.scan();
+      const still = [...mtime].filter(([file, time]) => time <= task.startedAt && was(file, time)).map(([file]) => file);
+      await this.keepInStep(ok && task.kind === 'build' ? Date.now() : step.upTo, still);
+    }
+    await this.refreshDrift();
   }
 
   /** Works out which files and blocks differ from the restore point. */
@@ -711,11 +913,15 @@ export class CanvasController implements vscode.Disposable {
       const text = await fsp.readFile(this.file(name), 'utf8').catch(() => null);
       if (text !== null) drawn.set(name, text);
     }
+    // What is out of step now is out of step again if the change is put back once more.
+    const behind = [...this.behind.keys()];
     const result = await this.snaps.restore(change.before);
     if (!result) {
       vscode.window.showErrorMessage('VibeCanvas could not restore the files. Nothing was changed.');
       return;
     }
+    // The project, the map with it, is as it was then: so is how far the map was in step.
+    await this.keepInStep(Date.now(), change.behind);
     const putBack: string[] = [];
     for (const [name, text] of drawn) {
       if (await this.exists(this.file(name))) continue;
@@ -723,8 +929,8 @@ export class CanvasController implements vscode.Disposable {
       await fsp.writeFile(this.file(name), text);
       putBack.push(name);
     }
-    this.change = { ...change, before: result.replaced, undone: !change.undone, files: result.files.filter((f) => !f.path.startsWith(DIR + '/')), apart: [], blocks: [] };
-    await this.reload();
+    this.change = { ...change, before: result.replaced, behind, undone: !change.undone, files: result.files.filter((f) => !f.path.startsWith(DIR + '/')), apart: [], blocks: [] };
+    await this.reload(true);
     // Unless the block itself went with the undo: then its inside has nothing left to belong to.
     const inUse = new Set(Object.values(this.where));
     const orphans = putBack.filter((name) => !inUse.has(name));
@@ -878,16 +1084,16 @@ export class CanvasController implements vscode.Disposable {
   // ---- panel -------------------------------------------------------------
 
   async open() {
-    if (this.panel) {
-      this.panel.reveal();
-      return;
+    if (this.panel) this.panel.reveal();
+    else {
+      this.attach(
+        vscode.window.createWebviewPanel('vibecanvas.canvas', 'Canvas', vscode.ViewColumn.Beside, {
+          enableScripts: true,
+          retainContextWhenHidden: true,
+        })
+      );
     }
-    this.attach(
-      vscode.window.createWebviewPanel('vibecanvas.canvas', 'Canvas', vscode.ViewColumn.Beside, {
-        enableScripts: true,
-        retainContextWhenHidden: true,
-      })
-    );
+    await this.ready;
   }
 
   attach(panel: vscode.WebviewPanel) {
@@ -902,12 +1108,21 @@ export class CanvasController implements vscode.Disposable {
         vscode.window.showErrorMessage(`VibeCanvas: ${err.message}`);
       });
     });
-    panel.onDidChangeViewState(() => this.keepPane());
+    panel.onDidChangeViewState(() => {
+      this.keepPane();
+      void this.catchUp().catch((err) => console.error('[vibecanvas]', err));
+    });
     panel.onDidDispose(() => {
       if (this.panel !== panel) return;
       this.panel = null;
+      // With the canvas closed nothing is watched or looked through; it looks again when it is opened.
+      this.codeWatcher?.dispose();
+      this.codeWatcher = null;
+      this.missed = true;
       this.releasePane();
     });
+    this.watchCode();
+    this.missed = true;
     this.keepPane();
   }
 
@@ -1016,6 +1231,7 @@ export class CanvasController implements vscode.Disposable {
     switch (msg?.type) {
       case 'ready':
         await this.ready;
+        await this.catchUp();
         this.post();
         this.postChat(true);
         this.askModels();
@@ -1023,12 +1239,13 @@ export class CanvasController implements vscode.Disposable {
       case 'saveLayout':
         if (msg.layout && typeof msg.layout === 'object') {
           this.layout = msg.layout;
-          await this.writeJson('layout.json', M.layoutToSave(this.layout));
+          // Nothing dragged, nothing kept: Tidy leaves no file behind.
+          if (Object.keys(this.layout).length) await this.writeJson('layout.json', M.layoutToSave(this.layout));
+          else await fsp.rm(this.file('layout.json'), { force: true });
         }
         break;
       case 'setItems':
-        this.items = M.normalizeItems({ items: msg.items });
-        await this.writeJson('pending.json', { items: this.items });
+        await this.saveItems(M.normalizeItems({ items: msg.items }));
         this.post();
         break;
       case 'openFile':
@@ -1039,8 +1256,7 @@ export class CanvasController implements vscode.Disposable {
         break;
       case 'clearSent':
         await fsp.rm(this.file('feedback.md'), { force: true });
-        this.items = this.items.filter((i) => i.state !== 'sent');
-        await this.writeJson('pending.json', { items: this.items });
+        await this.saveItems(this.items.filter((i) => i.state !== 'sent'));
         await this.reload();
         break;
       case 'propose':
@@ -1066,9 +1282,6 @@ export class CanvasController implements vscode.Disposable {
         break;
       case 'getAgent':
         await vscode.env.openExternal(vscode.Uri.parse(msg.agent === 'codex' ? 'https://developers.openai.com/codex/cli' : 'https://claude.com/claude-code'));
-        break;
-      case 'setupAgent':
-        await this.setupAgent();
         break;
       case 'share':
         await this.share();
@@ -1211,16 +1424,28 @@ export class CanvasController implements vscode.Disposable {
     return first ? path.join(dir, first.name) : null;
   }
 
-  /** What the canvas already knows is out of step, in a few lines the agent can start from. */
+  /**
+   * What the canvas already knows is out of step, in a few lines the agent can start from: the very
+   * files that changed, by the block each belongs to, so that it reads those and not the whole project.
+   */
   private noticed(): string {
     const name = (id: string) => {
       const node = this.graph.nodes.find((n) => n.id === id);
       return node ? `"${node.label}" (id "${id}")` : `"${id}"`;
     };
-    const some = (list: string[], total = list.length) => list.slice(0, 15).join(', ') + (total > 15 ? `, and ${total - 15} more` : '');
+    const some = (list: string[], total = list.length, most = 15) => list.slice(0, most).join(', ') + (total > most ? `, and ${total - most} more` : '');
     const lines: string[] = [];
     const changed = Object.keys(this.drift).filter((id) => this.drift[id].changed.length);
-    if (changed.length) lines.push(`- Code changed since the map was written, in these blocks: ${some(changed.map(name))}.`);
+    if (changed.length) {
+      const files = new Map<string, string[]>();
+      for (const file of [...this.behind.keys()].sort()) {
+        const owner = M.blockOfFile(this.graph, file);
+        if (owner) files.set(owner, [...(files.get(owner) ?? []), file]);
+      }
+      lines.push('- Code changed since the map was last brought up to date:');
+      for (const id of changed.slice(0, 15)) lines.push(`  - in ${name(id)}: ${some(files.get(id) ?? this.drift[id].changed, undefined, 8)}`);
+      if (changed.length > 15) lines.push(`  - and in ${changed.length - 15} more blocks`);
+    }
     const missing = Object.values(this.drift).flatMap((d) => d.missing);
     if (missing.length) lines.push(`- Listed on the map but no longer there: ${some(missing)}.`);
     if (this.unmappedCount) lines.push(`- Source files no block covers (${this.unmappedCount}): ${some(this.unmapped, this.unmappedCount)}.`);
@@ -1236,11 +1461,14 @@ export class CanvasController implements vscode.Disposable {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
       return;
     }
+    await this.prepare();
     const text = await this.writeFeedback();
 
     if (via === 'agent') {
       const tier = await this.route('feedback', text);
-      if (await this.handToAgent('Apply the requests from the canvas', agentGuide.prompts.feedback, tier, 'build', { builds: true })) return;
+      // With no agent to give them to, the request is copied for another one.
+      await this.handToAgent('Apply the requests from the canvas', agentGuide.prompts.feedback, tier, 'build', { builds: true, mapWork: 'build' });
+      return;
     }
     await vscode.env.clipboard.writeText(agentGuide.prompts.feedback);
     vscode.window.showInformationMessage('VibeCanvas: prompt copied. Paste it into your coding agent.');
@@ -1251,6 +1479,7 @@ export class CanvasController implements vscode.Disposable {
    * into it. It carries the map and how its blocks did when tried, not the code.
    */
   async share(target?: string): Promise<string | null> {
+    await this.ready;
     if (!this.hasGraph || !this.graph.nodes.length) return null;
     const name = (this.graph.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'map') + '-map.html';
     const file =
@@ -1290,7 +1519,7 @@ export class CanvasController implements vscode.Disposable {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
       return;
     }
-    await this.setupAgent(true);
+    await this.prepare();
     const tier = await this.route(task, words);
     const title = { map: 'Map this project', sync: 'Update the map', plain: 'Rewrite the map in plain words', check: 'Check that it works', trace: M.TRACE_STEP, run: this.graph.run?.length ? M.RUN_MAIN_STEP : M.RUN_STEP, build: words.split('\n')[0].slice(0, 90) }[task];
     // Setting up has just looked through the project, so its size and what is out of step are current.
@@ -1301,11 +1530,13 @@ export class CanvasController implements vscode.Disposable {
       : task === 'trace' ? agentGuide.prompts.trace(words)
       : agentGuide.prompts[task];
     // Trying the system needs commands, like a build task; the restore point shows if it changed anything after all.
-    // A real example changes neither code nor map, so the reminder about the map is kept out of it.
     await this.handToAgent(title, prompt, tier, task === 'map' || task === 'sync' || task === 'plain' || task === 'run' ? 'map' : 'build', {
-      ...(task === 'build' ? { builds: true, followUp: words, words } : {}),
+      ...(task === 'build' ? { builds: true, followUp: words, words, mapWork: 'build' as const } : {}),
+      // Update map and the first map bring the whole map in step.
+      ...(task === 'map' ? { mapWork: 'map' as const } : {}),
+      ...(task === 'sync' ? { mapWork: 'sync' as const } : {}),
       // A real example may name its case; the chat then shows those words under what was asked for.
-      ...(task === 'trace' ? { leaveMap: true, ...(words ? { words, kind: title } : {}) } : {}),
+      ...(task === 'trace' && words ? { words, kind: title } : {}),
     });
   }
 
@@ -1319,7 +1550,7 @@ export class CanvasController implements vscode.Disposable {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
       return;
     }
-    await this.setupAgent(true);
+    await this.prepare();
     const node = this.graph.nodes.find((n) => n.id === id);
     if (!node) return;
     const files = node.files.map(M.claimPath).filter(Boolean);
@@ -1348,7 +1579,7 @@ export class CanvasController implements vscode.Disposable {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
       return;
     }
-    await this.setupAgent(true);
+    await this.prepare();
     if (!revise) {
       await fsp.rm(this.file('proposal.json'), { force: true });
       // This suggestion is about the words just typed, not about a sketch planned from earlier.
@@ -1380,7 +1611,7 @@ export class CanvasController implements vscode.Disposable {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
       return;
     }
-    await this.setupAgent(true);
+    await this.prepare();
     await fsp.rm(this.file('proposal.json'), { force: true });
     const drawn = sketch ? M.sketchText(this.graph, this.items) : '';
     await this.keepItems(M.planSketch(this.items));
@@ -1403,8 +1634,7 @@ export class CanvasController implements vscode.Disposable {
     const text = M.feedbackMarkdown(this.graph, all);
     await fsp.mkdir(this.dir, { recursive: true });
     await fsp.writeFile(this.file('feedback.md'), text);
-    this.items = this.items.map((i) => (i.state === 'planned' ? i : { ...i, state: 'sent' as const }));
-    await this.writeJson('pending.json', { items: this.items });
+    await this.saveItems(this.items.map((i) => (i.state === 'planned' ? i : { ...i, state: 'sent' as const })));
     this.awaitingAgent = true;
     this.post();
     return text;
@@ -1413,9 +1643,7 @@ export class CanvasController implements vscode.Disposable {
   /** Saves the list of what the user has asked for on the canvas, when it changed. */
   private async keepItems(next: M.Item[]) {
     if (next.length === this.items.length && next.every((item, i) => item === this.items[i])) return;
-    this.items = next;
-    await fsp.mkdir(this.dir, { recursive: true });
-    await this.writeJson('pending.json', { items: this.items });
+    await this.saveItems(next);
   }
 
   /** Has the agent build the suggestion the user approved. */
@@ -1426,7 +1654,7 @@ export class CanvasController implements vscode.Disposable {
       vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
       return;
     }
-    await this.setupAgent(true);
+    await this.prepare();
     const ask = proposal.ask || proposal.title || proposal.nodes.map((n) => n.label).join(', ') || 'the suggestion';
     const tier = await this.route('build', `${ask}\n${proposal.summary}`);
     // The plan is what gets built now; the sketch it was made from has served its purpose.
@@ -1434,7 +1662,7 @@ export class CanvasController implements vscode.Disposable {
     // Other changes the user marked on the canvas go along: "Build it" is the go-ahead for all of it.
     const more = this.items.some((i) => i.state === 'draft');
     if (more) await this.writeFeedback();
-    await this.handToAgent(`Build: ${ask.split('\n')[0].slice(0, 80)}`, agentGuide.prompts.buildProposal + (more ? agentGuide.prompts.alongside : ''), tier, 'build', { builds: true });
+    await this.handToAgent(`Build: ${ask.split('\n')[0].slice(0, 80)}`, agentGuide.prompts.buildProposal + (more ? agentGuide.prompts.alongside : ''), tier, 'build', { builds: true, mapWork: 'build' });
   }
 
   /** Removes one chat, once the user has said so. */
@@ -1457,27 +1685,19 @@ export class CanvasController implements vscode.Disposable {
   }
 
   /**
-   * What to tell an agent that has changed code since a task began and did not write the map after
-   * it. Null when the map is in step, or when there is none. The canvas looks for itself here: the
-   * check it puts into the project for Claude Code is a file there, which the agent could change.
-   */
-  private async mapBehind(since: number): Promise<string | null> {
-    const written = await this.mapTime();
-    if (!written) return null;
-    const { mtime } = await this.scan();
-    // A file with a time that is still to come says nothing about when it was changed.
-    const now = Date.now() + DRIFT_SLACK_MS;
-    const changed = [...mtime].filter(([file, time]) => time > since && time < now && time > written + DRIFT_SLACK_MS && M.isSource(file)).map(([file]) => file);
-    return changed.length ? agentGuide.prompts.behind(changed) : null;
-  }
-
-  /**
    * Gives a task to the chosen agent. It works in the background with its progress on the canvas,
    * unless the user prefers a terminal or already has one open for that model; then the task goes
-   * there.
+   * there. `mapWork` says what the task does for the map, for when it ends: see `settle`. With no
+   * agent on this computer the request is copied, for the user to give to another one.
    */
-  private async handToAgent(title: string, prompt: string, tier: Tier, reach: 'map' | 'build', how: Omit<How, 'tryIt' | 'mapBehind'> & { followUp?: string } = {}): Promise<boolean> {
-    const { followUp, ...rest } = how;
+  private async handToAgent(
+    title: string,
+    prompt: string,
+    tier: Tier,
+    reach: 'map' | 'build',
+    how: Omit<How, 'tryIt'> & { followUp?: string; mapWork?: 'map' | 'sync' | 'build' } = {}
+  ): Promise<boolean> {
+    const { followUp, mapWork, ...rest } = how;
     const id = this.agent;
     // Which model this comes down to, and how far its effort goes, may be for the agent to say first.
     if (id) await this.agents.prepare(id);
@@ -1487,66 +1707,42 @@ export class CanvasController implements vscode.Disposable {
         vscode.window.showWarningMessage('VibeCanvas: the agent is still working on the last task. Wait for it, or stop it on the canvas.');
         return true;
       }
-      if (this.agents.background(id, title, prompt, tier, reach, { ...rest, tryIt: this.settings.letAgentTry === 'yes', mapBehind: (since) => this.mapBehind(since) })) return true;
+      const task: Task = { kind: mapWork === 'map' || mapWork === 'sync' ? 'sync' : rest.builds ? 'build' : 'other', startedAt: Date.now(), mapTime: await this.mapTime() };
+      if (this.agents.background(id, title, prompt, tier, reach, { ...rest, tryIt: this.settings.letAgentTry === 'yes' })) {
+        this.task = task;
+        return true;
+      }
     }
-    // An open terminal session has already read the guide, so it only needs the user's own words.
-    const typed = id && followUp && this.agents.has(id, tier, rest.builds) ? followUp : prompt;
-    if (id && (await this.agents.run(id, typed, tier, rest.builds))) return true;
-    vscode.window.showWarningMessage(
-      'VibeCanvas could not find Claude Code or Codex on this machine. Install one, or set its location in the VibeCanvas settings.'
+    // Outside the canvas it does not see the task end, so an Update map that needed no change gives the map a new time instead.
+    const told = mapWork === 'sync' ? prompt + agentGuide.prompts.looked : prompt;
+    // An open terminal session has read the guide already: it gets the user's own words, with a word about the map.
+    const open = !!id && this.agents.has(id, tier, rest.builds);
+    if (id && (await this.agents.run(id, open && followUp ? agentGuide.prompts.more(followUp) : told, tier, rest.builds))) return true;
+    await vscode.env.clipboard.writeText(told);
+    vscode.window.showInformationMessage(
+      'VibeCanvas found neither Claude Code nor Codex on this computer, so it copied the request. Paste it into your coding agent: the canvas shows what it writes. Or install one of the two, or set where it is in the VibeCanvas settings.'
     );
     this.post();
     return false;
   }
 
   /**
-   * Writes what an agent needs to keep the map current: the guide, a pointer to it in CLAUDE.md
-   * and AGENTS.md, and a Claude Code hook that checks the map at the end of each turn.
+   * Writes what an agent reads for a task from the canvas: the guide, and the one for a real example. And
+   * a list that keeps the canvas's working files out of git, unless the project has one there already.
+   * Nothing is written outside .vibecanvas/: an agent that is not given a task from the canvas does not
+   * hear of the map.
    */
-  async setupAgent(quiet = false) {
+  async prepare() {
+    await this.ready;
+    await this.settled;
     await fsp.mkdir(this.dir, { recursive: true });
-    await fsp.writeFile(this.file('AGENT_GUIDE.md'), agentGuide.guide);
-    await fsp.writeFile(this.file(agentGuide.EXAMPLE_GUIDE), agentGuide.exampleGuide);
-    const readOrEmpty = (target: string) =>
-      fsp.readFile(target, 'utf8').catch((err: NodeJS.ErrnoException) => {
-        if (err.code === 'ENOENT') return '';
-        throw err;
-      });
-    const touched: string[] = [];
-    for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-      const target = path.join(this.root, name);
-      const text = await readOrEmpty(target);
-      const next = agentGuide.upsertPointer(text);
-      if (next !== text) {
-        await fsp.writeFile(target, next);
-        touched.push(name);
-      }
-    }
-
-    // The hook is a shell script, so it is left out on Windows.
-    let hookProblem = '';
-    if (process.platform !== 'win32') {
-      await fsp.writeFile(this.file(agentGuide.HOOK_FILE), agentGuide.hookScript, { mode: 0o755 });
-      const target = path.join(this.root, '.claude', 'settings.json');
-      const text = await readOrEmpty(target);
-      const next = agentGuide.withHook(text);
-      if (next === null) {
-        hookProblem = ' The Claude Code hook was not added because .claude/settings.json is not valid JSON.';
-      } else if (next !== text) {
-        await fsp.mkdir(path.dirname(target), { recursive: true });
-        await fsp.writeFile(target, next);
-        touched.push('.claude/settings.json');
-      }
-    }
-
-    if (hookProblem) vscode.window.showWarningMessage('VibeCanvas:' + hookProblem);
-    if (!quiet) {
-      const what = touched.length ? `Updated ${touched.join(', ')}.` : 'Instructions were already in place.';
-      vscode.window.showInformationMessage(
-        `VibeCanvas: ${what} Your agent will now keep ${DIR}/graph.json up to date as it works.`
-      );
-    }
-    await this.reload();
+    const write = async (name: string, text: string) => {
+      if ((await fsp.readFile(this.file(name), 'utf8').catch(() => null)) !== text) await fsp.writeFile(this.file(name), text);
+    };
+    await write('AGENT_GUIDE.md', agentGuide.guide);
+    await write(agentGuide.EXAMPLE_GUIDE, agentGuide.exampleGuide);
+    await fsp.writeFile(this.file('.gitignore'), IGNORED, { flag: 'wx' }).catch(() => undefined);
+    await this.reload(true);
   }
 
   async createExample() {
@@ -1555,7 +1751,7 @@ export class CanvasController implements vscode.Disposable {
       return;
     }
     await this.writeJson('graph.json', example.graph);
-    await this.reload();
     await this.open();
+    await this.reload(true);
   }
 }

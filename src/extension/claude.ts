@@ -98,8 +98,6 @@ export const claude: Program = {
     if (/Prompt is too long|API Error: 400|invalid_request_error/i.test(said)) return 'broken';
     return null;
   },
-  // The check the canvas sets up in the project runs at the end of each of its turns: see agentGuide.ts.
-  mindsTheMap: true,
   session: (by, go) => [...doer(by), ...('resume' in go ? ['--resume', go.resume] : [go.prompt])],
   /** Outside the project and with no tools, so it can only answer. */
   judge: (model, task) => ({ args: ['-p', '--model', model, '--tools', '', '--strict-mcp-config', '--system-prompt', JUDGE, 'Task: ' + task], input: '' }),

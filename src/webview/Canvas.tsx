@@ -267,8 +267,11 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
   const holds = place?.files ? `${M.count(place.files)} code ${place.files === 1 ? 'file' : 'files'}` : '';
   const tried = !mark ? '' : mark.result === 'works' ? 'Tried, and it works' : mark.broken.includes(id) ? 'Tried, and it did not work' : 'A part inside did not work when tried';
   const drift = n.missing.length ? 'A file this block lists is missing' : n.changed.length ? 'Its code changed after the map was updated' : '';
-  // Held against the code and not found there. It shares the one "!" with code that changed: both say the map needs updating.
+  // Held against the code and not found there. It shares the one "!" with a file that is gone: the map says something the code does not have.
   const lost = useContext(Alerts)[id] ?? '';
+  // Code that only changed since is the everyday state of a project worked on outside the canvas: a quiet mark, not a warning.
+  const alert = n.missing.length ? drift : lost;
+  const moved = !alert && n.changed.length > 0;
   const asks = `${n.prompts} request${n.prompts === 1 ? '' : 's'} for the agent`;
   return (
     <div className={classes.join(' ')} data-id={id}>
@@ -315,9 +318,17 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
             </svg>
           </span>
         )}
-        {(drift || lost) && (
-          <span className="alert" aria-label={drift || lost.replace(/\.$/, '')}>
+        {alert && (
+          <span className="alert" aria-label={alert.replace(/\.$/, '')}>
             !
+          </span>
+        )}
+        {moved && (
+          <span className="changed" aria-label={drift}>
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M9.9 6.6A4 4 0 1 1 8.8 3.1" />
+              <path d="M9.4 1.3v2.4H7" />
+            </svg>
           </span>
         )}
         {n.removing && (
@@ -344,7 +355,7 @@ const Block = memo(function Block({ id, data, selected }: NodeProps<BlockNode>) 
             {mark && <li className={'check ' + mark.result}>{tried}.{mark.note ? ' ' + mark.note : ''}</li>}
             {n.childCount > 0 && <li className="inside">{n.childCount} blocks inside. Click to open.</li>}
             {more && <li className="inside">Its inside is not drawn yet{holds ? ` (${holds})` : ''}. Click it, then “Draw what is inside”.</li>}
-            {drift && <li className="alert">{drift}.{n.changed.length > 0 && !n.missing.length ? ' Press Update map to refresh it.' : ''}</li>}
+            {drift && <li className={moved ? 'changed' : 'alert'}>{drift}.{n.changed.length > 0 && !n.missing.length ? ' Press Update map to refresh it.' : ''}</li>}
             {lost && <li className="alert">{lost}{drift ? '' : ' Press Update map to refresh it.'}</li>}
             {n.removing && <li className="alert">You asked to remove this block.</li>}
             {n.prompts > 0 && <li className="asks">{asks}.</li>}

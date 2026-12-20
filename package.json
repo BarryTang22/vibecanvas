@@ -2,7 +2,7 @@
   "name": "vibecanvas",
   "displayName": "VibeCanvas",
   "description": "For people who do not program: see what Claude Code or Codex is building for you as a live block diagram in everyday words. Ask for changes by pointing at it, plan before anything is built, and check that it works.",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "publisher": "BarryTang",
   "private": true,
   "license": "Apache-2.0",
@@ -64,11 +64,6 @@
         "title": "Open Canvas",
         "category": "VibeCanvas",
         "icon": "$(type-hierarchy-sub)"
-      },
-      {
-        "command": "vibecanvas.setupAgent",
-        "title": "Set Up Agent Instructions",
-        "category": "VibeCanvas"
       },
       {
         "command": "vibecanvas.createExample",

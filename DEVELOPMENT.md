@@ -98,8 +98,7 @@ trying the canvas's tasks against the real Claude Code, outside VS Code, on any 
 start it exactly as the extension does, so they use your Claude usage. `inside` with a block id is
 **Draw what is inside**, `plan` is **Plan it**, read from the sketch saved in the project, and
 `trace` is **A real example**, with the case to follow as its words. Like the extension, the tool
-starts that task with `VIBECANVAS_LEAVE_MAP=1`, which keeps the map reminder (`check-map.sh`) from
-sending the agent back to a map it was told to leave alone. `TRIAL_DRY=1` prints the task's words
+writes the guides into the project's `.vibecanvas/` and nothing outside it. `TRIAL_DRY=1` prints the task's words
 without running it, `TRIAL_NO_MCP=1` keeps your own connected services away from a project you
 downloaded, `TRIAL_FRESH=1` starts a conversation of its own instead of carrying on an earlier one,
 `TRIAL_EFFORT=high` passes the effort level a user would pick on the canvas, and `TRIAL_BUDGET=1.50`

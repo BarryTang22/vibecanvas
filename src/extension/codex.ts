@@ -191,8 +191,6 @@ export const codex: Program = {
     if (/ran out of room in the model's context window|context_length_exceeded|encrypted[ _]content/i.test(said)) return 'broken';
     return null;
   },
-  // It relies on being asked: AGENTS.md says to keep the map in step, and the canvas looks at the end of each task.
-  mindsTheMap: false,
   /**
    * Codex keeps with a conversation what may be done in it, and one from the background may never ask
    * for more. So that is said anew as it is carried on: free inside the project folder, as it was,

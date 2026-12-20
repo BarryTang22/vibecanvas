@@ -49,7 +49,8 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 - **To change the design:** select a block and write what should change, use **Add block**, or drag
   from the dot on a block's right edge to another block. Then press send in the bar under the map.
   Blocks you add by hand are a sketch: **Plan it** turns them into a plan before anything is built.
-- **When the map falls behind the code:** click **Update map**.
+- **When the map falls behind the code:** click **Update map**. Work you do with the agent in a
+  terminal leaves the map alone; the blocks whose code changed get a small grey mark until then.
 - **To read what the agent answered, today or last week:** open the list of chats under the box
   you type in, and pick one. It opens at the side, and the agent carries it on from there.
 - **To choose who does the work:** the lists **Model** and **Effort**, under the same box.
@@ -58,8 +59,10 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
 
 ## Everything it does
 
-- **Live.** The agent keeps `.vibecanvas/graph.json` up to date as it works. Blocks appear on the
-  canvas as they are planned, started and finished.
+- **Live.** As it builds what you asked for on the canvas, the agent keeps `.vibecanvas/graph.json`
+  up to date. Blocks appear on the canvas as they are planned, started and finished. Work you give
+  the agent in a terminal leaves the map alone, so it costs nothing extra; **Update map** brings the
+  map up to date afterwards, starting from the files that changed.
 - **Just ask.** A bar at the bottom of the canvas takes what you want in your own words and sends
   it to the agent. With a block selected, your words are about that block; changes you made on the
   canvas (new connections, removals) go along with them.
@@ -217,13 +220,14 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   shows that the map was drawn from real code. Whether the code works is what **Check that it
   works** is for.
 - **Checked against the files.** Each block lists its files. The canvas flags files that do not
-  exist, code that changed after the map was last updated, and source files no block accounts for.
+  exist, code that changed after the map was last updated (a small grey mark), and source files no
+  block accounts for. Data, logs and other files that are not code never count as a change.
 - **Two-way.** Attach a request to a block, draw a connection, ask for a block or connection to be
   removed, then send the batch to your agent. The requests clear when the agent has applied them.
 
 It connects directly to **Claude Code** and **Codex**. Both work in the background with their
-progress shown on the canvas, and both keep the same chats. Any other agent that reads `CLAUDE.md`
-or `AGENTS.md` works too, with a prompt you paste.
+progress shown on the canvas, and both keep the same chats. With neither installed, the canvas
+copies each request for you to paste into the agent you use.
 
 ## How it works with the agent
 
@@ -348,15 +352,14 @@ so and nothing is changed.
 
 ## Files
 
-Starting an agent from the canvas writes three things to your project: `.vibecanvas/AGENT_GUIDE.md`
-(with `EXAMPLE_GUIDE.md` beside it), a short section in `CLAUDE.md` and `AGENTS.md` that points the
-agent at it, and a Claude Code hook in `.claude/settings.json`. The hook runs `.vibecanvas/check-map.sh` when Claude finishes a turn and
-sends it back once if source files are newer than the map. It keeps quiet while a real example is
-made in the background, because that task leaves the map alone. Codex needs no such file: when a task
-of its own has changed code and left the map behind, the canvas sends it back once, in the same
-conversation.
+VibeCanvas writes only into `.vibecanvas/` in your project. Nothing goes into `CLAUDE.md`,
+`AGENTS.md` or the agent's settings, so the agent hears of the map only in a task from the canvas.
+Versions up to 0.2.6 did put a short section in `CLAUDE.md` and `AGENTS.md` and a check in
+`.claude/settings.json`; opening the project with a newer version takes them out again, and leaves
+the rest of those files as it was. An agent session that was already open keeps the old notes until
+it is started again.
 
-Everything else lives in `.vibecanvas/` in your project:
+The files in `.vibecanvas/`:
 
 | File | Written by | Purpose |
 |---|---|---|
@@ -371,11 +374,15 @@ Everything else lives in `.vibecanvas/` in your project:
 | `example/` | the agent | The pictures of that example, and the small script the agent ran to make them. The canvas shows pictures from this folder only |
 | `AGENT_GUIDE.md` | the canvas | The map format and rules the agent follows |
 | `EXAMPLE_GUIDE.md` | the canvas | What the agent follows when you ask for a real example |
-| `check-map.sh` | the canvas | The Claude Code hook that keeps the map from falling behind |
+| `.gitignore` | the canvas | Keeps the working files above out of git, unless the folder already had one |
 
-Commit `graph.json`, the `inside` folder, `layout.json` and `AGENT_GUIDE.md` if you want the map to travel with the code.
-`example.json` and the `example` folder hold one case of your own data: commit them only if that
-is fine to share.
+Commit `graph.json`, the `inside` folder and `layout.json` if you want the map to travel with the
+code. The `.gitignore` the canvas writes keeps the rest out: the guides, your drafted requests,
+checks and real examples. A real example holds one case of your own data, so commit it only if
+that is fine to share.
+
+A list that is empty leaves no file behind, and **Undo** puts the map back with the code, even in a
+project that has git ignore `.vibecanvas/`.
 
 The chat with the agent is not among these files. It is kept in VS Code's own storage for the
 workspace, on your computer, next to the restore point for Undo, so it never travels with the
@@ -517,6 +524,8 @@ How it behaves:
   that, the next request carries the same conversation on.
 - Sizing up a task is a judgement by a small model, so it can misjudge. Pick one model for every
   task in the agent settings when it matters.
-- The look at the map at the end of a task exists for Claude Code on macOS and Linux, and for Codex
-  in the background. In a terminal, Codex relies on the instructions in `AGENTS.md`.
+- On Linux, Claude Code's and Codex's sandboxes can leave empty placeholder files (such as
+  `.bashrc` or `.vscode`) in the project when a task is stopped in the middle of a command. The
+  canvas clears away the ones that appeared during a task it stopped. Those left by a session in a
+  terminal, or by a window that was closed mid-task, are not looked for.
 - Only the first folder of a multi-root workspace is used.

@@ -26,6 +26,18 @@ const EXCLUDE = [
 ];
 
 /**
+ * Where the map is kept. Undo puts it back with the code, also in a project that has git ignore
+ * .vibecanvas/: it would otherwise go on showing what Undo has taken away. Git is asked for these
+ * by name, so it does not follow a link out of the project here either.
+ */
+const MAP_PATHS = ['.vibecanvas/graph.json', '.vibecanvas/proposal.json', '.vibecanvas/inside'];
+
+/** True for a file of the map, as git names it. */
+function isMapFile(file: string): boolean {
+  return file === '.vibecanvas/graph.json' || file === '.vibecanvas/proposal.json' || /^\.vibecanvas\/inside\/[^/]+\.json$/.test(file);
+}
+
+/**
  * Files are kept byte for byte, whatever the project has git do to them on their way in. Besides
  * changing line ends, that can be handing large files to a store of their own (Git LFS), which
  * would grow beside this one and never be emptied.
@@ -373,11 +385,16 @@ export class Snapshots {
     await this.list(['--cached'], end, (file) => held.add(file));
     // Git says which of them are gone: a folder may stand in a file's place, or a link in that of the folder it was in.
     const gone = new Set(namesIn(await this.run(['diff-files', '-z', '--name-only', '--diff-filter=D'], '', Math.max(1, end - Date.now()))));
-    const { units, left } = await this.choose((each) =>
-      this.list(['--cached', '--others', '--exclude-standard'], end, (file) => {
+    const map = await this.mapFiles(['--cached', '--others'], end);
+    const { units, left } = await this.choose(async (each) => {
+      const take = (file: string) => {
         if (!gone.has(file) && !(back && (back.must.has(file) || isLeft(back.leave, file)))) each(file);
-      })
-    );
+      };
+      await this.list(['--cached', '--others', '--exclude-standard'], end, (file) => {
+        if (!map.has(file)) take(file);
+      });
+      for (const file of map) take(file);
+    });
 
     const copied = new Set<string>();
     if (back) {
@@ -458,11 +475,16 @@ export class Snapshots {
           (st && st.size > this.limits.file ? apart : files).push(change);
         }
         const known = new Set(files.map((f) => f.path));
-        const added = await this.choose((each) =>
-          this.list(['--others', '--exclude-standard'], Date.now() + 60_000, (file) => {
+        const map = await this.mapFiles(['--others'], Date.now() + 60_000);
+        const added = await this.choose(async (each) => {
+          const take = (file: string) => {
             if (!isLeft(left, file) && !known.has(file)) each(file);
-          })
-        );
+          };
+          await this.list(['--others', '--exclude-standard'], Date.now() + 60_000, (file) => {
+            if (!map.has(file)) take(file);
+          });
+          for (const file of map) take(file);
+        });
         for (const unit of added.units) for (const { file } of unit.files) files.push({ path: file, how: 'A' });
         for (const file of added.left.files.keys()) apart.push({ path: file, how: 'A' });
         await inGroups([...left.files], 64, async ([file, stamp]) => {
@@ -498,9 +520,10 @@ export class Snapshots {
         // A file that git ignored then, such as one with passwords, was not noted as being there. When the rules have
         // changed since, it only looks new, and is not for Undo to remove. So the rules go back first, from the top
         // folder down, each judged by the ones above it: they too can be in a folder that was ignored.
+        // The map is the exception: a part of it that is new is the task's, ignored or not.
         const toRemove = async (files: FileChange[]) => {
           const ignored = await this.ignored(files.map((f) => f.path));
-          return files.filter((f) => left.gone.has(f.path) || !ignored.has(f.path));
+          return files.filter((f) => left.gone.has(f.path) || isMapFile(f.path) || !ignored.has(f.path));
         };
         const depth = (f: FileChange) => (path.posix.basename(f.path) === '.gitignore' ? f.path.split('/').length : 0);
         const back: FileChange[] = [];
@@ -563,6 +586,15 @@ export class Snapshots {
       await fsp.rm(abs, { force: true });
     }
     return files;
+  }
+
+  /** The files of the map that git names with these options, whether the project has git ignore them or not. */
+  private async mapFiles(which: string[], end: number): Promise<Set<string>> {
+    const map = new Set<string>();
+    await this.list([...which, '--', ...MAP_PATHS], end, (file) => {
+      if (isMapFile(file)) map.add(file);
+    });
+    return map;
   }
 
   /** Of these files, the ones the project tells git to ignore as its rules stand now. */

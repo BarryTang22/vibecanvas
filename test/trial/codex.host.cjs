@@ -63,12 +63,11 @@ exports.run = async function run() {
     await set('codexEffort', 'high');
     const weekly = await task('Add a weekly total');
     assert.deepStrictEqual([weekly.card.error, weekly.card.reply], ['', 'There is a **weekly total** now.']);
-    // Sized up by the quickest model, done by the strongest, and sent back to the map it had left behind, in the same conversation.
-    assert.deepStrictEqual(weekly.got.map(who), [`${kinds.fast}, low`, `${kinds.best}, high`, `${kinds.best}, high`]);
-    assert.ok(weekly.got[2].earlier.includes('Add a weekly total'));
-    assert.deepStrictEqual(weekly.got.map((r) => r.may), ['read-only, never asks', SHUT, SHUT]);
+    // Sized up by the quickest model and done by the strongest; it is not sent back to the map afterwards.
+    assert.deepStrictEqual(weekly.got.map(who), [`${kinds.fast}, low`, `${kinds.best}, high`]);
+    assert.deepStrictEqual(weekly.got.map((r) => r.may), ['read-only, never asks', SHUT]);
     assert.deepStrictEqual(weekly.card.steps.slice(0, 4), ['Read README.md', 'Looked through the project', 'Wrote weekly.py', 'Command: python3 weekly.py']);
-    assert.deepStrictEqual(weekly.card.steps.slice(-2), ['Went back to bring the map up to date', 'Command: touch .vibecanvas/graph.json']);
+    assert.ok(!weekly.card.steps.some((step) => /map/.test(step)), weekly.card.steps.join(' | '));
     assert.strictEqual(fs.readFileSync(path.join(root, 'weekly.py'), 'utf8'), 'print("7 visits")\n');
     // It could not write outside the folder, reach the internet, or start a tool of the user's or the project's, though the settings allow all three.
     assert.strictEqual(fs.existsSync(outside), false, 'it wrote outside the project');

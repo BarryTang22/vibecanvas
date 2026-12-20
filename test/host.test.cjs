@@ -24,6 +24,15 @@ exports.run = async function run() {
   const api = await ext.activate();
   const c = api.getController();
   assert.ok(c, 'controller exists for the open folder');
+  // Until the canvas is wanted, nothing of the project is looked through, and no agent is looked for.
+  assert.strictEqual(c.started, null, 'nothing started before the canvas is wanted');
+  assert.strictEqual(c.codeWatcher, null, 'and no file is watched');
+  // The project was set up by an earlier version (see run-host.sh): what it put there for the agents goes as the window opens.
+  await c.arrived;
+  assert.strictEqual(fs.existsSync(path.join(root, 'CLAUDE.md')), false, 'a file that held only the old section goes');
+  assert.strictEqual(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), '# How we work\n\nTabs, not spaces.\n', 'the rest of the file stays');
+  assert.strictEqual(fs.existsSync(path.join(root, '.claude')), false, 'and so do settings that held only the old check');
+  assert.match(fs.readFileSync(path.join(dir, 'check-map.sh'), 'utf8'), /\nexit 0\n$/, 'a session started before finds the check quiet');
   await c.ready;
   assert.strictEqual(c.hasGraph, false);
   const storage = c.context.storageUri.fsPath;
@@ -31,9 +40,10 @@ exports.run = async function run() {
   assert.ok(fs.existsSync(earlier), 'the place where VS Code keeps things for other projects');
 
   const commands = await vscode.commands.getCommands(true);
-  for (const id of ['vibecanvas.open', 'vibecanvas.setupAgent', 'vibecanvas.createExample', 'vibecanvas.mapProject']) {
+  for (const id of ['vibecanvas.open', 'vibecanvas.createExample', 'vibecanvas.mapProject']) {
     assert.ok(commands.includes(id), id + ' is registered');
   }
+  assert.ok(!commands.includes('vibecanvas.setupAgent'), 'nothing is set up for the agents outside a task');
 
   // Example map + panel.
   await vscode.commands.executeCommand('vibecanvas.createExample');
@@ -43,19 +53,11 @@ exports.run = async function run() {
   assert.ok(c.panel.webview.html.includes('webview.js') && c.panel.webview.html.includes('webview.css'), 'page references the built canvas');
   assert.ok(c.drift.camera.missing.includes('src/camera.py'), 'files that do not exist are reported');
 
-  // Agent instructions keep existing content.
-  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# Existing notes\n');
-  await vscode.commands.executeCommand('vibecanvas.setupAgent');
-  const claude = fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8');
-  assert.ok(claude.startsWith('# Existing notes\n') && claude.includes('vibecanvas:start'));
-  assert.ok(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8').includes('AGENT_GUIDE.md'));
-  assert.ok(fs.existsSync(path.join(dir, 'AGENT_GUIDE.md')));
-  assert.strictEqual(c.guideInstalled, true);
-  const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
-  assert.ok(settings.hooks.Stop[0].hooks[0].command.includes('check-map.sh'), 'Claude Code hook is registered');
-  assert.ok(fs.statSync(path.join(dir, 'check-map.sh')).mode & 0o100, 'hook script is executable');
-  await vscode.commands.executeCommand('vibecanvas.setupAgent');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')).hooks.Stop.length, 1);
+  // A map, and the canvas open on it: still nothing is written for the agents, in the project or in .vibecanvas/.
+  assert.ok(c.codeWatcher, 'files are watched while the canvas is open');
+  assert.strictEqual(fs.existsSync(path.join(root, 'CLAUDE.md')), false);
+  assert.strictEqual(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), '# How we work\n\nTabs, not spaces.\n');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'AGENT_GUIDE.md')), false, 'the guide is written for a task that needs it');
 
   // The agent rewrites the map: the canvas picks it up from disk.
   const graph = JSON.parse(fs.readFileSync(path.join(dir, 'graph.json'), 'utf8'));
@@ -129,8 +131,11 @@ exports.run = async function run() {
   // The agent deletes feedback.md when done; the requests clear.
   fs.unlinkSync(path.join(dir, 'feedback.md'));
   await until('requests cleared', () => c.items.length === 0 && !c.awaitingAgent);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'pending.json')), false, 'no requests, no file');
 
   // Layout is saved, and paths cannot leave the project.
+  await c.onMessage({ type: 'saveLayout', layout: {} });
+  assert.strictEqual(fs.existsSync(path.join(dir, 'layout.json')), false, 'nothing dragged, no file');
   await c.onMessage({ type: 'saveLayout', layout: { camera: { x: 1, y: 2 } } });
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'layout.json'), 'utf8')), { arrangement: 2, positions: { camera: { x: 1, y: 2 } } });
   assert.strictEqual(c.resolveInRoot('../../etc/passwd'), null);
@@ -188,7 +193,6 @@ esac
 case "$*" in *--output-format*)
   prompt=$(cat)
   printf 'BG:%s|%s\\n' "$*" "$prompt" >> '${log}'
-  printf 'LEAVE-MAP:%s\\n' "\${VIBECANVAS_LEAVE_MAP:-no}" >> '${log}'
   # What it is asked to do now, without what it is told of the chat so far: words from an earlier request are not this task's.
   task=\${prompt##*Now the task itself.}
   # A task that cannot be done whatever conversation it is in.
@@ -231,6 +235,13 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   const logged = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
   const terminals = () => vscode.window.terminals.map((t) => t.name).filter((n) => n.startsWith('VibeCanvas')).sort();
 
+  // A file written after the map was last brought up to date counts as changed, until Update map has looked.
+  const ago = (seconds) => new Date(Date.now() - seconds * 1000);
+  fs.utimesSync(path.join(dir, 'graph.json'), ago(60), ago(60));
+  fs.writeFileSync(path.join(root, 'src', 'visits.py'), 'visits = []\n');
+  fs.utimesSync(path.join(root, 'src', 'visits.py'), ago(30), ago(30));
+  await until('a file written after the map counts as changed', () => c.behind.has('src/visits.py'));
+
   // Background by default: the task runs without a terminal and reports its progress to the canvas.
   await c.onMessage({ type: 'runAgent', task: 'sync' });
   await until('background task finished', () => c.snapshot().activity && !c.snapshot().activity.running);
@@ -242,6 +253,17 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
     reply: 'All done.', error: '', denied: ['pytest'], canContinue: true,
   });
   assert.deepStrictEqual(terminals(), [], 'no terminal was opened');
+  // The task had the guide written, and a list that keeps the canvas's working files out of git. Nothing else.
+  const READ = `This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first, unless you read its edition ${/\(edition ([0-9a-f]{8})\)/.exec(fs.readFileSync(path.join(dir, 'AGENT_GUIDE.md'), 'utf8'))[1]} earlier in this conversation and still have it in front of you.`;
+  assert.ok(logged().includes(`|${READ} Then bring the map in .vibecanvas/ back in step with the code.`), 'the agent need not read the guide again in a conversation that has it');
+  assert.ok(logged().includes('- Code changed since the map was last brought up to date:\n  - in "Camera at the door" (id "camera"): src/camera.py\n'), 'Update map starts from the files that changed');
+  assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /\nAGENT_GUIDE\.md\n[\s\S]*\npending\.json\n/);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^graph\.json$|^inside|^layout\.json$/m, 'the map itself can be kept with the project');
+  assert.strictEqual(fs.existsSync(path.join(root, 'CLAUDE.md')), false);
+  assert.strictEqual(fs.existsSync(path.join(root, '.claude')), false);
+  // After Update map the map accounts for what was there when it began; a file written later still counts as changed.
+  await until('in step as of the task', () => !c.behind.has('src/visits.py'));
+  assert.ok(c.behind.has('src/camera.py'), 'written after the task began');
 
   // What was asked and what was answered is kept: the first request of this project's chat. It is kept outside the project folder.
   const chatFile = path.join(c.context.storageUri.fsPath, 'chat.json');
@@ -444,8 +466,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'runAgent', task: 'check' });
   await until('check finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Check that it works' && !c.snapshot().activity.running);
   const quoted = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  assert.match(logged(), new RegExp(quoted(`--model sonnet --resume conv-1 ${SANDBOX}|`) + TOLD + quoted('This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then check this system')), 'the check runs in the sandbox');
-  assert.ok(logged().includes('LEAVE-MAP:no') && !logged().includes('LEAVE-MAP:1'), 'tasks so far may be reminded to bring the map up to date');
+  assert.match(logged(), new RegExp(quoted(`--model sonnet --resume conv-1 ${SANDBOX}|`) + TOLD + quoted(`${READ} Then check this system`)), 'the check runs in the sandbox');
   assert.deepStrictEqual(c.snapshot().activity.denied, [], 'a refusal inside the sandbox is not reported as unfinished work');
   assert.strictEqual(c.snapshot().checks, null);
   fs.writeFileSync(path.join(dir, 'checks.json'), JSON.stringify({
@@ -470,10 +491,8 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await until('example task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Show a real example' && !c.snapshot().activity.running);
   const traceLog = logged().slice(beforeTrace.length);
   // The user waits for it, so it goes to the quicker model; like a check it may run things, inside the sandbox.
-  assert.ok(traceLog.includes(`--model sonnet --resume conv-1 ${SANDBOX}|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then show the user one real example passing through this system, following .vibecanvas/EXAMPLE_GUIDE.md from start to finish. Do not change any code and do not change the map.`), traceLog);
+  assert.ok(traceLog.includes(`--model sonnet --resume conv-1 ${SANDBOX}|${READ} Then show the user one real example passing through this system, following .vibecanvas/EXAMPLE_GUIDE.md from start to finish. Do not change any code and do not change the map.`), traceLog);
   assert.ok(traceLog.includes('The example the user asked for:\na photo of the dog'), 'the case the user named is passed on');
-  // It must leave the map alone, so the reminder that runs when the agent finishes is told to keep quiet.
-  assert.ok(traceLog.includes('LEAVE-MAP:1') && !traceLog.includes('LEAVE-MAP:no'), 'the reminder about the map is kept out of an example');
   assert.ok(fs.readFileSync(path.join(dir, 'EXAMPLE_GUIDE.md'), 'utf8').startsWith('# VibeCanvas: showing a real example'), 'its instructions are written beside the guide');
   assert.ok(fs.readFileSync(path.join(dir, 'AGENT_GUIDE.md'), 'utf8').includes('.vibecanvas/EXAMPLE_GUIDE.md'), 'and the guide points to them');
   assert.strictEqual(c.snapshot().trace, null, 'no example until the agent has written one');
@@ -682,7 +701,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   assert.strictEqual(c.snapshot().drawing, 'bigpart');
   const insideLog = logged().slice(beforeInside.length);
   assert.ok(
-    insideLog.startsWith('BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model opus --tools Read,Glob,Grep,Write,Edit|This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first. Then draw the inside of one block of the map, and nothing else. Do not change any code.'),
+    insideLog.startsWith(`BG:-p --output-format stream-json --verbose --permission-mode acceptEdits --model opus --tools Read,Glob,Grep,Write,Edit|${READ} Then draw the inside of one block of the map, and nothing else. Do not change any code.`),
     'it may only read and write the map, and does not carry an earlier conversation along: ' + insideLog.slice(0, 200)
   );
   assert.ok(insideLog.includes('The block is "Big slow part" (id "bigpart"), written in .vibecanvas/graph.json. Its code is in: lib/big. The canvas counted 16 source files there.'));
@@ -858,7 +877,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await c.onMessage({ type: 'runAgent', task: 'map' });
   await until('large map task finished', () => c.snapshot().activity && c.snapshot().activity.title === 'Map this project' && !c.snapshot().activity.running);
   const largeLog = logged().slice(beforeLarge.length);
-  assert.match(largeLog, new RegExp('--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\\|' + TOLD + 'This project uses VibeCanvas\\. Read \\.vibecanvas\\/AGENT_GUIDE\\.md first\\. Then map this existing project, in layers\\.'));
+  assert.match(largeLog, new RegExp('--model opus --resume conv-1 --tools Read,Glob,Grep,Write,Edit\\|' + TOLD + quoted(READ) + ' Then map this existing project, in layers\\.'));
   // The insides drawn meanwhile stood by themselves: they are kept in the chat to be read, and the chat's models are not told of them.
   assert.ok(c.agents.chat.turns.some((t) => t.apart && t.title === 'Draw what is inside “Sub part”'));
   assert.doesNotMatch(largeLog, /Draw what is inside/);
@@ -994,7 +1013,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   await until('simple task typed into the balanced session', () => /LINE:Rename the alert block/.test(logged()));
   await c.onMessage({ type: 'setItems', items: [{ id: 'z', type: 'note', text: 'Rework how decisions are made.', state: 'draft' }] });
   await c.onMessage({ type: 'send', via: 'agent' });
-  await until('requests sent to the best session', () => /LINE:Apply the canvas feedback in \.vibecanvas\/feedback\.md/.test(logged()));
+  await until('requests sent to the best session', () => /LINE:This project uses VibeCanvas\. Read \.vibecanvas\/AGENT_GUIDE\.md first, unless [^\n]* Then apply the canvas feedback in \.vibecanvas\/feedback\.md/.test(logged()));
   assert.ok(fs.readFileSync(path.join(dir, 'feedback.md'), 'utf8').includes('Rework how decisions are made.'));
   assert.strictEqual(terminals().length, 2);
 
@@ -1167,14 +1186,6 @@ if [ "$1" = "exec" ]; then
   say '{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc '"'"'cat src/camera.py'"'"'","aggregated_output":"print","exit_code":0,"status":"completed"}}'
   # Code that is changed here, with no look at the map afterwards.
   case "$task" in *"and forget the map"*) printf '# more\\n' >> src/camera.py ;; esac
-  case "$task" in *"changed after the map"*)
-    # Sent back to the map: it writes it, now that it is told to.
-    touch .vibecanvas/graph.json
-    say '{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"'"$PWD"'/.vibecanvas/graph.json","kind":"update"}],"status":"completed"}}'
-    say '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"The map is in step again.","phase":"final_answer"}}'
-    say '{"type":"turn.completed","usage":{}}'
-    exit 0 ;;
-  esac
   say '{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc pytest","aggregated_output":"","exit_code":null,"status":"in_progress"}}'
   say '{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"All **done** by Codex.","phase":"final_answer"}}'
   say '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
@@ -1344,7 +1355,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
     assert.deepStrictEqual([c.snapshot().activity.error, talk().at(-1).error], ['Stopped.', 'Stopped.']);
     assert.throws(() => process.kill(-working, 0), 'everything it had started is gone');
 
-    // It changed code and forgot the map: it is sent back for it, once, and its answer is the one it gave.
+    // It changed code and left the map as it was: it is not sent back to it. Bringing the map up to date is the user's to ask for, with Update map.
     tidy();
     await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'persistent' });
     await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'gpt-6.3-astra' });
@@ -1352,21 +1363,12 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
     const forgot = await ended('Change the camera and forget the map', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Change the camera and forget the map' }));
     said = since();
     assert.ok(!said.includes('CLASSIFY:'), 'with one model picked for everything nothing is sized up');
-    let runs = said.split('\nBG:').slice(1);
-    assert.strictEqual(runs.length, 2, said);
+    const runs = said.split('\nBG:').slice(1);
+    assert.strictEqual(runs.length, 1, said);
     assert.match(runs[0], /--model gpt-6\.3-astra --config model_reasoning_effort=persistent resume (\S+) -\|/);
-    assert.match(runs[1], /--model gpt-6\.3-astra --config model_reasoning_effort=max resume \S+ -\|VibeCanvas: these source files changed[^\n]*\n {2}src\/camera\.py\nUpdate the map/, 'it is told which file, in the same conversation, and not for hours');
-    assert.strictEqual(/resume (\S+) -/.exec(runs[0])[1], /resume (\S+) -/.exec(runs[1])[1]);
     assert.deepStrictEqual([forgot.reply, forgot.error, forgot.effort], ['All **done** by Codex.', '', 'persistent']);
-    assert.deepStrictEqual(forgot.steps.slice(-3), ['Went back to bring the map up to date', 'Read src/camera.py', 'Wrote .vibecanvas/graph.json']);
+    assert.ok(!forgot.steps.some((step) => /map/.test(step)), forgot.steps.join(' / '));
     assert.strictEqual(talk().at(-1).reply, 'All **done** by Codex.');
-    // A task that must leave the map alone is not sent back to it, and neither is one that changed nothing.
-    tidy();
-    await ended('Show a real example', () => c.onMessage({ type: 'runAgent', task: 'trace', text: 'one that will change it and forget the map' }));
-    assert.strictEqual(since().split('\nBG:').length - 1, 1);
-    tidy();
-    await ended('Add a total', () => c.onMessage({ type: 'runAgent', task: 'build', text: 'Add a total' }));
-    assert.strictEqual(since().split('\nBG:').length - 1, 1);
     await c.onMessage({ type: 'setSetting', key: 'codexEffort', value: 'auto' });
     await c.onMessage({ type: 'setSetting', key: 'codexModel', value: 'auto' });
 
@@ -1528,7 +1530,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
   const panes = () => vscode.window.tabGroups.all.map((g) => `${g.viewColumn}:${g.tabs.map((t) => t.label).join(',')}`).join(' | ');
   // (The file made for the earlier steps is gone by now; this one is still there.)
   const extraPy = path.join(root, 'src', 'extra.py');
-  assert.ok(fs.existsSync(extraPy) && fs.existsSync(path.join(root, 'CLAUDE.md')));
+  assert.ok(fs.existsSync(extraPy) && fs.existsSync(path.join(root, 'AGENTS.md')));
   const closeCode = async () => {
     for (const g of vscode.window.tabGroups.all) for (const t of g.tabs) if (!(t.input instanceof vscode.TabInputWebview)) await vscode.window.tabGroups.close(t);
   };
@@ -1566,7 +1568,7 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
   console.log('PANE GIVEN BACK: ' + trail.join(', '));
   // The pane the canvas was in takes files again.
   await vscode.commands.executeCommand(sharedColumn === 1 ? 'workbench.action.focusFirstEditorGroup' : 'workbench.action.focusSecondEditorGroup');
-  const rules = path.join(root, 'CLAUDE.md');
+  const rules = path.join(root, 'AGENTS.md');
   await openInVsCode(rules);
   await until('a file opens and is shown', () => paneShowing(rules) !== null).catch((err) => {
     throw new Error(`${err.message}; panes: ${panes()}; pane in front ${front()}; test window in front: ${vscode.window.state.focused}`);

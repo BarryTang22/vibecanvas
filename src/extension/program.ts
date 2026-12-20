@@ -63,8 +63,6 @@ export interface Program {
   complaint(printed: string): string;
   /** Why a conversation could not be carried on, when the fault is the conversation's own and the task can go ahead without it. */
   cannotCarryOn(said: string): 'gone' | 'broken' | null;
-  /** True when it looks at the map by itself at the end of a task, and goes back to it when the code has moved on. */
-  mindsTheMap: boolean;
   /** The command line of a session in a terminal: a conversation to carry on, or a first task. */
   session(doer: Doer, go: { resume: string } | { prompt: string }): string[];
   /** The command line that has a quick model say whether a task is simple or complex, and what goes in on standard input. */

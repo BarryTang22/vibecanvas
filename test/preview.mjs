@@ -29,7 +29,7 @@ const seen = inProject ? survey(path.dirname(path.dirname(path.resolve(graphFile
 // A checks.json next to the map is shown too, as the canvas would after a Check.
 const checksFile = path.join(path.dirname(graphFile), 'checks.json');
 const state = {
-  type: 'state', hasGraph: existsSync(graphFile), guideInstalled: true,
+  type: 'state', hasGraph: existsSync(graphFile),
   graph: map.graph,
   problems: map.problems, error: null, items: [], layout: {}, drift: {}, awaitingAgent: false,
   unmapped: seen ? seen.unclaimed.slice(0, 200) : [], unmappedCount: seen ? seen.unclaimed.length : 0, places: seen ? seen.places : {}, drawing: null,

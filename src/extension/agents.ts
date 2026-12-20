@@ -14,6 +14,7 @@ import { claude } from './claude.ts';
 import { codex } from './codex.ts';
 import { clip } from './program.ts';
 import type { Doer, News, Program, Reach } from './program.ts';
+import * as leftovers from './leftovers.ts';
 
 interface AgentSpec extends AgentInfo {
   bin: string;
@@ -109,8 +110,6 @@ const seat = (agent: AgentId, { model, effort }: Doer): string => `${agent}:${mo
 
 /** The step that says a task had to leave its conversation behind. */
 const NEW_CONVERSATION = 'Started a new conversation: the earlier one could not be carried on';
-/** And the one that says the agent was sent back, because it had changed code after it last wrote the map. */
-const BACK_TO_MAP = 'Went back to bring the map up to date';
 
 /** How a background task is to be run. */
 export interface How {
@@ -120,10 +119,6 @@ export interface How {
   builds?: boolean;
   /** The task stands by itself: a conversation of its own, and no part in the chat. */
   fresh?: boolean;
-  /** The task must leave the map as it is. */
-  leaveMap?: boolean;
-  /** What to tell the agent when it has changed code since then and left the map behind; null when the map is in step. */
-  mapBehind?(since: number): Promise<string | null>;
   /** What the user typed, when they typed anything, and what they asked to be done with it. */
   words?: string;
   kind?: string;
@@ -141,6 +136,8 @@ interface Job {
   halted: boolean;
   /** The program at work; null while it is being got ready. */
   child: ChildProcess | null;
+  /** The number of its process group, once it has been started: what it started runs in that group too. */
+  group: number;
 }
 
 /** How one run of a program ended. */
@@ -392,7 +389,7 @@ export class AgentRunner implements vscode.Disposable {
     const file = this.found.get(agent);
     if (!file || this.job) return false;
     const program = PROGRAMS[agent];
-    const { tryIt = false, builds = false, fresh = false, leaveMap = false } = how;
+    const { tryIt = false, builds = false, fresh = false } = how;
     const { model, effort } = this.doer(agent, tier, builds);
     const holder = C.holder(agent, model);
     // The sandbox does not exist on Windows; there the task stays as it was, without commands.
@@ -414,11 +411,11 @@ export class AgentRunner implements vscode.Disposable {
       canContinue: false,
       startedAt,
     };
-    const job: Job = { holder, apart: fresh, conversation: '', halted: false, child: null };
+    const job: Job = { holder, apart: fresh, conversation: '', halted: false, child: null, group: 0 };
     this.activity = activity;
     this.job = job;
-    // A task that must leave the map alone says so to the reminder that runs when Claude Code finishes a turn.
-    const env = leaveMap ? { ...process.env, VIBECANVAS_LEAVE_MAP: '1' } : process.env;
+    // On Linux an agent's sandbox can leave stand-in files behind when it is stopped in the middle of a command, so what is there now is noted.
+    const was = process.platform === 'linux' ? leftovers.before(this.root) : null;
     const step = (text: string) => {
       if (activity.steps[activity.steps.length - 1] !== text) activity.steps = [...activity.steps.slice(-39), text];
     };
@@ -436,8 +433,9 @@ export class AgentRunner implements vscode.Disposable {
       const start = { model, reach, tries, found, ...by };
       const read = program.reader(this.root, start);
       // Its own process group, so stopping it also stops anything it started.
-      const child = spawn(file, program.args(start), { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env });
+      const child = spawn(file, program.args(start), { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
       job.child = child;
+      if (child.pid) job.group = child.pid;
       const { problem, printed, code, signal } = await follow(child, program.input(words, start), (event) => {
         if (gone()) return;
         const news = read(event);
@@ -514,15 +512,6 @@ export class AgentRunner implements vscode.Disposable {
           job.conversation = '';
         }
       }
-      // An agent that does not look at the map by itself at the end is sent back to it, once, when it left
-      // it behind. Its answer is the one it gave already, and the task is done whatever comes of this.
-      if (program.mindsTheMap || leaveMap || activity.error || !job.conversation || job.halted || gone()) return;
-      const behind = await how.mapBehind?.(startedAt);
-      if (!behind || job.halted || gone()) return;
-      step(BACK_TO_MAP);
-      this.changed();
-      // Drawing the map is no building, so it does not go on for hours here even where the task itself did.
-      await run(behind, { resume: job.conversation, upTo: this.kept.held.get(holder)?.seen ?? 0, effort: this.effort(agent, model) }, () => {});
     };
 
     work()
@@ -531,6 +520,8 @@ export class AgentRunner implements vscode.Disposable {
         if (!activity.reply && !activity.error) activity.error = job.halted ? 'Stopped.' : err.message;
       })
       .then(() => {
+        // A task that was stopped may have been in the middle of a command: what its sandbox left is cleared away.
+        if (was && job.halted && job.group) void this.sweep(job.group, was);
         if (gone()) return;
         this.job = null;
         activity.running = false;
@@ -541,6 +532,18 @@ export class AgentRunner implements vscode.Disposable {
       });
     this.changed();
     return true;
+  }
+
+  /**
+   * Takes away what a stopped task's sandbox left in the project, once nothing of that task is running:
+   * a sandbox that is still at work needs its stand-ins. One that does not end within half a minute is left be.
+   */
+  private async sweep(group: number, was: Promise<leftovers.Before>) {
+    for (let waited = 0; !leftovers.groupGone(group); waited += 250) {
+      if (waited >= 30_000) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    await leftovers.sweep(this.root, await was).catch(() => undefined);
   }
 
   stop() {
@@ -736,7 +739,9 @@ export class AgentRunner implements vscode.Disposable {
     if (!file || !model || !program.unwatched) return null;
     try {
       const { args, input } = program.judge(model, task.slice(0, 4000), (await program.look?.(file, os.tmpdir())) ?? []);
-      const asked = promisify(execFile)(file, args, { cwd: os.tmpdir(), timeout: 12000 });
+      // Claude Code keeps no record of the question: it is no conversation of the user's. (One that does not know the setting passes it over.)
+      const env = { ...process.env, CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1' };
+      const asked = promisify(execFile)(file, args, { cwd: os.tmpdir(), timeout: 12000, env });
       asked.child.stdin?.on('error', () => {});
       asked.child.stdin?.end(input);
       const word = (await asked).stdout.trim().toLowerCase();

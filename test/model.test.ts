@@ -11,10 +11,11 @@ import * as C from '../src/shared/chat.ts';
 import { codexCatalogue, graph as example } from './fixture.ts';
 import { graph as shipped } from '../src/extension/example.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { EXAMPLE_GUIDE, HOOK_FILE, exampleGuide, guide, hookScript, prompts, upsertPointer, withHook } from '../src/extension/agentGuide.ts';
+import { EDITION, EXAMPLE_GUIDE, exampleGuide, guide, prompts } from '../src/extension/agentGuide.ts';
+import { HOOK_FILE, QUIET_HOOK, before, retire, sweep, withoutHook, withoutNote } from '../src/extension/leftovers.ts';
 
 const { graph, problems } = M.normalizeGraph(example);
 /** The defaults of someone who has changed nothing. */
@@ -457,74 +458,127 @@ test('a dragged block is joined by a line that avoids what is in its way', () =>
   assert.ok(back.path.startsWith(`M 600 ${M.NODE_H / 2} `) && back.points[1].x === M.NODE_W);
 });
 
-test('agent pointer is added once and refreshed in place', () => {
-  const once = upsertPointer('# My project\n\nNotes.\n');
-  assert.ok(once.startsWith('# My project\n\nNotes.\n\n<!-- vibecanvas:start -->'));
-  assert.equal(upsertPointer(once), once);
-  assert.ok(upsertPointer('').startsWith('<!-- vibecanvas:start -->'));
-  const fresh = upsertPointer('# A\n\n<!-- vibecanvas:start -->\nold\n<!-- vibecanvas:end -->\n\n## After\n');
-  assert.ok(!fresh.includes('\nold\n') && fresh.endsWith('## After\n'));
+/** What VibeCanvas 0.2.6 wrote into a project, exactly as it wrote it. */
+const OLD_NOTE = "<!-- vibecanvas:start -->\n## Architecture canvas\n\nThis project uses VibeCanvas: the user reviews the system as a block diagram drawn from\n`.vibecanvas/graph.json`. Read `.vibecanvas/AGENT_GUIDE.md` before your first change, then:\n\n- Keep `.vibecanvas/graph.json` in step with the code, in the same turn as each change.\n- When `.vibecanvas/feedback.md` exists, apply it, update the map, then delete the file.\n<!-- vibecanvas:end -->";
+const OLD_SETTINGS = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"sh \\\"$CLAUDE_PROJECT_DIR/.vibecanvas/check-map.sh\\\"\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+const OLD_MERGED = "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\"\n    ]\n  },\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"sh \\\"$CLAUDE_PROJECT_DIR/.vibecanvas/check-map.sh\\\"\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+const OLD_SCRIPT = "#!/bin/sh\n# Installed by VibeCanvas. Claude Code runs this when it is about to finish a turn.\n# If source files changed after the map was last written, it asks Claude to update the map.\ninput=$(cat)\ncase \"$input\" in\n  *'\"stop_hook_active\":true'*|*'\"stop_hook_active\": true'*) exit 0 ;;  # already asked once this turn\nesac\n# A task that was told to leave the map alone, such as showing a real example, is not sent back to it.\n[ -n \"$VIBECANVAS_LEAVE_MAP\" ] && exit 0\ncd \"${CLAUDE_PROJECT_DIR:-.}\" || exit 0\nmap=.vibecanvas/graph.json\n[ -f \"$map\" ] || exit 0\n# A map kept in layers was last written when its newest file was.\nfor layer in .vibecanvas/inside/*.json; do\n  [ -f \"$layer\" ] && [ \"$layer\" -nt \"$map\" ] && map=$layer\ndone\n\nchanged=$(find . \\\n  \\( -name node_modules -o -name __pycache__ -o -name venv -o -name dist -o -name build -o -name target -o -name out -o -name vendor -o -name Pods -o -name bower_components -o -name site-packages -o -name coverage -o \\( -name '.*' ! -name . \\) \\) -prune -o \\\n  -type f -newer \"$map\" ! -name '*.min.*' \\\n  \\( -name '*.py' -o -name '*.ipynb' -o -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.go' -o -name '*.rs' -o -name '*.java' -o -name '*.kt' -o -name '*.kts' -o -name '*.swift' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.cs' -o -name '*.fs' -o -name '*.vb' -o -name '*.rb' -o -name '*.php' -o -name '*.scala' -o -name '*.groovy' -o -name '*.sql' -o -name '*.sh' -o -name '*.ps1' -o -name '*.r' -o -name '*.m' -o -name '*.mm' -o -name '*.vue' -o -name '*.svelte' -o -name '*.astro' -o -name '*.html' -o -name '*.css' -o -name '*.scss' -o -name '*.sass' -o -name '*.less' -o -name '*.dart' -o -name '*.lua' -o -name '*.ex' -o -name '*.exs' -o -name '*.erl' -o -name '*.hs' -o -name '*.clj' -o -name '*.elm' -o -name '*.ml' -o -name '*.nim' -o -name '*.zig' -o -name '*.jl' -o -name '*.pl' -o -name '*.tcl' -o -name '*.gd' -o -name '*.sol' -o -name '*.tf' -o -name '*.proto' -o -name '*.graphql' \\) -print 2>/dev/null | head -8)\n[ -z \"$changed\" ] && exit 0\n\n{\n  echo \"VibeCanvas: these source files changed after the map in .vibecanvas/ was last updated:\"\n  echo \"$changed\" | sed 's|^\\./|  |'\n  echo \"Update the map so it matches the code (see .vibecanvas/AGENT_GUIDE.md).\"\n  echo \"If the map is already accurate, save .vibecanvas/graph.json again unchanged.\"\n} >&2\nexit 2\n";
+
+test('the section that versions up to 0.2.6 put in CLAUDE.md and AGENTS.md is taken out, and nothing else', () => {
+  assert.equal(withoutNote('# My project\n\nHow we work.\n\n' + OLD_NOTE + '\n'), '# My project\n\nHow we work.\n');
+  assert.equal(withoutNote(OLD_NOTE + '\n'), '', 'a file that held nothing else is left empty');
+  assert.equal(withoutNote('# A\n\n' + OLD_NOTE + '\n\n## Written after\n\nMore.\n'), '# A\n\n## Written after\n\nMore.\n');
+  assert.equal(withoutNote(OLD_NOTE + '\n\n## Written after\n'), '## Written after\n');
+  const crlf = ('# A\n\n' + OLD_NOTE + '\n\n## B\n').replace(/\n/g, '\r\n');
+  assert.equal(withoutNote(crlf), '# A\r\n\r\n## B\r\n', 'Windows line ends stay Windows line ends');
+  assert.equal(withoutNote('# Mine\n'), null, 'no section, nothing to change');
+  assert.equal(withoutNote('<!-- vibecanvas:start -->\nbroken off'), null, 'a section with no end is not guessed at');
 });
 
-test('the Claude Code hook is added once and keeps existing settings', () => {
-  const first = withHook('');
-  assert.ok(first);
-  assert.equal(JSON.parse(first).hooks.Stop[0].hooks[0].command.includes(HOOK_FILE), true);
-  assert.equal(withHook(first), first, 'a second setup changes nothing');
-
-  const existing = JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }], PreToolUse: [] } });
-  const merged = JSON.parse(withHook(existing)!);
-  assert.deepEqual(merged.permissions, { allow: ['Bash(ls)'] });
-  assert.equal(merged.hooks.Stop.length, 2);
-  assert.equal(merged.hooks.Stop[0].hooks[0].command, 'say done');
-  assert.deepEqual(merged.hooks.PreToolUse, []);
-
-  assert.equal(withHook('{ not json'), null);
-  assert.equal(withHook('[]'), null);
+test('the map check that versions up to 0.2.6 put in Claude Code\'s settings is taken out, and nothing else', () => {
+  assert.equal(withoutHook(OLD_SETTINGS), '', 'settings that held only the check are left empty');
+  assert.equal(withoutHook(OLD_MERGED), '{\n  "permissions": {\n    "allow": [\n      "Bash(ls)"\n    ]\n  }\n}\n');
+  const theirs = { type: 'command', command: 'say done' };
+  const shared = JSON.parse(OLD_SETTINGS);
+  shared.hooks.Stop[0].hooks.unshift(theirs);
+  shared.hooks.PreToolUse = [];
+  const tabbed = JSON.stringify(shared, null, '\t');
+  assert.deepEqual(JSON.parse(withoutHook(tabbed)!), { hooks: { Stop: [{ hooks: [theirs] }], PreToolUse: [] } }, 'the user\'s own hooks stay');
+  assert.match(withoutHook(tabbed)!, /^\{\n\t"hooks"/, 'in the indentation the file had');
+  assert.equal(withoutHook('{ "hooks": { "Stop": [] } }'), null, 'no check, nothing to change');
+  assert.equal(withoutHook('{ not json'), null, 'a file that is not plain JSON is left alone');
+  assert.equal(withoutHook('// note\n' + OLD_SETTINGS), null);
 });
 
-test('the hook script blocks once when code is newer than the map', { skip: process.platform === 'win32' }, () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'vibecanvas-hook-'));
+test('opening a project set up by an older version takes the notes out of it', { skip: process.platform === 'win32' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'vibecanvas-retire-'));
   mkdirSync(path.join(root, '.vibecanvas'));
-  mkdirSync(path.join(root, 'src'));
-  mkdirSync(path.join(root, 'node_modules', 'dep'), { recursive: true });
+  mkdirSync(path.join(root, '.claude'));
+  writeFileSync(path.join(root, 'CLAUDE.md'), OLD_NOTE + '\n');
+  writeFileSync(path.join(root, 'AGENTS.md'), '# How we work\n\nTabs, not spaces.\n\n' + OLD_NOTE + '\n');
+  writeFileSync(path.join(root, '.claude', 'settings.json'), OLD_SETTINGS);
   const script = path.join(root, '.vibecanvas', HOOK_FILE);
-  writeFileSync(script, hookScript);
+  writeFileSync(script, OLD_SCRIPT);
+  assert.deepEqual(await retire(root), ['CLAUDE.md', 'AGENTS.md', path.join('.claude', 'settings.json')]);
+  assert.equal(existsSync(path.join(root, 'CLAUDE.md')), false, 'a file that held only the section goes');
+  assert.equal(readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), '# How we work\n\nTabs, not spaces.\n');
+  assert.equal(existsSync(path.join(root, '.claude')), false, 'and so does a folder that held only the check');
+  // A session started before still runs the script at the end of each turn: it says nothing now, and goes after a month.
+  assert.equal(readFileSync(script, 'utf8'), QUIET_HOOK);
   execFileSync('sh', ['-n', script]);
-  const run = (input: object) =>
-    spawnSync('sh', [script], { input: JSON.stringify(input), env: { ...process.env, CLAUDE_PROJECT_DIR: root }, encoding: 'utf8' });
+  assert.equal(spawnSync('sh', [script], { input: '{}', encoding: 'utf8' }).status, 0);
+  assert.deepEqual(await retire(root), [], 'a second time there is nothing left to do');
+  assert.equal(existsSync(script), true);
+  const old = new Date(Date.now() - 31 * 24 * 3600 * 1000);
+  utimesSync(script, old, old);
+  await retire(root);
+  assert.equal(existsSync(script), false);
 
-  writeFileSync(path.join(root, 'src', 'app.py'), 'pass\n');
-  assert.equal(run({ stop_hook_active: false }).status, 0, 'no map yet: nothing to enforce');
+  // Settings of the user's own stay, and a link is written through, not replaced.
+  writeFileSync(path.join(root, 'notes.md'), '# Notes\n\n' + OLD_NOTE + '\n');
+  symlinkSync('notes.md', path.join(root, 'CLAUDE.md'));
+  mkdirSync(path.join(root, '.claude'));
+  writeFileSync(path.join(root, '.claude', 'settings.json'), OLD_MERGED);
+  writeFileSync(path.join(root, '.claude', 'settings.local.json'), '{}');
+  await retire(root);
+  assert.equal(readFileSync(path.join(root, 'notes.md'), 'utf8'), '# Notes\n');
+  assert.equal(readFileSync(path.join(root, 'CLAUDE.md'), 'utf8'), '# Notes\n');
+  assert.deepEqual(JSON.parse(readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')), { permissions: { allow: ['Bash(ls)'] } });
+  assert.deepEqual(readdirSync(path.join(root, '.claude')).sort(), ['settings.json', 'settings.local.json']);
+});
 
-  const map = path.join(root, '.vibecanvas', 'graph.json');
-  writeFileSync(map, '{}');
-  const at = (file: string, seconds: number) => utimesSync(file, new Date(seconds * 1000), new Date(seconds * 1000));
-  at(map, 2000);
-  at(path.join(root, 'src', 'app.py'), 1000);
-  writeFileSync(path.join(root, 'node_modules', 'dep', 'index.js'), '');
-  writeFileSync(path.join(root, 'notes.md'), '');
-  assert.equal(run({ stop_hook_active: false }).status, 0, 'map is newer than the code; dependencies and notes do not count');
+test('what a sandbox left in the project during a stopped task is cleared away, and nothing else', { skip: process.platform === 'win32' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'vibecanvas-sweep-'));
+  // The user's own: an empty read-only file and an empty folder of the same kinds, there before the task.
+  writeFileSync(path.join(root, '.profile'), '');
+  chmodSync(path.join(root, '.profile'), 0o444);
+  mkdirSync(path.join(root, '.aws'));
+  const was = await before(root);
+  // What a sandbox leaves when it is stopped in the middle of a command.
+  for (const name of ['.bashrc', '.mcp.json', '.vscode']) {
+    writeFileSync(path.join(root, name), '');
+    chmodSync(path.join(root, name), 0o444);
+  }
+  mkdirSync(path.join(root, '.codex'));
+  mkdirSync(path.join(root, '.claude'));
+  for (const name of ['settings.local.json', 'agents']) {
+    writeFileSync(path.join(root, '.claude', name), '');
+    chmodSync(path.join(root, '.claude', name), 0o444);
+  }
+  // And what the task made that is real: kept.
+  writeFileSync(path.join(root, '.env.example'), '');
+  mkdirSync(path.join(root, '.agents'));
+  writeFileSync(path.join(root, '.agents', 'notes.md'), 'kept\n');
+  writeFileSync(path.join(root, '.editorconfig'), 'root = true\n');
+  chmodSync(path.join(root, '.editorconfig'), 0o444);
+  const gone = await sweep(root, was);
+  assert.deepEqual(gone.sort(), ['.bashrc', '.claude', '.claude/agents', '.claude/settings.local.json', '.codex', '.mcp.json', '.vscode']);
+  assert.deepEqual(readdirSync(root).sort(), ['.agents', '.aws', '.editorconfig', '.env.example', '.profile']);
+  // A .claude folder that was there before stays, with what the user had in it.
+  mkdirSync(path.join(root, '.claude'));
+  writeFileSync(path.join(root, '.claude', 'settings.json'), '{}');
+  const again = await before(root);
+  writeFileSync(path.join(root, '.claude', 'skills'), '');
+  chmodSync(path.join(root, '.claude', 'skills'), 0o444);
+  assert.deepEqual(await sweep(root, again), ['.claude/skills']);
+  assert.deepEqual(readdirSync(path.join(root, '.claude')), ['settings.json']);
+});
 
-  at(path.join(root, 'src', 'app.py'), 3000);
-  const blocked = run({ stop_hook_active: false });
-  assert.equal(blocked.status, 2);
-  assert.match(blocked.stderr, /src\/app\.py/);
-  assert.match(blocked.stderr, /graph\.json/);
-  assert.equal(run({ stop_hook_active: true }).status, 0, 'does not ask twice in one turn');
-  // A task that was told to leave the map alone, such as showing a real example, is not sent back to it.
-  const quiet = spawnSync('sh', [script], { input: '{}', env: { ...process.env, CLAUDE_PROJECT_DIR: root, VIBECANVAS_LEAVE_MAP: '1' }, encoding: 'utf8' });
-  assert.equal(quiet.status, 0);
-  assert.equal(quiet.stderr, '');
-
-  // A map kept in layers was last written when its newest layer was.
-  mkdirSync(path.join(root, '.vibecanvas', 'inside'));
-  const layer = path.join(root, '.vibecanvas', 'inside', 'part.json');
-  writeFileSync(layer, '{}');
-  at(layer, 4000);
-  assert.equal(run({ stop_hook_active: false }).status, 0, 'a layer written after the code means the map is up to date');
-  at(path.join(root, 'src', 'app.py'), 5000);
-  assert.equal(run({ stop_hook_active: false }).status, 2, 'and code written after every layer means it is not');
+test('an agent touches the map only when a task asks it to, and need not read the guide twice', () => {
+  assert.match(guide, /^# VibeCanvas: the map of this project \(edition [0-9a-f]{8}\)\n/);
+  assert.ok(guide.includes(`(edition ${EDITION})`));
+  assert.match(guide, /In all other work, leave `\.vibecanvas\/` alone,\s+however much the code changes/);
+  assert.match(guide, /Change the map with small edits to the\s+entries that need it/);
+  assert.doesNotMatch(guide, /Check for this file at the start of each task/);
+  // Every task from the canvas that reads the guide names this edition, so a conversation that has it already goes on.
+  for (const p of [prompts.map(), prompts.sync(), prompts.feedback, prompts.build('x'), prompts.trace(), prompts.run, prompts.plain, prompts.check, prompts.buildProposal]) {
+    assert.ok(p.includes(`unless you read its edition ${EDITION} earlier in this conversation`), p.slice(0, 80));
+  }
+  // Update map starts from what the canvas found, and changes no more of the map than it must.
+  assert.match(prompts.sync('- x'), /change only what no longer holds, with small edits, and leave every other entry as it is/);
+  // Words typed into an open session carry a short word about the map, and no guide.
+  assert.equal(prompts.more('Make it blue'), 'Make it blue\n\n(Then keep the map in .vibecanvas/ in step with what you changed, as the guide says.)');
+  assert.match(prompts.looked, /give \.vibecanvas\/graph\.json a new modification time/);
 });
 
 test('agent prompts are safe to pass as a single argument', () => {
@@ -604,7 +658,8 @@ test('times and next steps are said the way a person would say them', () => {
   assert.deepEqual(M.nextSteps(g, null, {}, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
   const checks = M.normalizeChecks({ blocks: [...['camera', 'crop', 'normalise', 'backbone'].map((id) => ({ id, result: 'works' })), { id: 'head', result: 'broken', note: 'Always cat.' }] }, g)!;
   const steps = M.nextSteps(g, checks, M.checkMarks(g, checks), true);
-  assert.deepEqual(steps.map((s) => [s.label, s.task]), [['Fix “Cat/dog head”', 'build'], ['Update the map', 'sync'], ['Build “Decision rules”', 'build']]);
+  // A map that is behind is no step of its own: Update map stands out above the map then.
+  assert.deepEqual(steps.map((s) => [s.label, s.task]), [['Fix “Cat/dog head”', 'build'], ['Build “Decision rules”', 'build']]);
   assert.equal(steps[0].text, 'Fix the part called "Cat/dog head". When it was tried: Always cat.');
   assert.equal(M.fixRequest('Classifier', '', ['Cat/dog head']), 'Fix the parts inside "Classifier" that did not work when tried: Cat/dog head.');
   assert.match(M.feedbackMarkdown(g, [{ id: 'n', type: 'note', text: 'x', state: 'draft' }]), /Delete it even if there is a change you could not make/);
@@ -982,7 +1037,7 @@ test('a big part with nothing drawn inside it can be opened further, and looking
   const where = { core: { path: 'src/core', folder: true, files: 321 }, models: { path: 'src/models', folder: true, files: 3036 }, cli: { path: 'src/cli.py', folder: false, files: 1 } };
   // Most of the map is big unopened parts: trying each one says little, so looking inside comes instead.
   assert.deepEqual(M.nextSteps(g, null, {}, false, where), [{ label: 'Look inside “The models”', task: 'map', inside: 'models' }]);
-  assert.deepEqual(M.nextSteps(g, null, {}, true, where).map((s) => s.label), ['Update the map', 'Look inside “The models”']);
+  assert.deepEqual(M.nextSteps(g, null, {}, true, where).map((s) => s.label), ['Look inside “The models”']);
   // Only a block on the level being looked at is offered: one somewhere else would open out of sight.
   assert.deepEqual(M.nextSteps(g, null, {}, false, where, null).map((s) => s.label), ['Look inside “The models”']);
   assert.deepEqual(M.nextSteps(g, null, {}, false, where, 'models').map((s) => s.label), []);
@@ -1035,7 +1090,7 @@ test('the first map of a large project is asked for its top level only, and one 
 
   // A map update starts from what the canvas already noticed.
   assert.doesNotMatch(prompts.sync(), /noticed/);
-  assert.ok(prompts.sync('- Code changed in "A".').endsWith('What the canvas noticed, so you know where to look:\n- Code changed in "A".'));
+  assert.match(prompts.sync('- Code changed in "A".'), /This is what it found out of step, so start here, and read further only where one of these leads you:\n- Code changed in "A"\.\n\n/);
 });
 
 test('blocks drawn by hand are a sketch: put into words for the helper, planned first, and given back if the plan is dropped', () => {
@@ -1166,7 +1221,7 @@ test('a plan of a whole new system has a name, a main path, and is told once fro
 test('the helper is asked for a plan, not for code: from a sketch, from words, or from both', () => {
   const sketch = M.sketchText(graph, R.requestBlock([], null).items);
   const fresh = prompts.plan({ ask: 'A site for our allotment group.', sketch, fresh: true });
-  assert.match(fresh, /^This project uses VibeCanvas\. Read \.vibecanvas\/AGENT_GUIDE\.md first\./);
+  assert.match(fresh, /^This project uses VibeCanvas\. Read \.vibecanvas\/AGENT_GUIDE\.md first, unless you read its edition [0-9a-f]{8} earlier/);
   assert.match(fresh, /starting a new system[\s\S]*SEE A PLAN[\s\S]*Do not write any code, and do not write the map files/);
   assert.match(fresh, /proposal\.json[\s\S]*"title"[\s\S]*"about"[\s\S]*"main": true/);
   assert.match(fresh, /The sketch is how the user thinks of it, so it leads[\s\S]*Keep every block they drew, under the name they gave it[\s\S]*Do not add extras to be safe/);
@@ -1417,11 +1472,11 @@ test('holding the map against the code is offered for a map that never was, and 
   const g = example as unknown as M.Graph;
   assert.equal(M.PROOF_STEP, 'Link the map to the code');
   assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, true).map((s) => [s.label, s.task]), [['Link the map to the code', 'sync'], ['Check that it works', 'check'], ['Build “Decision rules”', 'build']]);
-  // A map that is behind is updated, which brings the proof with it: one offer, not two.
-  assert.deepEqual(M.nextSteps(g, null, {}, true, {}, undefined, true).map((s) => s.label), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
+  // A map that is behind has Update map above it, which brings the proof with it: so it is not offered here.
+  assert.deepEqual(M.nextSteps(g, null, {}, true, {}, undefined, true).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
   assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
 
-  assert.match(prompts.sync(), /every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says/);
+  assert.match(prompts.sync(), /every block and connection whose code you looked at points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says/);
   assert.match(prompts.plain, /connection label and proof note/);
   assert.match(prompts.plain, /in every proof its file, line and quote/);
   // The rulebook says what proof is, how to quote, and that a connection without a line is not drawn.
@@ -1680,7 +1735,7 @@ test('a real example is offered once the map can carry one, and the helper is to
   // Offered last, where there is room for it, and not while the map is behind.
   assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false, false).map((s) => [s.label, s.task]), [['Check that it works', 'check'], ['Build “Decision rules”', 'build'], ['Show a real example', 'trace']]);
   assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, true, false).map((s) => s.label), ['Link the map to the code', 'Check that it works', 'Build “Decision rules”'], 'what moves the project on comes first');
-  assert.deepEqual(M.nextSteps(g, null, {}, true, {}, undefined, false, false).map((s) => s.label), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
+  assert.deepEqual(M.nextSteps(g, null, {}, true, {}, undefined, false, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
   assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false, true).map((s) => s.label), ['Check that it works', 'Build “Decision rules”']);
   assert.deepEqual(M.nextSteps(g, null, {}, false, {}, undefined, false).map((s) => s.label), ['Check that it works', 'Build “Decision rules”'], 'left out unless the canvas says there is none yet');
   // With a single part built there is nothing for an example to travel between.
@@ -1689,7 +1744,7 @@ test('a real example is offered once the map can carry one, and the helper is to
   assert.equal(M.TRACE_STEP, 'Show a real example');
 
   // The request names the instructions to follow and the case the user asked for, when they named one.
-  assert.match(prompts.trace(), /Read \.vibecanvas\/AGENT_GUIDE\.md first\. Then show the user one real example passing through this system, following \.vibecanvas\/EXAMPLE_GUIDE\.md from start to finish\. Do not change any code and do not change the map\./);
+  assert.match(prompts.trace(), /Read \.vibecanvas\/AGENT_GUIDE\.md first, unless you read its edition [0-9a-f]{8} earlier in this conversation and still have it in front of you\. Then show the user one real example passing through this system, following \.vibecanvas\/EXAMPLE_GUIDE\.md from start to finish\. Do not change any code and do not change the map\./);
   assert.match(prompts.trace(), /The user named no particular example: pick the most typical one\.$/);
   assert.match(prompts.trace('a photo of the dog'), /The example the user asked for:\na photo of the dog$/);
   assert.equal(EXAMPLE_GUIDE, 'EXAMPLE_GUIDE.md');
@@ -1706,7 +1761,6 @@ test('a real example is offered once the map can carry one, and the helper is to
   assert.match(exampleGuide, /Try every block on the way like this, in that one script\./);
   assert.match(exampleGuide, /do not keep trying: work out from reading the code what it\s+would give out, and\s+mark that step as not run\./);
   // The reminder about the map must not replace what the user is waiting to read about the example.
-  assert.match(exampleGuide, /If a reminder sends you back at the end because the map is older than the code, leave the map\s+alone for this task\./);
   assert.match(exampleGuide, /Do not install anything and do not use the internet\./);
   assert.match(exampleGuide, /Never make up a value and mark it as run/);
   assert.match(exampleGuide, /Leave out passwords, keys and the personal details of real people\./);
@@ -2375,8 +2429,8 @@ test('the ways to run it: tidied as the map is read, a few marked main, offered 
   assert.deepEqual(M.nextSteps(unmarked, null, {}, false, where)[0], { label: M.RUN_MAIN_STEP, task: 'run' });
   assert.ok(!M.nextSteps(unmarked, null, {}, false, {}).some((s) => s.task === 'run'), 'no code there: nothing to run');
   assert.ok(!M.nextSteps(unmarked, null, {}, true, where).some((s) => s.task === 'run'), 'updating the map marks it too');
-  // Updating the map writes the list too, so the two are not offered together.
-  assert.deepEqual(M.nextSteps(bare, null, {}, true, where).map((s) => s.label).slice(0, 1), ['Update the map']);
+  // Updating the map writes the list too, so while it is behind the list is not offered: Update map stands out above the map.
+  assert.ok(!M.nextSteps(bare, null, {}, true, where).some((s) => s.task === 'sync'));
   assert.ok(!M.nextSteps(bare, null, {}, true, where).some((s) => s.task === 'run'));
   assert.ok(!M.nextSteps(bare, null, {}, false, where, undefined, true).some((s) => s.task === 'run'));
 

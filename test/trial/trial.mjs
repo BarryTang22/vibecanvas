@@ -16,19 +16,9 @@ const { listFiles, proofOf, readMap, survey } = await import(REPO + '/test/trial
 const [root, task, text = '', inside = ''] = process.argv.slice(2);
 const dir = path.join(root, '.vibecanvas');
 await fsp.mkdir(dir, { recursive: true });
+// As the extension does before a task: the guides in .vibecanvas/, and nothing outside it.
 await fsp.writeFile(path.join(dir, 'AGENT_GUIDE.md'), G.guide);
 await fsp.writeFile(path.join(dir, G.EXAMPLE_GUIDE), G.exampleGuide);
-for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-  const t = path.join(root, name);
-  const cur = existsSync(t) ? readFileSync(t, 'utf8') : '';
-  const next = G.upsertPointer(cur);
-  if (next !== cur) writeFileSync(t, next);
-}
-await fsp.writeFile(path.join(dir, G.HOOK_FILE), G.hookScript, { mode: 0o755 });
-const st = path.join(root, '.claude', 'settings.json');
-const cur = existsSync(st) ? readFileSync(st, 'utf8') : '';
-const next = G.withHook(cur);
-if (next && next !== cur) { await fsp.mkdir(path.dirname(st), { recursive: true }); writeFileSync(st, next); }
 
 const map = readMap(path.join(dir, 'graph.json'));
 const graph = map?.graph ?? null;
@@ -92,9 +82,7 @@ if (!process.env.TRIAL_NOTRY) args.push('--settings', JSON.stringify({ sandbox: 
 // TRIAL_BUDGET: the run is stopped once it has used this much, in dollars at list prices. A limit for trials only.
 if (process.env.TRIAL_BUDGET) args.push('--max-budget-usd', process.env.TRIAL_BUDGET);
 const log = path.join(root, '..', `${path.basename(root)}.${task}.${Date.now()}.jsonl`);
-// As the extension does: a task that must leave the map alone says so to the reminder at the end of the turn.
-const env = task === 'trace' ? { ...process.env, VIBECANVAS_LEAVE_MAP: '1' } : process.env;
-const child = spawn(process.env.CLAUDE_BIN || 'claude', args, { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env });
+const child = spawn(process.env.CLAUDE_BIN || 'claude', args, { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
 child.stdin.end(prompt);
 let pending = '', raw = '';
 const steps = [];

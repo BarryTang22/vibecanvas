@@ -404,6 +404,44 @@ test('a file the project tells git to ignore survives, even when that rule came 
   assert.equal(read(root, 'sub/secret.txt'), 'mine');
 });
 
+test('the map goes back with the code, also where the project has git ignore it', async () => {
+  for (const rule of ['', '.vibecanvas/\n', '*.json\n']) {
+    const { root, snaps } = open({
+      ...(rule ? { '.gitignore': rule } : {}),
+      'a.py': 'a = 1\n',
+      '.vibecanvas/graph.json': '{"title":"before"}\n',
+      '.vibecanvas/inside/old.json': '{"of":"old"}\n',
+      '.vibecanvas/AGENT_GUIDE.md': 'guide\n',
+    });
+    const was = look(root);
+    const before = await take(snaps);
+    write(root, { 'a.py': 'a = 2\n', '.vibecanvas/graph.json': '{"title":"after"}\n', '.vibecanvas/inside/new.json': '{"of":"new"}\n', '.vibecanvas/proposal.json': '{}' });
+    fs.rmSync(path.join(root, '.vibecanvas/inside/old.json'));
+    // What changed is said, map and all.
+    const said = names(await snaps.changedSince(before));
+    for (const file of ['M a.py', 'M .vibecanvas/graph.json', 'A .vibecanvas/inside/new.json', 'A .vibecanvas/proposal.json', 'D .vibecanvas/inside/old.json']) assert.ok(said.includes(file), `${JSON.stringify(rule)}: ${file} in ${said}`);
+    const undone = await snaps.restore(before);
+    assert.deepEqual(look(root), was, JSON.stringify(rule));
+    await snaps.restore(undone!.replaced);
+    assert.equal(read(root, '.vibecanvas/graph.json'), '{"title":"after"}\n');
+    assert.equal(read(root, '.vibecanvas/inside/new.json'), '{"of":"new"}\n');
+    assert.equal(fs.existsSync(path.join(root, '.vibecanvas/inside/old.json')), false);
+  }
+});
+
+test('a map folder that is a link to somewhere else is not followed', { skip: process.platform === 'win32' }, async () => {
+  const { root, home, snaps } = open({ '.gitignore': '.vibecanvas\n', 'a.py': 'a\n' });
+  const elsewhere = path.join(home, 'elsewhere');
+  write(elsewhere, { 'graph.json': '{"title":"theirs"}\n' });
+  fs.symlinkSync(elsewhere, path.join(root, '.vibecanvas'));
+  const before = await take(snaps);
+  write(elsewhere, { 'graph.json': '{"title":"changed there"}\n' });
+  write(root, { 'a.py': 'b\n' });
+  await snaps.restore(before);
+  assert.equal(read(root, 'a.py'), 'a\n');
+  assert.equal(fs.readFileSync(path.join(elsewhere, 'graph.json'), 'utf8'), '{"title":"changed there"}\n', 'what is outside the project stays as it is');
+});
+
 test('rules inside a folder that is itself ignored are left alone like the rest of it', async () => {
   const { root, snaps } = open({ '.gitignore': 'cache/\n', 'cache/.gitignore': '*.tmp\n', 'cache/big.bin': 'kept', 'cache/in/.gitignore': '*.log\n', 'a.py': 'a\n', 'lib/b.py': 'b\n' });
   const was = look(root);

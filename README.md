@@ -19,9 +19,10 @@ A VS Code extension for Claude Code and Codex, made for people who build softwar
 ![A garden website's map in VibeCanvas: pointing at a block shows what it does, a click opens its details and where it is in the code, Play walks through the main path, a request typed with a block picked goes to Claude Code, the new part appears on the map, and one press starts the website](docs/pictures/demo.gif)
 
 Coding agents can build a whole app from a few sentences. If you do not read code, it is hard to see
-what they built, or to steer them. VibeCanvas has the agent keep a block diagram of your project as
-it works: the main path in one straight row, every part named and explained in everyday words. It
-checks the map against the real code, and lets you ask for changes by pointing at it.
+what they built, or to steer them. VibeCanvas has the agent draw a block diagram of your project
+and keep it up to date as it builds what you ask for: the main path in one straight row, every part
+named and explained in everyday words. It checks the map against the real code, and lets you ask
+for changes by pointing at it.
 
 Free and open source. It works through the Claude Code or Codex you already use.
 
@@ -127,7 +128,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.6.vsix
+code --install-extension vibecanvas-0.2.7.vsix
 ```
 
 ## Quick start
@@ -146,13 +147,15 @@ The [user guide](docs/guide.md) describes every button and what happens behind i
 
 ## How it works
 
-1. **The agent gets a guide.** The first time the canvas starts an agent, it adds a short guide to
-   the project (`.vibecanvas/AGENT_GUIDE.md`), a pointer to it in `CLAUDE.md` and `AGENTS.md`, and a
-   Claude Code hook that sends the agent back once when the map has fallen behind the code.
-2. **The agent keeps the map.** As it maps or builds, the agent writes `.vibecanvas/graph.json`: the
-   parts, how they connect, how far each one is, and where in the code each one lives.
+1. **The agent gets a guide.** A task from the canvas has the agent read a short guide that VibeCanvas
+   keeps in `.vibecanvas/AGENT_GUIDE.md`. Nothing is added to `CLAUDE.md`, `AGENTS.md` or the
+   agent's settings, so when you use the agent in a terminal it leaves the map alone.
+2. **The agent keeps the map.** As it maps, or builds what you asked for on the canvas, the agent
+   writes `.vibecanvas/graph.json`: the parts, how they connect, how far each one is, and where in
+   the code each one lives.
 3. **VibeCanvas draws and checks it.** The canvas lays the map out, looks up every place in the code
-   the map points to, and notices files that changed, went missing or belong to no part.
+   the map points to, and notices files that changed, went missing or belong to no part. **Update
+   map** brings the map back in step whenever you want it.
 4. **You steer from the picture.** Your request goes to the agent along with the part you picked and
    anything you drew. The agent works in the background with its progress on the map, or in a
    terminal if you prefer to watch it there.
@@ -210,7 +213,6 @@ The model and the effort are also picked under the box a request is typed in; th
 | **VibeCanvas: Map This Project with an Agent** | Has the agent read the project and draw its map. |
 | **VibeCanvas: Create Example Map** | Writes the sample map into a project that has none, to look around. |
 | **VibeCanvas: Share the Map as a Web Page** | Saves the map as one web page anyone can open. |
-| **VibeCanvas: Set Up Agent Instructions** | Adds the guide, the pointer in `CLAUDE.md` and `AGENTS.md`, and the hook, without starting a task. |
 | **VibeCanvas: Agent Settings** | Opens VibeCanvas's settings in VS Code's Settings editor. |
 
 ## FAQ
@@ -222,12 +224,17 @@ your agent, and **Undo** takes the last task back.
 **What does it cost?**
 VibeCanvas is free. The agent's work counts against your own Claude Code or Codex plan.
 
+**Does the agent spend time on the map when I use it in a terminal?**
+No. Claude Code and Codex touch the map only when a task from the canvas asks them to. When you
+have worked in a terminal, the blocks whose code changed get a small grey mark, and **Update map**
+brings the map up to date when you want it.
+
 **Do I need to know how to program?**
 No. You need Claude Code or Codex installed and signed in, and VS Code.
 
 **Which agents does it work with?**
-Claude Code and Codex. Any other agent that reads `CLAUDE.md` or `AGENTS.md` can keep the map too,
-with a prompt you copy from the canvas.
+Claude Code and Codex. With no other agent installed, the canvas copies each request for you to
+paste into the agent you use.
 
 **Can the map be wrong?**
 Yes: an agent writes it. VibeCanvas looks up every place in the code the map points to and flags

@@ -42,7 +42,6 @@ function answers(all) {
   // What it is told of the chat so far is not this task's.
   const words = all.split('Now the task itself.').at(-1);
   if (words.startsWith('You sort coding tasks')) return [[say(/rename/i.test(words.split('\n\nTask: ')[1]) ? 'simple' : 'complex')]];
-  if (words.startsWith('VibeCanvas: these source files changed')) return [[command('touch .vibecanvas/graph.json')], [say('The map is in step.', 'final_answer')]];
   if (words.includes('Add a weekly total')) {
     const patch = '*** Begin Patch\n*** Add File: weekly.py\n+print("7 visits")\n*** End Patch';
     return [

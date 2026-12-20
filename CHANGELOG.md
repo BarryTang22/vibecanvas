@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.7
+
+- **Claude Code and Codex leave the map alone unless you ask on the canvas.** Up to 0.2.6 VibeCanvas
+  put a note in `CLAUDE.md` and `AGENTS.md` and a check in Claude Code's settings, so the agent read
+  its guide and brought the map up to date after every change, even for work you gave it in a
+  terminal, and Codex was sent back to the map after its tasks. That cost time and usage you had not
+  asked for. Now nothing is added outside `.vibecanvas/`. Tasks from the canvas still keep the map in
+  step, and **Update map** brings it up to date after work done elsewhere. Opening a project with
+  this version takes the old notes out and leaves the rest of those files as they were; an agent
+  session that was already open keeps them until it is started again.
+- **Update map reads less.** It is told which files changed since the map was last up to date, and
+  to change only the entries that need it, with small edits instead of writing the whole map again.
+  A conversation that has read the guide already is not asked to read it again.
+- **A calmer map.** Code that changed since the map was drawn is the everyday state of a project, so
+  its block gets a small grey mark instead of a yellow "!". The "!" now means the map points to
+  something the code does not have.
+- **Undo puts the map back too,** also in a project whose `.gitignore` leaves out `.vibecanvas/`.
+  Until now the code went back but the map went on showing the work that was undone.
+- **A tidier project folder.** The canvas's working files in `.vibecanvas/` (the guides, your drafted
+  requests, checks and real examples) come with a `.gitignore` of their own, so they stay out of git;
+  the map itself does not. An empty list of requests or of dragged blocks leaves no file behind.
+- **Less work in the background.** Nothing of the project is looked through until the canvas is
+  opened, and nothing while it is closed or out of sight. Only code counts as a change, so a folder
+  full of data no longer hides the code: a project with 400,000 data files is looked through faster
+  and with a third of the memory, and all its code is found.
+- **Sizing up a task leaves no conversation behind** in Claude Code's own records.
+- **On Linux, a stopped task leaves no stand-in files.** Claude Code's and Codex's sandboxes can leave
+  empty files such as `.bashrc` or `.vscode` in the project when a task is stopped in the middle of
+  a command. The canvas clears away the ones that appeared during the task it stopped.
+- **With no agent installed,** the canvas copies each request for you to paste into the agent you
+  use. The **Set Up Agent Instructions** command is gone.
+
 ## 0.2.6
 
 - **It no longer fills up your disk.** So that the agent's last task can be undone, VibeCanvas keeps a

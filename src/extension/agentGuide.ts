@@ -1,14 +1,22 @@
-// The instructions a coding agent follows to keep the map current.
-import { BIG_PROJECT, SKIP_DIRS, SOURCE_EXT, count } from '../shared/model.ts';
+// The instructions a coding agent follows when a task from the canvas has it draw or change the map.
+// The agent reads them only when such a task says so: in any other work it leaves the map alone.
+import { createHash } from 'node:crypto';
+import { BIG_PROJECT, count } from '../shared/model.ts';
 
-export const guide = `# VibeCanvas: keeping the architecture map current
+const draft = `# VibeCanvas: the map of this project (edition EDITION)
 
 The user reviews this project as a block diagram, not by reading every file. The diagram is
 drawn live from \`.vibecanvas/graph.json\`, and it is how they check that what you built matches
-what they meant. A map that lags behind the code, or flatters it, defeats the purpose, so keep
-it honest and update it in the same turn as the code it describes.
+what they meant. A map that flatters the code defeats the purpose, so keep it honest.
 
-## When to write the map
+## When to touch the map
+
+Only when you are asked to. A task the user gives from the canvas says what it wants of the map,
+and the user may ask for it in their own words. In all other work, leave \`.vibecanvas/\` alone,
+however much the code changes: the user brings the map up to date from the canvas when they
+want it.
+
+When a task has you keep the map in step with what you build:
 
 - **Before coding something new:** add the blocks you intend to build with \`"status": "planned"\`,
   so the user can correct the design before code exists.
@@ -17,13 +25,15 @@ it honest and update it in the same turn as the code it describes.
   \`proof\`. If you can run commands, try what you built first (run its checks, or run it once)
   and fix what fails. If you cannot run commands, leave it at \`"building"\` and say in your
   closing message that it is untried.
-- **Whenever the structure changes:** a component is added, removed, split, merged or rewired,
-  or files move.
+- **When the structure changes:** a component is added, removed, split, merged or rewired, or
+  files move.
 - **When how it is run changes:** the project can be run for the first time, or a way to start,
   try or package it is added or changed. Keep \`run\` in step; see "Ways to run it" below.
 
-When you change a map file, rewrite that whole file, as valid JSON, with your file-writing tool
-rather than a command.
+A change that alters nothing the map says needs no edit. Change the map with small edits to the
+entries that need it, made with your file-editing tool rather than a command, and leave the rest
+of the file as it is. Write a map file whole only when it is new. Each file must be valid JSON
+after every edit.
 
 ## Format
 
@@ -133,8 +143,9 @@ code shows it:
   The user clicks it to see the line.
 - The canvas looks every quote up in its file, again each time the code changes, and shows the
   user each block and connection whose quote it cannot find. A line number that has shifted does
-  no harm; a quote that is not in the file does. So when you change code, check the proof of the
-  blocks and connections that code belongs to in the same turn, and replace what no longer holds.
+  no harm; a quote that is not in the file does. So whenever you bring part of the map in step
+  with the code, check the proof of the blocks and connections that code belongs to, and replace
+  what no longer holds.
 - A planned block has no proof yet. A block that is drawn inside needs none of its own; its inner
   blocks carry it.
 - If you cannot find the line where a connection happens, it is probably not there: leave the
@@ -188,8 +199,8 @@ the way. So choose for this project, not for projects in general:
   the user points at the button.
 - \`opens\` (optional): for a program that shows pages, the address to open in a browser while it
   runs, such as \`http://localhost:5173\`.
-- List only commands that work as the project stands, and keep the list in step with the code
-  like the rest of the map. When there is nothing to run, write \`"run": []\`.
+- List only commands that work as the project stands. When there is nothing to run, write
+  \`"run": []\`.
 
 ## Large projects: the map in layers
 
@@ -245,20 +256,20 @@ Rules for a map in layers:
 - **Read what shows the structure, and say only what you saw.** You cannot read everything in a
   large part. Read its documents, where it starts and what uses what, and open more files where
   the picture is unclear. Never fill a gap with what a project like this usually has.
-- **Change only the file that holds what you are changing,** and rewrite that file whole. To find
-  the file a block is written in, search the map files for its id. A new block goes in the file
-  that holds the other blocks of its level.
+- **Change only the file that holds what you are changing.** To find the file a block is written
+  in, search the map files for its id. A new block goes in the file that holds the other blocks of
+  its level.
 
 A small project, up to about a hundred source files, stays in \`graph.json\` alone, drawn as deep
 as it reads well.
 
 ## Requests from the canvas
 
-When \`.vibecanvas/feedback.md\` exists, the user has asked for changes by editing the diagram.
-Read it, apply each change to the code, update the map to match, then delete
+When a task points you to \`.vibecanvas/feedback.md\`, the user has asked for changes by editing
+the diagram. Read it, apply each change to the code, update the map to match, then delete
 \`feedback.md\`. Deleting it tells the canvas you have dealt with the requests, so delete it even
 when there is one you could not do or need to ask about, and say which and why in your closing
-message. Check for this file at the start of each task.
+message.
 
 Do not edit \`.vibecanvas/layout.json\` or \`.vibecanvas/pending.json\`; the canvas owns them.
 
@@ -277,6 +288,13 @@ anything that does not work yet or that you could not try. Leave out file names,
 how you went about it, unless the user has to type or open something themselves. To tell them how
 to run it, name its button above the map ("press Start the website"), not its command.
 `;
+
+/**
+ * A short name for the guide as it stands, made from its words, so that it changes whenever they do.
+ * An agent that read this edition earlier in a conversation need not read it again.
+ */
+export const EDITION = createHash('sha256').update(draft).digest('hex').slice(0, 8);
+export const guide = draft.replace('EDITION', EDITION);
 
 /** What the agent follows when the user wants to watch one real case go through the system. Kept apart from the guide, so only that task reads it. */
 export const exampleGuide = `# VibeCanvas: showing a real example
@@ -381,39 +399,12 @@ A few everyday lines. If the case took a path the map does not show, or the code
 the way, say that first: the user sees the start of your message before the rest. Then what
 the example was, what came out at the end, and which steps you could not run and why. Say
 what you saw. Do not say what the canvas will or will not mark.
-
-If a reminder sends you back at the end because the map is older than the code, leave the map
-alone for this task. Give the same closing message about the example again, with one more
-line: the map is behind the code, and "Update map" brings it up to date.
 `;
-
-const START = '<!-- vibecanvas:start -->';
-const END = '<!-- vibecanvas:end -->';
-
-export const pointer = `${START}
-## Architecture canvas
-
-This project uses VibeCanvas: the user reviews the system as a block diagram drawn from
-\`.vibecanvas/graph.json\`. Read \`.vibecanvas/AGENT_GUIDE.md\` before your first change, then:
-
-- Keep \`.vibecanvas/graph.json\` in step with the code, in the same turn as each change.
-- When \`.vibecanvas/feedback.md\` exists, apply it, update the map, then delete the file.
-${END}`;
-
-/** Adds the pointer section to an instructions file, or refreshes it if it is already there. */
-export function upsertPointer(text: string): string {
-  const start = text.indexOf(START);
-  const end = text.indexOf(END);
-  if (start !== -1 && end > start) {
-    return text.slice(0, start) + pointer + text.slice(end + END.length);
-  }
-  if (!text.trim()) return pointer + '\n';
-  return text.replace(/\s*$/, '') + '\n\n' + pointer + '\n';
-}
 
 // ---- tasks the canvas hands to an agent ------------------------------------
 
-const READ_GUIDE = 'This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first.';
+/** How each task begins. A conversation that has the guide already, as it stands now, is not made to read it again. */
+const READ_GUIDE = `This project uses VibeCanvas. Read .vibecanvas/AGENT_GUIDE.md first, unless you read its edition ${EDITION} earlier in this conversation and still have it in front of you.`;
 /** The file the instructions for a real example are written to, beside the guide. */
 export const EXAMPLE_GUIDE = 'EXAMPLE_GUIDE.md';
 /** How long the account of a suggestion or plan may be: the canvas shows it in a small bar under the map. */
@@ -494,80 +485,23 @@ In the map files change one thing only: the "status" of a lowest-level block you
     `${READ_GUIDE} Then show the user one real example passing through this system, following .vibecanvas/${EXAMPLE_GUIDE} from start to finish. Do not change any code and do not change the map.\n\n${
       which ? `The example the user asked for:\n${which}` : 'The user named no particular example: pick the most typical one.'
     }`,
-  /** Brings a lagging map up to date. `noticed` is what the canvas already knows is out of step. */
+  /**
+   * Brings a lagging map up to date. `noticed` is what the canvas found out of step, which is where the
+   * agent starts, so that it need not read the whole project; empty when the canvas found nothing.
+   */
   sync: (noticed = '') =>
-    `${READ_GUIDE} Then bring .vibecanvas/graph.json (and the files in .vibecanvas/inside/, when the map is kept in layers) back in step with the code: account for files that changed, were added or were deleted since the map was written, and see that every block and connection that has code points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says, and that the ways to run it in "run" still fit the project, with the main one marked (when the map has none, write them, as the guide's section "Ways to run it" says). Do not change any code; only update the map.${noticed ? `\n\nWhat the canvas noticed, so you know where to look:\n${noticed}` : ''}`,
+    `${READ_GUIDE} Then bring the map in .vibecanvas/ back in step with the code. Do not change any code. In the map, change only what no longer holds, with small edits, and leave every other entry as it is.\n\n${
+      noticed
+        ? `The canvas has held the map against the code. This is what it found out of step, so start here, and read further only where one of these leads you:\n${noticed}\n\nFor each file that changed, see whether what the map says of it still holds: the words of its block, its connections, and where they point in the code. Give each new file to the block it belongs to, or to a new block when it is a new part. Take files that are gone off the map, and a block with no code left with them.`
+        : 'The canvas found nothing out of step, but the user asked you to look: find what the map leaves out or gets wrong, and put it right.'
+    }\n\nSee too that every block and connection whose code you looked at points to it with proof the canvas can find, as the guide's section "Proof: point each part at its code" says, and that the ways to run it in "run" still fit the project, with the main one marked (when the map has none, write them, as the guide's section "Ways to run it" says).`,
   /** Has the map say how the project is run, for the buttons above it. */
   run: `${READ_GUIDE} Then write the ways to run this project into "run" in .vibecanvas/graph.json, as the guide's section "Ways to run it" says, with the main one marked: only that one stands on the map, so choose it for this project. When "run" already lists some, keep the names of those that still fit. Find them in what the project says about itself: its read-me, its package or project files and the scripts in them, and where the program starts. Do not change any code, and leave everything else in the map as it is.`,
-  /** Sends an agent back to the map it left behind: `files` changed after the map was last written. */
-  behind: (files: string[]) =>
-    `VibeCanvas: these source files changed after the map in .vibecanvas/ was last updated:\n${files.slice(0, 8).map((f) => '  ' + f).join('\n')}${files.length > 8 ? `\n  and ${files.length - 8} more` : ''}\nUpdate the map so it matches the code (see .vibecanvas/AGENT_GUIDE.md), and change nothing else. If the map is already accurate, save .vibecanvas/graph.json again unchanged.`,
-  feedback: 'Apply the canvas feedback in .vibecanvas/feedback.md, then follow the steps at the top of that file.',
+  feedback: `${READ_GUIDE} Then apply the canvas feedback in .vibecanvas/feedback.md, following the steps at the top of that file.`,
   build: (task: string) =>
-    `${READ_GUIDE} Before writing code, add the blocks you plan to build to the map with status "planned" (in .vibecanvas/graph.json, or in the file under .vibecanvas/inside/ that holds that level when the map is kept in layers), then update the map as each part is built.\n\nThe task:\n${task}`,
+    `${READ_GUIDE} Keep the map in step with this task, as the guide says: when it adds a new part, add its blocks to the map with status "planned" before writing code (in .vibecanvas/graph.json, or in the file under .vibecanvas/inside/ that holds that level when the map is kept in layers), then update the map as each part is built.\n\nThe task:\n${task}`,
+  /** The same, typed into a session that is open in a terminal: it has read the guide, and is only reminded of the map. */
+  more: (task: string) => `${task}\n\n(Then keep the map in .vibecanvas/ in step with what you changed, as the guide says.)`,
+  /** Added to Update map where the canvas cannot see the task end, in a terminal or another agent: a map that needed no change is given a new time instead. */
+  looked: '\n\nIf the map needs no change, give .vibecanvas/graph.json a new modification time, so that the canvas knows you looked.',
 };
-
-// ---- Claude Code hook -------------------------------------------------------
-
-export const HOOK_FILE = 'check-map.sh';
-export const HOOK_COMMAND = `sh "$CLAUDE_PROJECT_DIR/.vibecanvas/${HOOK_FILE}"`;
-
-/**
- * Runs when Claude Code is about to end a turn. If source files are newer than the map it sends
- * Claude back once to update the map, so the canvas does not depend on the agent remembering.
- */
-export const hookScript = `#!/bin/sh
-# Installed by VibeCanvas. Claude Code runs this when it is about to finish a turn.
-# If source files changed after the map was last written, it asks Claude to update the map.
-input=$(cat)
-case "$input" in
-  *'"stop_hook_active":true'*|*'"stop_hook_active": true'*) exit 0 ;;  # already asked once this turn
-esac
-# A task that was told to leave the map alone, such as showing a real example, is not sent back to it.
-[ -n "$VIBECANVAS_LEAVE_MAP" ] && exit 0
-cd "\${CLAUDE_PROJECT_DIR:-.}" || exit 0
-map=.vibecanvas/graph.json
-[ -f "$map" ] || exit 0
-# A map kept in layers was last written when its newest file was.
-for layer in .vibecanvas/inside/*.json; do
-  [ -f "$layer" ] && [ "$layer" -nt "$map" ] && map=$layer
-done
-
-changed=$(find . \\
-  \\( ${[...SKIP_DIRS].map((d) => `-name ${d}`).join(' -o ')} -o \\( -name '.*' ! -name . \\) \\) -prune -o \\
-  -type f -newer "$map" ! -name '*.min.*' \\
-  \\( ${[...SOURCE_EXT].map((e) => `-name '*.${e}'`).join(' -o ')} \\) -print 2>/dev/null | head -8)
-[ -z "$changed" ] && exit 0
-
-{
-  echo "VibeCanvas: these source files changed after the map in .vibecanvas/ was last updated:"
-  echo "$changed" | sed 's|^\\./|  |'
-  echo "Update the map so it matches the code (see .vibecanvas/AGENT_GUIDE.md)."
-  echo "If the map is already accurate, save .vibecanvas/graph.json again unchanged."
-} >&2
-exit 2
-`;
-
-/** Adds the hook to the text of a Claude Code settings file. Returns null if the text is not usable JSON. */
-export function withHook(settingsText: string): string | null {
-  let settings: Record<string, unknown> = {};
-  if (settingsText.trim()) {
-    try {
-      const parsed: unknown = JSON.parse(settingsText);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      settings = parsed as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-  if (JSON.stringify(settings.hooks ?? {}).includes(HOOK_FILE)) return settingsText;
-  const hooks = settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks)
-    ? (settings.hooks as Record<string, unknown>)
-    : {};
-  const stop = Array.isArray(hooks.Stop) ? hooks.Stop : [];
-  const next = {
-    ...settings,
-    hooks: { ...hooks, Stop: [...stop, { hooks: [{ type: 'command', command: HOOK_COMMAND }] }] },
-  };
-  return JSON.stringify(next, null, 2) + '\n';
-}

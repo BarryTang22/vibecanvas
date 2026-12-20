@@ -268,7 +268,6 @@ export interface LayerFile {
 export interface CanvasState {
   type: 'state';
   hasGraph: boolean;
-  guideInstalled: boolean;
   graph: Graph;
   problems: string[];
   error: string | null;
@@ -282,7 +281,7 @@ export interface CanvasState {
   places?: Record<string, Place>;
   /** The block whose inside the agent is drawing right now, or null. */
   drawing?: string | null;
-  /** Set when the project has more files than the canvas keeps track of: how many it stopped at. */
+  /** Set when the project has more files than the canvas looks through: how many source files it counted before it stopped. */
   watchLimit?: number;
   awaitingAgent: boolean;
   /** Coding agents found on this machine. */
@@ -726,7 +725,6 @@ export type WebviewMessage =
   /** Removes one chat, after asking. */
   | { type: 'deleteChat'; chat: number }
   | { type: 'clearSent' }
-  | { type: 'setupAgent' }
   | { type: 'createExample' }
   | { type: 'undoChange' }
   | { type: 'propose'; text: string; inside: string | null }
@@ -2043,10 +2041,11 @@ export interface NextStep {
 
 /**
  * What would move the project on from where it stands, most pressing first: repair what was
- * seen to fail, bring a lagging map back in step, hold a map against the code that never was,
- * have it say how the project is run, look inside the largest part that is not drawn yet, try
- * what has not been tried, build what is only planned, watch one real case go through. At most
- * three, so they read at a glance.
+ * seen to fail, hold a map against the code that never was, have it say how the project is run,
+ * look inside the largest part that is not drawn yet, try what has not been tried, build what is
+ * only planned, watch one real case go through. At most three, so they read at a glance. A map
+ * that lags behind the code is not among them: Update map, above the map, stands out by itself
+ * then, and a map that is behind is no reason for anything else.
  */
 export function nextSteps(
   graph: Graph,
@@ -2068,12 +2067,12 @@ export function nextSteps(
     const mark = marks[n.id];
     if (mark?.broken.includes(n.id)) steps.push({ label: `Fix “${n.label}”`, task: 'build', text: fixRequest(n.label, mark.note) });
   }
-  // Updating the map also has it point to the code and say how the project is run, so one of the three is offered, never two.
-  if (stale) steps.push({ label: 'Update the map', task: 'sync' });
-  else if (unproven) steps.push({ label: PROOF_STEP, task: 'sync' });
+  // Updating the map also has it point to the code and say how the project is run, so while it is behind neither is
+  // offered: Update map stands out above the map then.
+  if (!stale && unproven) steps.push({ label: PROOF_STEP, task: 'sync' });
   // Only for a map of code that is there: an example, or a plan not built yet, has nothing to run.
   // A list that marks none as the main one has them all behind More, and none on the map.
-  else if (Object.values(where).some((p) => p.files > 0)) {
+  else if (!stale && Object.values(where).some((p) => p.files > 0)) {
     if (!graph.run) steps.push({ label: RUN_STEP, task: 'run' });
     else if (graph.run.length && !graph.run.some((r) => r.main)) steps.push({ label: RUN_MAIN_STEP, task: 'run' });
   }

@@ -22,7 +22,6 @@ mkdirSync(shots, { recursive: true });
 const base = {
   type: 'state',
   hasGraph: true,
-  guideInstalled: false,
   graph: normalizeGraph(example).graph,
   problems: [],
   error: null,
@@ -147,6 +146,9 @@ test('shows the top level and drills into a block', async () => {
   assert.equal((await block('Classifier').innerText()).split('\n')[0], 'Classifier');
   assert.equal(await block('Classifier').getByLabel('2 blocks inside').count(), 1);
   assert.equal(await block('Classifier').getByLabel('Its code changed after the map was updated').count(), 1);
+  // Code that changed since the map was drawn is the everyday state of a project: a quiet mark, not a warning.
+  assert.equal(await block('Classifier').locator('.changed').count(), 1);
+  assert.equal(await page.locator('.vc-node .alert').count(), 0);
   assert.equal(await block('Classifier').getByRole('img', { name: 'Building' }).count(), 1);
   assert.equal(await page.locator('.vc-wire-label').count(), 0, 'no connection labels until asked for');
   // The marked main flow is drawn apart from the supporting connection.
@@ -885,11 +887,11 @@ test('Codex works in the background like Claude Code: its steps, its answer, and
   assert.equal(await card.locator('.now').innerText(), 'Read src/alert.py');
   assert.equal(await page.locator('#ask textarea').getAttribute('placeholder'), 'Codex is working…');
 
-  // Its answer is there to be read before it has seen to the map, and it can still be stopped.
-  const answered = { ...next, steps: [...next.steps, 'Wrote src/alert.py', 'Went back to bring the map up to date'], reply: 'It rings **twice as loud** now.' };
+  // Its answer is there to be read while it is still at work, and it can still be stopped.
+  const answered = { ...next, steps: [...next.steps, 'Wrote src/alert.py', 'Ran the checks'], reply: 'It rings **twice as loud** now.' };
   await page.evaluate((a) => window.__push({ activity: a }), answered);
   await card.locator('.reply').getByText('It rings twice as loud now.').waitFor();
-  assert.equal(await card.locator('.now').innerText(), 'Went back to bring the map up to date');
+  assert.equal(await card.locator('.now').innerText(), 'Ran the checks');
   assert.equal(await card.getByRole('button', { name: 'Stop' }).count(), 1);
   await page.waitForTimeout(200);
   await shot('10a-codex-answered');
@@ -898,7 +900,7 @@ test('Codex works in the background like Claude Code: its steps, its answer, and
   await panel.getByText('Codex (gpt-6.3-astra, persistent effort) is working').waitFor();
   const turns = panel.locator('.turn');
   assert.equal(await turns.last().locator('.prose, .answer').first().innerText().then((x) => x.startsWith('It rings twice as loud now.')), true);
-  assert.equal(await turns.last().locator('.now').innerText(), 'Went back to bring the map up to date');
+  assert.equal(await turns.last().locator('.now').innerText(), 'Ran the checks');
   // The requests the other agent did say so.
   assert.match(await turns.first().locator('.when').innerText(), /^Claude Code · /);
   await page.waitForTimeout(200);
@@ -951,11 +953,11 @@ test('flags, errors and the empty state', async () => {
 
   // A new project: no code to map, and both agents to choose from.
   await open({ ...withCodex(), ...none, agents: [...base.agents, { id: 'codex', label: 'Codex' }], agent: 'codex', sourceCount: 0 });
-  assert.match(await page.locator('#empty .small').innerText(), /^Codex works in the background: it reads and edits files in this folder, and tries what it builds there with no internet\. Starting it adds/);
+  assert.match(await page.locator('#empty .small').innerText(), /^Codex works in the background: it reads and edits files in this folder, and tries what it builds there with no internet\. Try the example map instead\.$/);
   await page.evaluate((s) => window.__push({ settings: s }), withCodex({ letAgentTry: 'no' }).settings);
-  await page.locator('#empty .small').getByText('Codex works in the background: it reads and edits files in this folder. Starting it adds').waitFor();
+  await page.locator('#empty .small').getByText('Codex works in the background: it reads and edits files in this folder. Try').waitFor();
   await page.evaluate(() => window.__push({ background: false }));
-  await page.locator('#empty .small').getByText('Codex works in a VS Code terminal, with your own Codex settings. Starting it adds').waitFor();
+  await page.locator('#empty .small').getByText('Codex works in a VS Code terminal, with your own Codex settings. Try').waitFor();
   // Codex has a model and an effort to pick here as well. Which of the two agents does the work is changed behind them.
   assert.equal(await pick('effort', '#empty').getAttribute('aria-label'), 'Effort: Default');
   await pick('model', '#empty').click();
@@ -979,14 +981,22 @@ test('flags, errors and the empty state', async () => {
   await page.locator('#chat').waitFor({ state: 'detached' });
   assert.equal(await page.locator('#side').count(), 0);
 
-  // No agent installed: manual setup is still offered.
+  // No agent installed: the request can be copied for another one.
   await open({ ...none, agents: [], agent: null });
   await page.getByRole('button', { name: 'Get Claude Code' }).click();
   await page.getByRole('button', { name: 'Get Codex' }).click();
   assert.deepEqual(await sent('getAgent'), [{ type: 'getAgent', agent: 'claude' }, { type: 'getAgent', agent: 'codex' }]);
+  assert.match(await page.locator('#empty').innerText(), /To use another agent, copy the request and paste it there\./);
   await shot('6b-no-agent');
-  await page.getByRole('button', { name: 'Set up agent instructions' }).click();
-  assert.deepEqual(await sent('setupAgent'), [{ type: 'setupAgent' }]);
+  await page.getByRole('button', { name: 'Copy the request' }).click();
+  assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'map' }]);
+  // And with a map, Update map copies its request too.
+  await open({ ...base, agents: [], agent: null });
+  await page.waitForSelector('.vc-node');
+  const copies = page.getByRole('button', { name: 'Update map' });
+  assert.match(await copies.getAttribute('title'), /^Copy a request that has your coding agent bring the map back in step/);
+  await copies.click();
+  assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'sync' });
 });
 
 test('agent activity: progress, stop, result and commands it could not run', async () => {
@@ -2093,7 +2103,8 @@ test('with nothing typed, the ask bar offers what would move the project on', as
     ] },
   }));
   await page.waitForFunction(() => document.querySelector('#next')?.textContent.includes('Fix'));
-  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Fix “Cat/dog head”', 'Update the map', 'Build “Decision rules”']);
+  // A map that is behind is no step of its own: Update map stands out above the map then.
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Fix “Cat/dog head”', 'Build “Decision rules”']);
   await next.getByRole('button', { name: 'Fix “Cat/dog head”' }).click();
   assert.deepEqual((await sent('runAgent')).at(-1), { type: 'runAgent', task: 'build', text: 'Fix the part called "Cat/dog head". When it was tried: It always answers cat.' });
   await page.waitForTimeout(300);
@@ -2870,9 +2881,9 @@ test('what the map says and the code does not have is marked, explained in plain
   await page.waitForFunction(() => document.querySelector('#bar .flag.proof')?.textContent === '4 not found in the code');
   assert.match(await note.getAttribute('class'), /bad/);
   assert.match(await page.getByRole('button', { name: 'Update map' }).getAttribute('class'), /primary/, 'the way to put it right stands out');
-  assert.equal((await page.locator('#next').getByRole('button').allInnerTexts())[0], 'Update the map');
+  assert.ok(!(await page.locator('#next').getByRole('button').allInnerTexts()).includes('Update the map'), 'one way to put it right, not two');
 
-  // On the picture: the same small mark a block gets when its code changed, on the block and on the one around it. Nothing on the lines.
+  // On the picture: a small mark on the block and on the one around it. Nothing on the lines.
   assert.equal(await block('Camera input').getByLabel('The map points to a file that is not there').count(), 1);
   assert.equal(await block('Classifier').getByLabel('A block inside it was not found in the code').count(), 1);
   assert.equal(await block('Preprocessing').locator('.alert').count(), 0, 'a connection that was not found marks no block');
@@ -2946,10 +2957,11 @@ test('a map drawn before the canvas could check it is not called wrong: one offe
   await next.getByRole('button', { name: 'Link the map to the code' }).click();
   assert.deepEqual(await sent('runAgent'), [{ type: 'runAgent', task: 'sync' }]);
 
-  // A map that has fallen behind is offered one way to put it right, not two.
+  // A map that has fallen behind is offered one way to put it right, not two: Update map, above the map.
   await page.evaluate(() => window.__push({ unmapped: ['scripts/train.py'] }));
-  await page.waitForFunction(() => document.querySelector('#next')?.textContent.includes('Update the map'));
-  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Update the map', 'Check that it works', 'Build “Decision rules”']);
+  await page.waitForFunction(() => !document.querySelector('#next')?.textContent.includes('Link the map to the code'));
+  assert.deepEqual(await next.getByRole('button').allInnerTexts(), ['Check that it works', 'Build “Decision rules”']);
+  assert.match(await page.getByRole('button', { name: 'Update map' }).getAttribute('class'), /primary/);
 });
 
 // ---- a real example, played on the map ----
