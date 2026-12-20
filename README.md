@@ -127,7 +127,7 @@ git clone https://github.com/BarryTang22/vibecanvas.git
 cd vibecanvas
 npm install
 npm run package
-code --install-extension vibecanvas-0.2.5.vsix
+code --install-extension vibecanvas-0.2.6.vsix
 ```
 
 ## Quick start
@@ -171,7 +171,8 @@ More about where the agent runs, which model does what, and every file VibeCanva
   cannot reach the internet. Claude Code gets no commands at all for tasks that only draw the map, or
   when you set **May it try what it builds** to **No**. Codex reads files with commands, so it is
   told instead not to run your project.
-- **A restore point before every change,** so **Undo** can take the agent's last task back.
+- **A restore point before every change,** so **Undo** can take the agent's last task back. There is
+  one at a time, of at most about 200 MB, and it is deleted when you close the window.
 - **Your chats stay on your computer,** in VS Code's own storage, outside the project folder, so they
   never travel with a commit or a shared copy.
 - **Share leaves your code out.** A shared map carries no code, no real example and no chat.

@@ -133,7 +133,8 @@ opens. **Canvas** in the status bar and **VibeCanvas: Open Canvas** in the Comma
   your computer only, outside the project folder.
 - **Undo.** Before the agent changes code, the canvas saves a restore point. When the task is done
   it says how many files changed and in which blocks, marks those blocks on the map, and offers
-  **Undo** (then **Redo**) on the result card and in the toolbar.
+  **Undo** (then **Redo**) on the result card and in the toolbar. The restore point lasts until the
+  next task that changes code, or until you close the window.
 - **Find.** Type a name in **Find a block** to jump to it at whatever level it sits. A map too large
   to read as a whole opens at a readable size, with an overview in the corner to move around.
 - **Play.** The **Play** button walks through the main flow one step at a time: the current block
@@ -377,7 +378,7 @@ Commit `graph.json`, the `inside` folder, `layout.json` and `AGENT_GUIDE.md` if 
 is fine to share.
 
 The chat with the agent is not among these files. It is kept in VS Code's own storage for the
-workspace, on your computer, next to the restore points for Undo, so it never travels with the
+workspace, on your computer, next to the restore point for Undo, so it never travels with the
 code, with a commit or with a shared copy. So are your own changes to the commands of the run
 buttons.
 
@@ -451,10 +452,16 @@ How it behaves:
   you would have picked. To change it, tell the agent in the bar under the map which steps are the
   main flow; it re-marks them and the map redraws.
 - Undo needs git on the machine, but does not need the project to be a git repository and never
-  touches the project's own git history: restore points are kept in VS Code's storage for the
-  workspace. Files the project's .gitignore excludes, `node_modules` and virtual environments are
-  not part of a restore point, so they are neither restored nor removed. Undo covers the agent's
-  last task only, and takes back your own edits made since it started.
+  touches the project's own git history. It covers the agent's last task only, and takes back your
+  own edits made since it started. The restore point is kept in VS Code's storage for the workspace,
+  one at a time, and is deleted when the window closes: after that the canvas can no longer undo
+  that task.
+- A restore point holds no file over 20 MB, and at most 200 MB and 20,000 files in all, the code
+  first. What does not fit, such as a model or a large set of pictures, is neither restored nor
+  removed by Undo: if a task deletes such a file, Undo cannot bring it back. The question you get
+  before an Undo says which changes it leaves as they are. Also left out, without a word: files the
+  project's `.gitignore` excludes, `node_modules`, virtual environments, what tools keep in folders
+  like `.cache`, and other git repositories inside the project.
 - An answer at the side is laid out from the marks agents usually write (Markdown): headings,
   bold, lists, tables, code, quotes and links. A picture in an answer is shown as a link to it,
   and anything written as HTML is shown as typed. A link to a web address opens in your browser

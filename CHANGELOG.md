@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.6
+
+- **It no longer fills up your disk.** So that the agent's last task can be undone, VibeCanvas keeps a
+  copy of the project in VS Code's storage. Up to 0.2.5 it never deleted any: after a task, every
+  save of any file added another copy for as long as the window was open, large files included, and
+  all of it stayed. Now there is one restore point at a time, of at most about 200 MB. Looking for
+  changes copies nothing, and closing the window deletes it.
+- **What earlier versions left behind is deleted.** This happens by itself shortly after a window
+  opens with this version: at once for the project in it, and for your other projects on the same
+  computer when they have not been used for a day. With a project opened over SSH, that computer is
+  the server.
+- **Less memory.** Git no longer tidies up those copies in the background, which could take gigabytes
+  of memory in a project with large files.
+- **Undo leaves very large files alone.** A file over 20 MB, and data beyond the 200 MB, is not copied,
+  so Undo neither restores nor removes it, and says so before it starts. Until now one very large
+  file could mean a minute's wait before each task, and then no Undo at all. Keep a copy of your own
+  of large files that you cannot do without.
+- **Undo no longer deletes a file that git ignores.** When a task had changed the project's
+  `.gitignore`, a file that was ignored until then, such as `.env`, looked new to Undo and was removed.
+
 ## 0.2.5
 
 - **Codex works in the background, like Claude Code.** Its tasks no longer open a terminal. The card

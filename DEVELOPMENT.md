@@ -44,11 +44,18 @@ to the program's path when it is somewhere else.
   of the kind `vibecanvas` that `package.json` declares, one terminal for each button, and follows
   how each run ends. The user's own changes to a command are kept in `workspaceState`, with the
   command they were a change to, and dropped when the map's command changes.
+  `snapshots.ts` makes the restore point behind Undo, in a git store of its own: each window has one
+  in VS Code's storage for the workspace (`undo/<computer>-<process>`). Up to 0.2.5 that store only
+  ever grew, so what it may cost comes first: one restore point at a time, limits on what it holds
+  (`LIMITS`), no copying while it looks at what has changed, and nothing left once the window is
+  closed. `tidy` clears what a crashed window or an older version left behind, in every project. What
+  is not copied has to be noted as left out, because Undo removes whatever is new.
 - `src/webview/` is the canvas, built with React and React Flow. `Pick.tsx` holds the three
   lists under the box a request is typed in: the chat, the model and the effort. `Run.tsx` holds
   the run buttons along the top of the map, the list behind More for the ones that are not marked
   main, and the card that shows a command.
-- `test/` holds the three test suites, with made-up projects to run them on.
+- `test/` holds the test suites, with made-up projects to run them on. `snapshots.test.ts` uses the
+  real git, in folders it makes for the purpose.
 - `scripts/` holds the two steps `npm run package` adds to a build, described below.
 - `media/icon.svg` is the activity-bar icon. `media/icon.png` is the store icon: `media/icon-store.svg`
   rendered at 256 pixels.

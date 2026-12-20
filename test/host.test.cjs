@@ -26,6 +26,9 @@ exports.run = async function run() {
   assert.ok(c, 'controller exists for the open folder');
   await c.ready;
   assert.strictEqual(c.hasGraph, false);
+  const storage = c.context.storageUri.fsPath;
+  const earlier = path.join(path.dirname(path.dirname(storage)), '0123456789abcdef0123456789abcdef', path.basename(storage));
+  assert.ok(fs.existsSync(earlier), 'the place where VS Code keeps things for other projects');
 
   const commands = await vscode.commands.getCommands(true);
   for (const id of ['vibecanvas.open', 'vibecanvas.setupAgent', 'vibecanvas.createExample', 'vibecanvas.mapProject']) {
@@ -898,7 +901,54 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${log}'; done
   fs.writeFileSync(scratch, 'print(1)\n');
   fs.writeFileSync(mainPy, original + '# changed\n');
   await until('the change is noticed', () => c.snapshot().lastChange.files === 2);
+  // Noticing what changes stores nothing, whatever is saved in the project in the meantime.
+  const roomTaken = (folder) =>
+    fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true, withFileTypes: true }).reduce((sum, f) => sum + (f.isFile() ? fs.statSync(path.join(f.parentPath ?? f.path, f.name)).size : 0), 0) : 0;
+  const stored = roomTaken(storage);
+  assert.ok(fs.existsSync(c.snaps.store) && stored > 0, 'the restore point is in the place VS Code gives for it');
+  const added = [1, 2, 3].map((n) => path.join(root, `saved${n}.bin`));
+  for (const [i, file] of added.entries()) {
+    fs.writeFileSync(file, require('crypto').randomBytes(2e6));
+    await until('what was saved is noticed', () => c.snapshot().lastChange.files === 3 + i);
+  }
+  assert.ok(roomTaken(storage) < stored + 50000, `${stored} bytes became ${roomTaken(storage)}`);
+  // A file that is too large for a copy stays as it is, and the question says so before anything is done.
+  const huge = path.join(root, 'huge.bin');
+  fs.writeFileSync(huge, Buffer.alloc(21 * 1024 * 1024));
+  for (const file of added) fs.rmSync(file);
+  await until('the saved files are gone again', () => c.snapshot().lastChange.files === 3);
+  const asked = [];
+  const { showWarningMessage } = vscode.window;
+  vscode.window.showWarningMessage = async (...args) => void asked.push(args);
+  try {
+    await c.undoChange();
+  } finally {
+    vscode.window.showWarningMessage = showWarningMessage;
+  }
+  assert.strictEqual(asked[0][0], 'Undo “Rename the alert block, slow”?');
+  assert.strictEqual(
+    asked[0][1].detail,
+    '2 files go back to how they were before this change. Anything you edited yourself since then goes back too. 1 changed file stays as it is: it is too large to keep a copy of. You can redo it afterwards.'
+  );
+  assert.ok(fs.existsSync(scratch), 'nothing is undone without an answer');
+  // When only such files have changed there is nothing to ask.
+  const told = [];
+  const { showInformationMessage } = vscode.window;
+  const { change } = c;
+  vscode.window.showInformationMessage = async (text) => void told.push(text);
+  c.change = { ...change, files: [], apart: [{ path: 'data/all.csv', how: 'D' }, { path: 'a.bin', how: 'M' }, { path: 'b.bin', how: 'A' }], partial: true };
+  try {
+    await c.undoChange();
+  } finally {
+    vscode.window.showInformationMessage = showInformationMessage;
+    c.change = change;
+  }
+  assert.deepStrictEqual(told, [
+    'VibeCanvas: there is nothing Undo can take back. 2 changed files stay as they are: they are too large to keep a copy of. data/all.csv was deleted and cannot be brought back: it was too large to keep a copy of. Very large sets of files, such as data, stay as they are.',
+  ]);
   await c.undoChange(true);
+  assert.ok(fs.existsSync(huge), 'the large file is still there');
+  fs.rmSync(huge);
   assert.strictEqual(fs.existsSync(scratch), false, 'a file the task added is gone');
   assert.strictEqual(fs.readFileSync(mainPy, 'utf8'), original, 'a file it edited is back');
   assert.strictEqual(c.snapshot().lastChange.undone, true);
@@ -1851,6 +1901,13 @@ while IFS= read -r line; do printf 'LINE:%s\\n' "$line" >> '${codexLog}'; done
   fs.rmSync(path.join(root, 'said.txt'), { force: true });
   fs.rmSync(path.join(root, 'sub'), { recursive: true, force: true });
   console.log('RUN BUTTONS: yes');
+
+  // What an earlier version had left on the disk was cleared meanwhile, and closing the window leaves nothing.
+  assert.deepStrictEqual([fs.existsSync(earlier), fs.existsSync(path.join(earlier, 'snapshots'))], [true, false]);
+  await c.beginChange('The last change');
+  assert.ok(fs.existsSync(c.snaps.store));
+  await c.close();
+  assert.strictEqual(fs.existsSync(path.dirname(c.snaps.store)), false);
 
   console.log('HOST TESTS PASSED');
 };

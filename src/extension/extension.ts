@@ -98,7 +98,25 @@ export function activate(context: vscode.ExtensionContext) {
   return { getController: () => controller };
 }
 
-export function deactivate() {}
+/** VS Code waits a few seconds for this before the window is gone. */
+export function deactivate() {
+  return controller?.close();
+}
+
+/** What has to be known before pressing Undo: which of the changes it cannot take back, and why. */
+function whatUndoLeaves(apart: FileChange[], partial: boolean): string {
+  const lost = apart.filter((f) => f.how === 'D');
+  const stay = apart.length - lost.length;
+  return [
+    stay === 1 && ' 1 changed file stays as it is: it is too large to keep a copy of.',
+    stay > 1 && ` ${stay} changed files stay as they are: they are too large to keep a copy of.`,
+    lost.length === 1 && ` ${lost[0].path} was deleted and cannot be brought back: it was too large to keep a copy of.`,
+    lost.length > 1 && ` ${lost.length} deleted files cannot be brought back: they were too large to keep a copy of.`,
+    partial && ' Very large sets of files, such as data, stay as they are.',
+  ]
+    .filter(Boolean)
+    .join('');
+}
 
 export class CanvasController implements vscode.Disposable {
   readonly dir: string;
@@ -164,8 +182,13 @@ export class CanvasController implements vscode.Disposable {
   lastOpened: M.FileOpened | null = null;
   /** Layers drawn on request since the last restore point was saved. Undoing that task leaves them be. */
   private drawnSince = new Set<string>();
-  /** The agent's last task that could change code, and the snapshot taken just before it. */
-  private change: { title: string; before: string; known: Set<string>; files: FileChange[]; blocks: string[]; undone: boolean } | null = null;
+  /**
+   * The agent's last task that could change code, and the snapshot taken just before it. Undo takes
+   * back `files`; what else changed is in `apart` and, unseen, in the sets of files that make it `partial`.
+   */
+  private change: { title: string; before: string; known: Set<string>; files: FileChange[]; apart: FileChange[]; partial: boolean; blocks: string[]; undone: boolean } | null = null;
+  /** How long the last look at what that task changed took. */
+  private changeMs = 0;
 
   constructor(context: vscode.ExtensionContext, root: string) {
     this.context = context;
@@ -188,13 +211,13 @@ export class CanvasController implements vscode.Disposable {
       if (rel.split(path.sep).some((part) => part.startsWith('.'))) return;
       // A large project takes longer to look through, so it is looked through less often.
       this.debounce('drift', Math.max(500, this.scanMs * 4), () => this.refreshDrift());
-      if (this.change && !this.change.undone) this.debounce('change', 2000, () => this.refreshChange());
+      if (this.change && !this.change.undone) this.debounce('change', Math.max(2000, this.changeMs * 4), () => this.refreshChange());
     };
     codeWatcher.onDidChange(onCode);
     codeWatcher.onDidCreate(onCode);
     codeWatcher.onDidDelete(onCode);
 
-    this.snaps = new Snapshots(root, context.storageUri ? path.join(context.storageUri.fsPath, 'snapshots') : null);
+    this.snaps = new Snapshots(root, context.storageUri?.fsPath ?? null);
     let working = false;
     this.agents = new AgentRunner(root, () => {
       // When the agent finishes, work out what it changed.
@@ -222,10 +245,18 @@ export class CanvasController implements vscode.Disposable {
     this.disposables.push(mapWatcher, codeWatcher, onSettings, onEditor, onTabs, onPanes, this.agents, this.runs);
     // The chat is read before any agent is looked for: no task can start until one is found, so none can start without it.
     this.ready = this.agents.load().then(() => this.agents.detect()).then(() => this.reload());
+    // What earlier windows left behind on the disk is cleared once this one is up and running.
+    this.debounce('tidy', 3000, () => this.snaps.tidy());
+  }
+
+  /** The window is closing: the restore point goes, as nobody can press Undo after this. */
+  close(): Promise<void> {
+    return this.snaps.close();
   }
 
   dispose() {
     this.closing = true;
+    void this.close();
     for (const t of Object.values(this.timers)) clearTimeout(t);
     for (const d of this.disposables) d.dispose();
     this.panel?.dispose();
@@ -601,7 +632,7 @@ export class CanvasController implements vscode.Disposable {
         (this.agents.activity?.running && this.agents.activity.file ? M.blockOfFile(this.graph, this.agents.activity.file) : null) ??
         (this.agents.busy ? this.drawing : null),
       introduce: this.hasGraph && this.graph.nodes.length > 0 && !this.context.workspaceState.get<boolean>('vibecanvas.introduced'),
-      lastChange: this.change && { title: this.change.title, files: this.change.files.length, blocks: this.change.blocks, undone: this.change.undone },
+      lastChange: this.change && { title: this.change.title, files: this.change.files.length + this.change.apart.length, blocks: this.change.blocks, undone: this.change.undone },
       runs: this.runs.buttons(this.graph.run),
     };
   }
@@ -612,9 +643,9 @@ export class CanvasController implements vscode.Disposable {
   private async beginChange(title: string) {
     const before = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'VibeCanvas: saving a restore point' },
-      () => this.snaps.take(title)
+      () => this.snaps.take()
     );
-    this.change = before ? { title, before, known: new Set(this.graph.nodes.map((n) => n.id)), files: [], blocks: [], undone: false } : null;
+    this.change = before ? { title, before, known: new Set(this.graph.nodes.map((n) => n.id)), files: [], apart: [], partial: false, blocks: [], undone: false } : null;
     this.drawnSince.clear();
   }
 
@@ -622,13 +653,19 @@ export class CanvasController implements vscode.Disposable {
   private async refreshChange() {
     const change = this.change;
     if (!change || change.undone) return;
-    const files = await this.snaps.changedSince(change.before);
-    if (!files || this.change !== change || change.undone) return;
-    change.files = files.filter((f) => !f.path.startsWith(DIR + '/'));
+    const started = Date.now();
+    const differs = await this.snaps.changedSince(change.before);
+    // In a large project a look takes longer, so there are fewer of them.
+    this.changeMs = Date.now() - started;
+    if (!differs || this.change !== change || change.undone) return;
+    const ofProject = (f: FileChange) => !f.path.startsWith(DIR + '/');
+    change.files = differs.files.filter(ofProject);
+    change.apart = differs.apart.filter(ofProject);
+    change.partial = differs.partial;
     // Blocks that are new since then are the task's work, unless they were drawn on request afterwards.
     const blocks = new Set(this.graph.nodes.filter((n) => !change.known.has(n.id) && !this.drawnSince.has(this.where[n.id])).map((n) => n.id));
     // Each changed file marks the one block it belongs to: the one whose listed path fits it most closely.
-    for (const f of change.files) {
+    for (const f of [...change.files, ...change.apart]) {
       const owner = M.blockOfFile(this.graph, f.path);
       if (owner) blocks.add(owner);
     }
@@ -647,13 +684,18 @@ export class CanvasController implements vscode.Disposable {
     if (confirmed) return this.restoreChange();
     const act = change.undone ? 'Redo' : 'Undo';
     const n = change.files.length;
+    const stays = whatUndoLeaves(change.apart, change.partial);
+    if (!n && stays && !change.undone) {
+      vscode.window.showInformationMessage(`VibeCanvas: there is nothing Undo can take back.${stays}`);
+      return;
+    }
     const picked = await vscode.window.showWarningMessage(
       `${act} “${change.title}”?`,
       {
         modal: true,
         detail: change.undone
           ? 'The files go back to how they were just before you pressed Undo.'
-          : `${n === 1 ? '1 file goes' : `${n} files go`} back to how ${n === 1 ? 'it was' : 'they were'} before this change. Anything you edited yourself since then goes back too. You can redo it afterwards.`,
+          : `${n === 1 ? '1 file goes' : `${n} files go`} back to how ${n === 1 ? 'it was' : 'they were'} before this change. Anything you edited yourself since then goes back too.${stays} You can redo it afterwards.`,
       },
       act
     );
@@ -681,7 +723,7 @@ export class CanvasController implements vscode.Disposable {
       await fsp.writeFile(this.file(name), text);
       putBack.push(name);
     }
-    this.change = { ...change, before: result.replaced, undone: !change.undone, files: result.files.filter((f) => !f.path.startsWith(DIR + '/')), blocks: [] };
+    this.change = { ...change, before: result.replaced, undone: !change.undone, files: result.files.filter((f) => !f.path.startsWith(DIR + '/')), apart: [], blocks: [] };
     await this.reload();
     // Unless the block itself went with the undo: then its inside has nothing left to belong to.
     const inUse = new Set(Object.values(this.where));
